@@ -197,6 +197,34 @@ static void check_probe_sacked(const struct test_peer *peer, int floor)
 	utp_destroy(ctx);
 }
 
+// After a search raised the floor, an ICMP report of a narrower route lowers
+// the floor with the ceiling: every packet is floor-sized.
+static void check_icmp_below_floor(const struct test_peer *peer, int floor)
+{
+	utp_context *ctx = test_context(1452);
+	utp_socket *s = test_connect(ctx, peer);
+	byte syn[HEADER];
+	uint16 const probe = send_until_probe(ctx, s, peer, syn);
+	receive_ack(ctx, peer, syn, probe);
+	int const size = (floor + 1452) / 2;
+	test_expect_mtu("probe acked", peer, "ACK", size, 1452, -1);
+
+	uint16 const next_hop = (uint16)(size - 14);
+	utp_process_icmp_fragmentation(ctx, test_sent, test_sent_len,
+		(const struct sockaddr *)&peer->ss, peer->len, next_hop);
+	// next_hop, or less its IP and UDP headers once they are subtracted
+	struct test_mtu const icmp = test_last_mtu("ICMP");
+	test_expect(icmp.seen && icmp.floor == icmp.ceiling && icmp.floor <= next_hop && icmp.floor < size,
+		"icmp below the floor %s: floor %d, ceiling %d (next-hop %u, floor was %d)",
+		peer->name, icmp.floor, icmp.ceiling, (unsigned)next_hop, size);
+	test_now_ms += 10;
+	receive_ack(ctx, peer, syn, seq_of(test_sent));
+	(void)utp_write(s, data, sizeof data);
+	test_expect(test_sent_len <= (size_t)icmp.floor, "icmp below the floor %s: new packets fit it (%zu)",
+		peer->name, test_sent_len);
+	utp_destroy(ctx);
+}
+
 // Floor and ceiling 20 bytes apart: mtu_last leaves a full packet no room for
 // the padding, so the probe is the smallest size that has, and the search ends.
 static void check_small_gap(const struct test_peer *peer, int floor)
@@ -270,6 +298,7 @@ int main(void)
 		check_all_timed_out(peer);
 		check_probe_resent(peer, floor);
 		check_probe_sacked(peer, floor);
+		check_icmp_below_floor(peer, floor);
 		check_small_gap(peer, floor);
 		check_small_peer_window(peer, floor);
 		check_padding_fits_window(peer, floor);

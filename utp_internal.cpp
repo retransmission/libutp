@@ -3330,6 +3330,7 @@ int utp_process_icmp_fragmentation(utp_context *ctx, const byte* buffer, size_t 
 		// get_udp_overhead(): libutp's default adds Teredo's outer headers for IPv6, and
 		// those are not part of an ICMPv6 MTU
 		conn->mtu_ceiling = std::min<uint32>(next_hop_mtu - udp_ip_overhead(ipv6), conn->mtu_ceiling);
+		// every packet is mtu_floor bytes: a route narrower than it must lower it
 		conn->mtu_floor = std::min(conn->mtu_floor, conn->mtu_ceiling);
 		conn->mtu_search_update();
 		// this is something of a speecial case, where we don't set mtu_last
