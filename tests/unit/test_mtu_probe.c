@@ -164,6 +164,39 @@ static void check_probe_resent(const struct test_peer *peer, int floor)
 	utp_destroy(ctx);
 }
 
+// The first probe is acked, and the ACK lets flush_packets() send an older
+// queued packet, which becomes the next probe. A selective ACK of it raises
+// the floor, as a cumulative one does.
+static void check_probe_sacked(const struct test_peer *peer, int floor)
+{
+	utp_context *ctx = test_context(1452);
+	utp_socket *s = test_connect(ctx, peer);
+	byte syn[HEADER];
+	uint16 const first = send_until_probe(ctx, s, peer, syn);
+	(void)utp_write(s, data, sizeof data); // queued behind the window
+	receive_ack(ctx, peer, syn, first);
+	int const size = (floor + 1452) / 2;
+	test_expect_mtu("first probe acked", peer, "ACK", size, 1452, -1);
+
+	// packets are bigger now: grow the window until it has room for the next
+	// probe, leaving the last packet of each round unacked, before it
+	for (int round = 0; round < 50 && seq_of(test_dontfrag) == first; round++) {
+		test_now_ms += 10;
+		receive_ack(ctx, peer, syn, (uint16)(seq_of(test_sent) - 1));
+		if (seq_of(test_dontfrag) != first) break;
+		(void)utp_write(s, data, sizeof data);
+	}
+	uint16 const second = seq_of(test_dontfrag);
+	struct test_mtu const probe = test_last_mtu("PROBE");
+	test_expect(probe.seen && probe.floor == size && (uint16)(second - first) >= 2,
+		"second probe %s: seq %u, after unacked packets (first %u)", peer->name, second, first);
+	// the packet before it is still out: only a selective ACK can ack it
+	uint16 const acked = (uint16)(second - 2);
+	receive_state(ctx, peer, syn, acked, sack_bit(acked, second));
+	test_expect_mtu("second probe sacked", peer, "ACK", probe.current, 1452, -1);
+	utp_destroy(ctx);
+}
+
 // Floor and ceiling 20 bytes apart: mtu_last leaves a full packet no room for
 // the padding, so the probe is the smallest size that has, and the search ends.
 static void check_small_gap(const struct test_peer *peer, int floor)
@@ -236,6 +269,7 @@ int main(void)
 		check_probe(peer, floor);
 		check_all_timed_out(peer);
 		check_probe_resent(peer, floor);
+		check_probe_sacked(peer, floor);
 		check_small_gap(peer, floor);
 		check_small_peer_window(peer, floor);
 		check_padding_fits_window(peer, floor);

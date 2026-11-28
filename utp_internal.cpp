@@ -1570,6 +1570,15 @@ int UTPSocket::ack_packet(uint16 seq)
 
 	outbuf.put(seq, NULL);
 
+	// The probe arrived at its padded size: a cumulative or a selective ACK.
+	// A resent probe is no longer the probe (send_packet()).
+	if (mtu_probe_seq && seq == mtu_probe_seq) {
+		mtu_floor = mtu_probe_size;
+		mtu_search_update();
+		log(UTP_LOG_MTU, "MTU [ACK] floor:%d ceiling:%d current:%d"
+			, mtu_floor, mtu_ceiling, mtu_last);
+	}
+
 	// if we never re-sent the packet, update the RTT estimate
 	if (pkt->transmissions == 1) {
 		// Estimate the round trip time.
@@ -2179,12 +2188,6 @@ size_t utp_process_incoming(UTPSocket *conn, const byte *packet, size_t len, boo
 		if (pkt == 0 || pkt->transmissions == 0) continue;
 		assert((int)(pkt->payload) >= 0);
 		acked_bytes += pkt->payload;
-		if (conn->mtu_probe_seq && seq == conn->mtu_probe_seq) {
-			conn->mtu_floor = conn->mtu_probe_size;
-			conn->mtu_search_update();
-			conn->log(UTP_LOG_MTU, "MTU [ACK] floor:%d ceiling:%d current:%d"
-				, conn->mtu_floor, conn->mtu_ceiling, conn->mtu_last);
-		}
 
 		// in case our clock is not monotonic
 		if (pkt->time_sent < now)
