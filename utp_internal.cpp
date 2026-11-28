@@ -975,6 +975,15 @@ void UTPSocket::send_packet(OutgoingPacket *pkt)
 	// representing no-probe, so a packet whose seq_nr wrapped
 	// to 0 is not used.
 	uint16 const pkt_seq_nr = p1->seq_nr;
+	if (pkt->transmissions > 0 && mtu_probe_seq != 0 && pkt_seq_nr == mtu_probe_seq) {
+		// The probe is being resent, so it was lost. Its resend goes
+		// without UTP_UDP_DONTFRAG, and an ACK of it must not confirm
+		// the probe's size
+		mtu_ceiling = mtu_probe_size - 1;
+		mtu_search_update();
+		log(UTP_LOG_MTU, "MTU [PROBE-RESEND] floor:%d ceiling:%d current:%d"
+			, mtu_floor, mtu_ceiling, mtu_last);
+	}
  	if (mtu_floor < mtu_ceiling
 		&& pkt->length > mtu_floor
 		&& pkt->length <= mtu_ceiling
