@@ -1339,25 +1339,30 @@ void UTPSocket::check_timeouts()
 
 			bool ignore_loss = false;
 
-			// The oldest packet not acked is the probe, and it was alone in
-			// flight or a packet after it was selectively acked: everything
-			// else arrived, so it was most likely dropped for its size. If
-			// every packet timed out, that says nothing about its size.
+			// The oldest packet not acked is the probe, and it was the only
+			// packet sent or a packet after it was selectively acked:
+			// everything else arrived, so it was most likely dropped for its
+			// size. If every packet sent timed out, that says nothing about
+			// its size.
 			uint16 const oldest = (seq_nr - cur_window_packets) & ACK_NR_MASK;
-			bool probe_lost = false;
+			bool probe_lost = false, sent = false;
 			if (mtu_probe_seq != 0 && oldest == mtu_probe_seq) {
-				probe_lost = cur_window_packets == 1;
-				for (int i = 1; !probe_lost && i < cur_window_packets; ++i)
-					probe_lost = outbuf.get(oldest + i) == NULL;
+				bool acked = false;
+				for (int i = 1; i < cur_window_packets; ++i) {
+					OutgoingPacket const *p = (OutgoingPacket*)outbuf.get(oldest + i);
+					if (p == NULL) acked = true;
+					else if (p->transmissions > 0) sent = true;
+				}
+				probe_lost = acked || !sent;
 			}
 			if (probe_lost) {
 				mtu_ceiling = mtu_probe_size - 1;
 				mtu_search_update();
-				// If it was alone in flight, the loss says nothing about
+				// If it was the only packet sent, the loss says nothing about
 				// congestion. To accelerate the binary search for the MTU,
 				// resend immediately and don't reset the window size. With
-				// other packets in flight, treat it as any other timeout
-				ignore_loss = cur_window_packets == 1;
+				// other packets sent, treat it as any other timeout
+				ignore_loss = !sent;
 				log(UTP_LOG_MTU, "MTU [PROBE-TIMEOUT] floor:%d ceiling:%d current:%d"
 					, mtu_floor, mtu_ceiling, mtu_last);
 			}

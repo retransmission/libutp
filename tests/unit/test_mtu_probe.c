@@ -270,11 +270,11 @@ static utp_context *connect_acked(const struct test_peer *peer, utp_socket **s, 
 }
 
 // The peer's receive window holds two packets: too few after a probe to raise
-// duplicate ACKs. The probe goes out with nothing else in flight, and its
-// timeout blames it alone.
-static void check_lone_probe(const struct test_peer *peer, int floor)
+// duplicate ACKs. The probe goes out with nothing else sent, and its timeout
+// blames it alone. With `tail` bytes more per write, the probe is the first
+// packet of a write, and Nagle holds the rest in the window, unsent.
+static void check_lone_probe(const struct test_peer *peer, int floor, size_t tail)
 {
-	size_t const tail = 0;
 	peer_window = 2 * (uint32)floor;
 	utp_socket *s;
 	byte syn[HEADER];
@@ -343,7 +343,8 @@ int main(void)
 		check_probe_sacked(peer, floor);
 		check_icmp_below_floor(peer, floor);
 		check_small_gap(peer, floor);
-		check_lone_probe(peer, floor);
+		check_lone_probe(peer, floor, 0);
+		check_lone_probe(peer, floor, 44);
 		check_padding_fits_window(peer, floor);
 	}
 	return test_result();
