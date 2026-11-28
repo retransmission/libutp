@@ -1259,16 +1259,25 @@ void UTPSocket::check_timeouts()
 
 			bool ignore_loss = false;
 
-			if (cur_window_packets == 1
-				&& ((seq_nr - 1u) & ACK_NR_MASK) == mtu_probe_seq
-				&& mtu_probe_seq != 0) {
-				// we only had  a single outstanding packet that timed out, and it was the probe
+			// The oldest packet not acked is the probe, and it was alone in
+			// flight or a packet after it was selectively acked: everything
+			// else arrived, so it was most likely dropped for its size. If
+			// every packet timed out, that says nothing about its size.
+			uint16 const oldest = (seq_nr - cur_window_packets) & ACK_NR_MASK;
+			bool probe_lost = false;
+			if (mtu_probe_seq != 0 && oldest == mtu_probe_seq) {
+				probe_lost = cur_window_packets == 1;
+				for (int i = 1; !probe_lost && i < cur_window_packets; ++i)
+					probe_lost = outbuf.get(oldest + i) == NULL;
+			}
+			if (probe_lost) {
 				mtu_ceiling = mtu_probe_size - 1;
 				mtu_search_update();
-				// this packet was most likely dropped because the packet size being
-				// too big and not because congestion. To accelerate the binary search for
-				// the MTU, resend immediately and don't reset the window size
-				ignore_loss = true;
+				// If it was alone in flight, the loss says nothing about
+				// congestion. To accelerate the binary search for the MTU,
+				// resend immediately and don't reset the window size. With
+				// other packets in flight, treat it as any other timeout
+				ignore_loss = cur_window_packets == 1;
 				log(UTP_LOG_MTU, "MTU [PROBE-TIMEOUT] floor:%d ceiling:%d current:%d"
 					, mtu_floor, mtu_ceiling, mtu_last);
 			}
