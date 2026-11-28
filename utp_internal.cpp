@@ -971,20 +971,18 @@ void UTPSocket::send_packet(OutgoingPacket *pkt)
 	// as probes, since they were probably used as probes
 	// already and failed, now we need it to fragment
 	// just to get it through
-	// if seq_nr == 1, the probe would end up being 0
-	// which is a magic number representing no-probe
-	// that why we don't send a probe for a packet with
-	// sequence number 0
+	// The probe is known by its seq_nr. 0 is a magic number
+	// representing no-probe, so a packet whose seq_nr wrapped
+	// to 0 is not used.
+	uint16 const pkt_seq_nr = p1->seq_nr;
  	if (mtu_floor < mtu_ceiling
 		&& pkt->length > mtu_floor
 		&& pkt->length <= mtu_ceiling
 		&& mtu_probe_seq == 0
-		&& seq_nr != 1
+		&& pkt_seq_nr != 0
 		&& pkt->transmissions == 0) {
 
-		// we've already incremented seq_nr
-		// for this packet
- 		mtu_probe_seq = (seq_nr - 1) & ACK_NR_MASK;
+ 		mtu_probe_seq = pkt_seq_nr;
  		mtu_probe_size = pkt->length;
 		assert(pkt->length >= mtu_floor);
 		assert(pkt->length <= mtu_ceiling);
