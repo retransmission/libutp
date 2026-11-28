@@ -16,6 +16,8 @@ static byte data[64 * 1024];
 
 // the receive window the peer advertises
 static uint32 peer_window = 1 << 20;
+// bytes write_until_probe() hands utp_write() per round trip
+static size_t write_size = sizeof data;
 
 static uint16 seq_of(const byte *pkt) { return (uint16)(pkt[16] << 8 | pkt[17]); }
 
@@ -40,7 +42,7 @@ static uint16 send_until_probe(utp_context *ctx, utp_socket *s, const struct tes
 	memcpy(syn, test_sent, HEADER);
 	receive_ack(ctx, peer, syn, seq_of(syn));
 	for (int round = 0; round < 50 && test_dontfrag_len == 0; round++) {
-		(void)utp_write(s, data, sizeof data);
+		(void)utp_write(s, data, write_size);
 		if (test_dontfrag_len != 0) break;
 		test_now_ms += 10;
 		receive_ack(ctx, peer, syn, seq_of(test_sent));
@@ -103,18 +105,32 @@ static void check_probe(const struct test_peer *peer, int floor)
 	test_expect_mtu("probe acked", peer, "ACK", size, 1452, -1);
 	utp_destroy(ctx);
 
-	// lost: everything before it is acked, and a packet after it, so the
-	// timeout lowers the ceiling and resends the probe's data without the padding
+	// lost: everything before it is acked, and the packets after it, so the
+	// timeout lowers the ceiling and resends the probe's data without the
+	// padding. It keeps the window: the size, not congestion, lost the probe.
+	// Writes of three packets leave at most two after the probe: had more
+	// been sent, they would have raised duplicate ACKs, and had they timed
+	// out too, the loss would be congestion's
 	ctx = test_context(1452);
 	s = test_connect(ctx, peer);
+	write_size = 3 * (size_t)(floor - HEADER);
 	uint16 const lost = send_until_probe(ctx, s, peer, syn);
-	test_expect(seq_of(test_sent) != lost, "probe %s: packets sent after it", peer->name);
-	receive_state(ctx, peer, syn, (uint16)(lost - 1), sack_bit((uint16)(lost - 1), (uint16)(lost + 1)));
+	write_size = sizeof data;
+	uint16 const last = seq_of(test_sent);
+	uint32 sack = 0;
+	for (uint16 seq = (uint16)(lost + 1); seq != (uint16)(last + 1); seq++)
+		sack |= sack_bit((uint16)(lost - 1), seq);
+	receive_state(ctx, peer, syn, (uint16)(lost - 1), sack);
 	test_now_ms += 10 * 1000;
 	utp_check_timeouts(ctx);
 	test_expect_mtu("probe lost", peer, "PROBE-TIMEOUT", floor, size - 1, -1);
 	test_expect(seq_of(test_sent) == lost && test_sent[1] == 0 && test_sent_len <= (size_t)floor,
 		"probe %s: resent as seq %u, %zu bytes, no extension", peer->name, seq_of(test_sent), test_sent_len);
+	receive_ack(ctx, peer, syn, last);
+	size_t const before = test_sent_count;
+	(void)utp_write(s, data, sizeof data);
+	test_expect(test_sent_count - before >= 4, "probe lost %s: the window is kept (%zu packets sent)",
+		peer->name, test_sent_count - before);
 	utp_destroy(ctx);
 }
 
@@ -133,6 +149,31 @@ static void check_all_timed_out(const struct test_peer *peer)
 	test_expect(test_last_mtu("TIMEOUT").seen && !test_last_mtu("PROBE-TIMEOUT").seen,
 		"all timed out %s: a timeout, the ceiling left alone", peer->name);
 	utp_destroy(ctx);
+}
+
+// The probe and packets after it time out, though one after it was
+// selectively acked: the probe is blamed for its size, but the other losses
+// are congestion's. The window drops to one packet: only the probe is
+// resent, and nothing more within the RTO.
+static void check_burst_with_probe(const struct test_peer *peer)
+{
+	struct test_conn c = test_probe_out(peer, 1452);
+	uint16 const last = test_seq_of(test_sent);
+	test_expect((uint16)(last - c.probe) >= 3, "burst %s: 3 packets after the probe (last %u, probe %u)",
+		peer->name, (unsigned)last, (unsigned)c.probe);
+	uint16 const before = (uint16)(c.probe - 1);
+	test_receive_sack(c.ctx, c.peer, c.syn, before, test_sack_bit(before, (uint16)(c.probe + 1)));
+	size_t const sent = test_sent_count;
+	test_now_ms += 10 * 1000;
+	utp_check_timeouts(c.ctx);
+	test_expect(test_last_mtu("PROBE-TIMEOUT").seen && test_sent_count == sent + 1
+		&& test_seq_of(test_sent) == c.probe,
+		"burst %s: the probe is blamed and resent alone (%zu sends)", peer->name, test_sent_count - sent);
+	test_now_ms += 600;
+	utp_check_timeouts(c.ctx);
+	test_expect(test_sent_count == sent + 1, "burst %s: no more resends at the old window (%zu sends)",
+		peer->name, test_sent_count - sent);
+	utp_destroy(c.ctx);
 }
 
 static uint64 on_random(utp_callback_arguments *a) { (void)a; return 1000; }
@@ -339,6 +380,7 @@ int main(void)
 		int const floor = families[i].floor;
 		check_probe(peer, floor);
 		check_all_timed_out(peer);
+		check_burst_with_probe(peer);
 		check_probe_resent(peer, floor);
 		check_probe_sacked(peer, floor);
 		check_icmp_below_floor(peer, floor);

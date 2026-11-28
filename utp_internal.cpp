@@ -594,6 +594,9 @@ struct UTPSocket {
 	// this is the sequence number of that probe, and the size of
 	// that packet
 	uint32 mtu_probe_seq, mtu_probe_size;
+	// a probe counted as lost, until its data is acked: resending it is
+	// not a response to congestion. 0 for none
+	uint32 mtu_lost_seq;
 
 	// this is the average delay samples, as compared to the initial
 	// sample. It's averaged over 5 seconds
@@ -659,6 +662,7 @@ struct UTPSocket {
 
 	// called every time mtu_floor or mtu_ceiling are adjusted
 	void mtu_search_update();
+	void mtu_probe_lost();
 	void mtu_reset();
 
 	// Calculates the current receive window
@@ -1026,8 +1030,7 @@ void UTPSocket::send_packet(OutgoingPacket *pkt)
 	if (pkt->transmissions > 0 && mtu_probe_seq != 0 && pkt_seq_nr == mtu_probe_seq) {
 		// The probe is being resent, so it was lost. Its resend is
 		// unpadded, and an ACK of it must not confirm the probe's size
-		mtu_ceiling = mtu_probe_size - 1;
-		mtu_search_update();
+		mtu_probe_lost();
 		log(UTP_LOG_MTU, "MTU [PROBE-RESEND] floor:%d ceiling:%d current:%d"
 			, mtu_floor, mtu_ceiling, mtu_last);
 	}
@@ -1345,27 +1348,29 @@ void UTPSocket::check_timeouts()
 			// size. If every packet sent timed out, that says nothing about
 			// its size.
 			uint16 const oldest = (seq_nr - cur_window_packets) & ACK_NR_MASK;
-			bool probe_lost = false, sent = false;
-			if (mtu_probe_seq != 0 && oldest == mtu_probe_seq) {
-				bool acked = false;
-				for (int i = 1; i < cur_window_packets; ++i) {
-					OutgoingPacket const *p = (OutgoingPacket*)outbuf.get(oldest + i);
-					if (p == NULL) acked = true;
-					else if (p->transmissions > 0) sent = true;
-				}
-				probe_lost = acked || !sent;
+			// `unacked`: a packet after the oldest was sent and not acked,
+			// so it timed out too
+			bool acked = false, unacked = false;
+			for (int i = 1; i < cur_window_packets; ++i) {
+				OutgoingPacket const *p = (OutgoingPacket*)outbuf.get(oldest + i);
+				if (p == NULL) acked = true;
+				else if (p->transmissions > 0) unacked = true;
 			}
+			bool const probe_lost = mtu_probe_seq != 0 && oldest == mtu_probe_seq
+				&& (acked || !unacked);
 			if (probe_lost) {
-				mtu_ceiling = mtu_probe_size - 1;
-				mtu_search_update();
-				// If it was the only packet sent, the loss says nothing about
-				// congestion. To accelerate the binary search for the MTU,
-				// resend immediately and don't reset the window size. With
-				// other packets sent, treat it as any other timeout
-				ignore_loss = !sent;
+				mtu_probe_lost();
 				log(UTP_LOG_MTU, "MTU [PROBE-TIMEOUT] floor:%d ceiling:%d current:%d"
 					, mtu_floor, mtu_ceiling, mtu_last);
 			}
+			// A probe lost for its size says nothing about congestion (RFC
+			// 8899, section 3). To accelerate the binary search for the MTU,
+			// resend immediately and don't reset the window size. Not when
+			// its unpadded resend is lost too, or when other packets timed
+			// out with it: that loss is congestion's
+			OutgoingPacket const *first = (OutgoingPacket*)outbuf.get(oldest);
+			ignore_loss = mtu_lost_seq != 0 && oldest == mtu_lost_seq
+				&& first != NULL && first->transmissions == 1 && !unacked;
 			// we dropepd the probe, clear these fields to
 			// allow us to send a new one
 			mtu_probe_seq = mtu_probe_size = 0;
@@ -1527,6 +1532,14 @@ void UTPSocket::mtu_search_update()
 	}
 }
 
+// The probe was lost: lower the ceiling below it.
+void UTPSocket::mtu_probe_lost()
+{
+	mtu_lost_seq = mtu_probe_seq;
+	mtu_ceiling = mtu_probe_size - 1;
+	mtu_search_update();
+}
+
 void UTPSocket::mtu_reset()
 {
 	mtu_ceiling = get_udp_mtu();
@@ -1583,6 +1596,8 @@ int UTPSocket::ack_packet(uint16 seq)
 	#endif
 
 	outbuf.put(seq, NULL);
+
+	if (seq == mtu_lost_seq) mtu_lost_seq = 0;
 
 	// The probe arrived at its padded size: a cumulative or a selective ACK.
 	// A resent probe is no longer the probe (send_packet()).
@@ -1813,7 +1828,8 @@ void UTPSocket::selective_ack(uint base, const byte *mask, byte len)
 	bool back_off = false;
 	int i = 0;
 	while (nr > 0) {
-		uint v = resends[--nr];
+		// base + bits above can pass 65535: compare seq_nrs masked
+		uint v = resends[--nr] & ACK_NR_MASK;
 		// don't consider the tail of 0:es to be lost packets
 		// only unacked packets with acked packets after should
 		// be considered lost
@@ -1827,8 +1843,10 @@ void UTPSocket::selective_ack(uint base, const byte *mask, byte len)
 		// used in parse_log.py
 		log(UTP_LOG_NORMAL, "Packet %u lost. Resending", v);
 
-		// On Loss
-		back_off = true;
+		// On Loss. A probe lost the first time was most likely too big: no
+		// congestion response for it (RFC 8899, section 3)
+		if (pkt->transmissions > 1 || v == 0 || (v != mtu_probe_seq && v != mtu_lost_seq))
+			back_off = true;
 
 		#ifdef _DEBUG
 		++_stats.rexmit;
@@ -2164,8 +2182,7 @@ size_t utp_process_incoming(UTPSocket *conn, const byte *packet, size_t len, boo
 				// It's likely that the probe was rejected due to its size, but we haven't got an
 				// ICMP report back yet
 				if (pk_ack_nr == ((conn->mtu_probe_seq - 1) & ACK_NR_MASK)) {
-					conn->mtu_ceiling = conn->mtu_probe_size - 1;
-					conn->mtu_search_update();
+					conn->mtu_probe_lost();
 					conn->log(UTP_LOG_MTU, "MTU [DUPACK] floor:%d ceiling:%d current:%d"
 						, conn->mtu_floor, conn->mtu_ceiling, conn->mtu_last);
 				} else {
@@ -2854,6 +2871,7 @@ utp_socket*	utp_create_socket(utp_context *ctx)
 	conn->last_maxed_out_window	= 0;
 	conn->mtu_probe_seq			= 0;
 	conn->mtu_probe_size		= 0;
+	conn->mtu_lost_seq			= 0;
 	conn->mtu_last				= 0;
 	conn->mtu_floor				= 0;
 	conn->current_delay_sum		= 0;
@@ -3335,6 +3353,10 @@ int utp_process_icmp_fragmentation(utp_context *ctx, const byte* buffer, size_t 
 {
 	UTPSocket* conn = parse_icmp_payload(ctx, buffer, len, to, tolen);
 	if (!conn) return 0;
+
+	// Every packet but the probe fits the floor, so the probe is the one
+	// too big: lost for its size, its resend is no response to congestion
+	if (conn->mtu_probe_seq != 0) conn->mtu_lost_seq = conn->mtu_probe_seq;
 
 	bool const ipv6 = conn->addr.get_family() == AF_INET6;
 	// Constrain the next_hop_mtu to sane values.  It might not be initialized or sent properly,
