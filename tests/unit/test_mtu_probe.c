@@ -240,47 +240,90 @@ static void check_small_gap(const struct test_peer *peer, int floor)
 	utp_destroy(ctx);
 }
 
-// The peer's receive window holds two packets: too few after a probe to raise
-// duplicate ACKs, so no probe goes out.
-static void check_small_peer_window(const struct test_peer *peer, int floor)
+// Each round writes `len` bytes and ACKs everything sent, twice, so a tail
+// Nagle held goes out and is acked too. Stops when a write sends a probe;
+// returns its seq_nr.
+static uint16 write_rounds_until_probe(utp_context *ctx, utp_socket *s, const struct test_peer *peer,
+	const byte *syn, size_t len)
 {
-	peer_window = 2 * (uint32)floor;
+	test_dontfrag_len = 0;
+	for (int round = 0; round < 50 && test_dontfrag_len == 0; round++) {
+		(void)utp_write(s, data, len);
+		if (test_dontfrag_len != 0) break;
+		for (int i = 0; i < 2; i++) {
+			test_now_ms += 10;
+			receive_ack(ctx, peer, syn, seq_of(test_sent));
+		}
+	}
+	return seq_of(test_dontfrag);
+}
+
+// A context with a 1452-byte UDP MTU and a connection to `peer`, its SYN
+// acked; `syn` gets the SYN.
+static utp_context *connect_acked(const struct test_peer *peer, utp_socket **s, byte *syn)
+{
 	utp_context *ctx = test_context(1452);
-	utp_socket *s = test_connect(ctx, peer);
+	*s = test_connect(ctx, peer);
+	memcpy(syn, test_sent, HEADER);
+	receive_ack(ctx, peer, syn, seq_of(syn));
+	return ctx;
+}
+
+// The peer's receive window holds two packets: too few after a probe to raise
+// duplicate ACKs. The probe goes out with nothing else in flight, and its
+// timeout blames it alone.
+static void check_lone_probe(const struct test_peer *peer, int floor)
+{
+	size_t const tail = 0;
+	peer_window = 2 * (uint32)floor;
+	utp_socket *s;
 	byte syn[HEADER];
-	(void)send_until_probe(ctx, s, peer, syn);
-	test_expect(test_dontfrag_len == 0, "small peer window %s: no probe (got %zu bytes)",
-		peer->name, test_dontfrag_len);
+	utp_context *ctx = connect_acked(peer, &s, syn);
+	uint16 const probe = write_rounds_until_probe(ctx, s, peer, syn, (size_t)floor - HEADER + tail);
+	test_expect(test_dontfrag_len != 0 && seq_of(test_sent) == probe,
+		"lone probe %s, %zu-byte tail: the last packet sent (last %u, probe %u)", peer->name, tail,
+		seq_of(test_sent), probe);
+	test_now_ms += 10 * 1000;
+	utp_check_timeouts(ctx);
+	test_expect_mtu("lone probe lost", peer, "PROBE-TIMEOUT", floor, (int)test_dontfrag_len - 1, -1);
 	utp_destroy(ctx);
 	peer_window = 1 << 20;
 }
 
 // The peer's window holds four packets and a little more. A probe's padding
 // does not fit next to three full packets: the window must count it, so the
-// bytes in flight stay within the peer's window.
+// bytes in flight stay within the peer's window. The probe goes out first,
+// with nothing before it in flight, rather than among packets with too few
+// after it to raise duplicate ACKs.
 static void check_padding_fits_window(const struct test_peer *peer, int floor)
 {
 	peer_window = 4 * (uint32)(floor - HEADER) + 50;
-	utp_context *ctx = test_context(1452);
-	utp_socket *s = test_connect(ctx, peer);
+	utp_socket *s;
 	byte syn[HEADER];
-	memcpy(syn, test_sent, HEADER);
-	receive_ack(ctx, peer, syn, seq_of(syn));
+	utp_context *ctx = connect_acked(peer, &s, syn);
 	size_t most = 0;
 	int rounds_after_probe = 0;
+	uint16 before = 0, followers = 0;
 	for (int round = 0; round < 50 && rounds_after_probe < 5; round++) {
 		size_t const count = test_sent_count, bytes = test_sent_bytes;
 		(void)utp_write(s, data, sizeof data);
 		// everything sent since the last ACK is in flight; less the headers
 		size_t const in_flight = test_sent_bytes - bytes - HEADER * (test_sent_count - count);
 		if (in_flight > most) most = in_flight;
-		if (test_dontfrag_len != 0) rounds_after_probe++;
+		if (test_dontfrag_len != 0 && rounds_after_probe++ == 0) {
+			// each round starts with nothing in flight
+			followers = (uint16)(seq_of(test_sent) - seq_of(test_dontfrag));
+			before = (uint16)(test_sent_count - count - 1 - followers);
+		}
 		test_now_ms += 10;
 		receive_ack(ctx, peer, syn, seq_of(test_sent));
 	}
 	test_expect(test_dontfrag_len != 0 && most <= peer_window,
 		"padding in the window %s: a probe, and at most %u bytes in flight (got %zu)",
 		peer->name, peer_window, most);
+	test_expect(before == 0 || followers >= 3,
+		"padding in the window %s: the probe first, or 3 packets after it (%u before, %u after)",
+		peer->name, (unsigned)before, (unsigned)followers);
 	utp_destroy(ctx);
 	peer_window = 1 << 20;
 }
@@ -300,7 +343,7 @@ int main(void)
 		check_probe_sacked(peer, floor);
 		check_icmp_below_floor(peer, floor);
 		check_small_gap(peer, floor);
-		check_small_peer_window(peer, floor);
+		check_lone_probe(peer, floor);
 		check_padding_fits_window(peer, floor);
 	}
 	return test_result();
