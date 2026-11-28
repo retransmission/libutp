@@ -82,6 +82,11 @@
 // that hasn't been acked yet
 #define DUPLICATE_ACKS_BEFORE_RESEND 3
 
+// An MTU probe can be lost for a reason other than its size. The search
+// lowers its ceiling only when this many probes in a row at one size are
+// lost (RFC 8899, MAX_PROBES)
+#define MTU_PROBE_TRIES 2
+
 // Allow a reception window of at least 3 ack_nrs behind seq_nr
 // A non-SYN packet with an ack_nr difference greater than this is
 // considered suspicious and ignored
@@ -594,6 +599,8 @@ struct UTPSocket {
 	// this is the sequence number of that probe, and the size of
 	// that packet
 	uint32 mtu_probe_seq, mtu_probe_size;
+	// probes lost in a row at the size being probed
+	uint32 mtu_probe_losses;
 	// a probe counted as lost, until its data is acked: resending it is
 	// not a response to congestion. 0 for none
 	uint32 mtu_lost_seq;
@@ -1516,6 +1523,7 @@ void UTPSocket::mtu_search_update()
 
 	// enable a new probe to be sent
 	mtu_probe_seq = mtu_probe_size = 0;
+	mtu_probe_losses = 0;
 
 	// if the floor and ceiling are close enough, consider the
 	// MTU binary search complete. We set the current value
@@ -1532,10 +1540,15 @@ void UTPSocket::mtu_search_update()
 	}
 }
 
-// The probe was lost: lower the ceiling below it.
+// The probe was lost: probe its size again, or lower the ceiling below it
+// after MTU_PROBE_TRIES losses in a row.
 void UTPSocket::mtu_probe_lost()
 {
 	mtu_lost_seq = mtu_probe_seq;
+	if (++mtu_probe_losses < MTU_PROBE_TRIES) {
+		mtu_probe_seq = mtu_probe_size = 0;
+		return;
+	}
 	mtu_ceiling = mtu_probe_size - 1;
 	mtu_search_update();
 }
@@ -2871,6 +2884,7 @@ utp_socket*	utp_create_socket(utp_context *ctx)
 	conn->last_maxed_out_window	= 0;
 	conn->mtu_probe_seq			= 0;
 	conn->mtu_probe_size		= 0;
+	conn->mtu_probe_losses		= 0;
 	conn->mtu_lost_seq			= 0;
 	conn->mtu_last				= 0;
 	conn->mtu_floor				= 0;
