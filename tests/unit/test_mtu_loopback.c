@@ -30,17 +30,6 @@ static int paddings[MAX_DGRAM];
 
 static byte pattern(size_t offset) { return (byte)(offset * 7 + (offset >> 11)); }
 
-// The padding of a probe: its extension chain, less the header.
-static size_t padding_of(const byte *pkt, size_t len)
-{
-	size_t off = TEST_HEADER;
-	for (byte next = pkt[1]; next != 0 && off + 2 <= len;) {
-		next = pkt[off];
-		off += 2 + pkt[off + 1];
-	}
-	return off - TEST_HEADER;
-}
-
 static uint64 on_sendto(utp_callback_arguments *a)
 {
 	int const to_receiver = a->context == sender;
@@ -50,7 +39,11 @@ static uint64 on_sendto(utp_callback_arguments *a)
 		drop_probe = 0;
 		return 0;
 	}
-	if (to_receiver && (a->flags & UTP_UDP_DONTFRAG)) paddings[padding_of(a->buf, a->len)] = 1;
+	if (to_receiver && (a->flags & UTP_UDP_DONTFRAG)) {
+		// the padding: its extension chain, less the header; 0 if malformed
+		size_t const off = test_data_offset(a->buf, a->len);
+		paddings[off ? off - TEST_HEADER : 0] = 1;
+	}
 	struct dgram *d = &queue[(queue_head + queue_len++) % QUEUE];
 	d->to_receiver = to_receiver;
 	d->len = a->len;

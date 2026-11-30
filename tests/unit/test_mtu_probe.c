@@ -36,23 +36,6 @@ static void lose_at_sack(utp_context *ctx, const struct test_peer *peer, const b
 		| test_sack_bit(before, (uint16)(probe + 2)) | test_sack_bit(before, (uint16)(probe + 3)));
 }
 
-// Walks the probe's extension chain; returns where the data starts, or 0.
-static size_t data_offset(const byte *pkt, size_t len)
-{
-	if (pkt[1] != 2) return 0; // first: extension bits, which every libutp accepts
-	size_t off = TEST_HEADER;
-	for (byte next = pkt[1]; next != 0;) {
-		if (off + 2 > len) return 0;
-		next = pkt[off];
-		size_t const ext_len = pkt[off + 1];
-		for (size_t i = 0; i < ext_len; i++)
-			if (pkt[off + 2 + i] != 0) return 0;
-		off += 2 + ext_len;
-		if (next != 0 && next != 255) return 0;
-	}
-	return off;
-}
-
 static size_t max_header_overhead;
 
 static uint64 on_overhead(utp_callback_arguments *a)
@@ -75,7 +58,7 @@ static void check_probe(const struct test_peer *peer, int floor)
 	test_expect(test_dontfrag_len == (size_t)size && test_dontfrag[0] >> 4 == TEST_ST_DATA,
 		"probe %s: a %d-byte data packet (got %zu)", peer->name, size, test_dontfrag_len);
 
-	size_t const off = data_offset(test_dontfrag, test_dontfrag_len);
+	size_t const off = test_data_offset(test_dontfrag, test_dontfrag_len);
 	size_t const payload = off ? test_dontfrag_len - off : 0;
 	int all_x = payload > 0;
 	for (size_t i = off; all_x && i < test_dontfrag_len; i++) all_x = test_dontfrag[i] == 'x';

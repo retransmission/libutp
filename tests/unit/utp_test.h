@@ -144,6 +144,11 @@ uint32 test_sack_bit(uint16 ack_nr, uint16 seq);
 // 64 KiB of 'x', for utp_write().
 extern byte test_data[64 * 1024];
 
+// Walks an MTU probe's extension chain: extension bits, then padding
+// extensions of zeros. Returns where the data starts, or 0 if the chain is
+// not that.
+size_t test_data_offset(const byte *pkt, size_t len);
+
 // Write `len` bytes of test_data and ACK everything sent until a new probe
 // goes out, 10 ms per round trip. Leaves the probe unacked; returns its
 // seq_nr.

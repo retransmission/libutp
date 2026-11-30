@@ -276,6 +276,22 @@ void test_receive_ack(utp_context *ctx, const struct test_peer *peer, const byte
 
 uint32 test_sack_bit(uint16 ack_nr, uint16 seq) { return 1u << (uint16)(seq - ack_nr - 2); }
 
+size_t test_data_offset(const byte *pkt, size_t len)
+{
+	if (pkt[1] != 2) return 0; // first: extension bits, which every libutp accepts
+	size_t off = TEST_HEADER;
+	for (byte next = pkt[1]; next != 0;) {
+		if (off + 2 > len) return 0;
+		next = pkt[off];
+		size_t const ext_len = pkt[off + 1];
+		for (size_t i = 0; i < ext_len; i++)
+			if (pkt[off + 2 + i] != 0) return 0;
+		off += 2 + ext_len;
+		if (next != 0 && next != 255) return 0;
+	}
+	return off;
+}
+
 uint16 test_write_until_probe(utp_context *ctx, utp_socket *s, const struct test_peer *peer, const byte *syn,
 	size_t len)
 {
