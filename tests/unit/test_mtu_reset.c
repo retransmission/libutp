@@ -5,8 +5,6 @@
  */
 #include "utp_test.h"
 
-#include <string.h>
-
 // Connect starts the floor at the family's size. mtu_reset() keeps a floor
 // it already has, so it must start at 0, not whatever an earlier socket left
 // in that memory.
@@ -18,7 +16,7 @@ static void check_init(const struct test_peer *peer, int floor)
 
 	ctx = test_context(1452);
 	test_connect(ctx, peer);
-	test_expect_mtu("connect", peer, "RESET", floor, 1452, (floor + 1452) / 2);
+	test_expect_mtu("connect", peer, "RESET", floor, 1452, test_first_probe(floor));
 	utp_destroy(ctx);
 }
 
@@ -43,7 +41,7 @@ static void check_reset(const struct test_peer *peer, uint64 new_udp_mtu, int fl
 // until a new search climbs back.
 static void check_reset_keeps_floor(const struct test_peer *peer)
 {
-	struct test_conn c = test_probe_out(peer, 1452);
+	struct test_conn c = test_probe_out(peer, 1452, 1000);
 	int const raised = (int)test_dontfrag_len;
 	test_conn_ack(&c, c.probe);
 	test_expect_mtu("probe acked", peer, "ACK", raised, 1452, -1);
@@ -58,25 +56,21 @@ static void check_reset_keeps_floor(const struct test_peer *peer)
 // the new ceiling.
 static void check_probe_across_reset(const struct test_peer *peer)
 {
-	utp_context *ctx = test_context(1452);
-	utp_socket *s = test_connect(ctx, peer);
-	byte syn[TEST_HEADER];
-	memcpy(syn, test_sent, TEST_HEADER);
-	test_receive_ack(ctx, peer, syn, test_seq_of(syn));
+	struct test_conn c = test_connected(peer, 1452, 0, 1000);
 	// write and ACK until a probe goes out, and leave it unacked
-	uint16 const probe = test_write_until_probe(ctx, s, peer, syn, 500);
+	uint16 const probe = test_write_until_probe(&c, 500, 1);
 	test_expect(test_dontfrag_len != 0, "probe %s: %zu bytes", peer->name, test_dontfrag_len);
 
 	uint64 const narrower = test_dontfrag_len - 1;
 	test_udp_mtu = narrower;
 	test_now_ms += 31 * 60 * 1000;
-	(void)utp_write(s, test_data, sizeof test_data);
+	(void)utp_write(c.s, test_data, sizeof test_data);
 	test_expect_mtu("reset with a probe out", peer, "RESET", -1, (int)narrower, -1);
 
-	test_receive_ack(ctx, peer, syn, probe);
+	test_conn_ack(&c, probe);
 	struct test_mtu const ack = test_last_mtu("ACK");
 	test_expect(!ack.seen, "old probe acked %s: floor %d, ceiling %d", peer->name, ack.floor, ack.ceiling);
-	utp_destroy(ctx);
+	utp_destroy(c.ctx);
 }
 
 int main(void)

@@ -6,13 +6,11 @@
 
 #include <string.h>
 
-static int probe_size(int floor) { return (floor + 1452) / 2; }
-
 // Three duplicate ACKs of the packet before the probe: it was lost, most
 // likely for its size, before any ICMP or timeout says so.
 static void check_dupack_blames_probe(const struct test_peer *peer, int floor)
 {
-	struct test_conn c = test_probe_out(peer, 1452);
+	struct test_conn c = test_probe_out(peer, 1452, 1000);
 	test_expect((uint16)(test_seq_of(test_sent) - c.probe) >= 3, "dupack %s: 3 packets after the probe", peer->name);
 	for (int i = 0; i < 4; i++) test_conn_ack(&c, (uint16)(c.probe - 1)); // an ACK, then 3 duplicates
 	// one loss blames the probe; the ceiling waits for MTU_PROBE_TRIES (2)
@@ -32,17 +30,15 @@ static size_t window_after_loss(const struct test_peer *peer, int floor, enum lo
 	// Without fix/utp-connect-fast-resend, selective_ack() resends nothing
 	// when the SYN's random seq_nr is far from 1: start at 1000
 	struct test_conn c = test_connected(peer, 1452, 10, 1000);
-	c.probe = test_send_until_probe(c.ctx, c.s, peer, c.syn);
+	(void)test_write_until_probe(&c, sizeof test_data, 1);
 	uint16 const last = test_seq_of(test_sent);
 	uint16 const lost = loss == AFTER_PROBE ? (uint16)(c.probe + 1) : c.probe;
 	test_expect((uint16)(last - lost) >= 3, "loss %s: 3 packets after the lost one", peer->name);
 	if (loss == PROBE_REPORTED)
 		test_expect(utp_process_icmp_fragmentation(c.ctx, test_dontfrag, test_dontfrag_len,
-			(const struct sockaddr *)&peer->ss, peer->len, (uint16)(probe_size(floor) - 14)) == 1,
+			(const struct sockaddr *)&peer->ss, peer->len, (uint16)(test_first_probe(floor) - 14)) == 1,
 			"icmp loss %s: the ICMP report is taken", peer->name);
-	uint16 const before = (uint16)(lost - 1);
-	if (loss != NO_LOSS) test_receive_sack(c.ctx, c.peer, c.syn, before, test_sack_bit(before, (uint16)(lost + 1)) |
-		test_sack_bit(before, (uint16)(lost + 2)) | test_sack_bit(before, (uint16)(lost + 3)));
+	if (loss != NO_LOSS) test_conn_sack_lost(&c, lost);
 	test_expect(loss == NO_LOSS || test_seq_of(test_sent) == lost, "loss %s: %u is resent (last sent %u)",
 		peer->name, (unsigned)lost, (unsigned)test_seq_of(test_sent));
 	test_now_ms += 10;
@@ -74,7 +70,7 @@ static void check_probe_loss_keeps_window(const struct test_peer *peer, int floo
 // the probe, so the next new packet can be one.
 static void check_dupack_before_probe(const struct test_peer *peer)
 {
-	struct test_conn c = test_probe_out(peer, 1452);
+	struct test_conn c = test_probe_out(peer, 1452, 1000);
 	for (int i = 0; i < 4; i++) test_conn_ack(&c, (uint16)(c.probe - 3));
 	test_expect(!test_last_mtu("DUPACK").seen, "dupack of an older packet %s: no blame on the probe", peer->name);
 	size_t const probes = test_dontfrag_count;
@@ -90,12 +86,12 @@ static void check_icmp_after_ack(const struct test_peer *peer, int floor)
 {
 	static const int below[] = { 0, 14, 200 };
 	for (size_t i = 0; i < sizeof below / sizeof below[0]; i++) {
-		struct test_conn c = test_probe_out(peer, 1452);
+		struct test_conn c = test_probe_out(peer, 1452, 1000);
 		byte quoted[2048];
 		size_t const quoted_len = test_dontfrag_len;
 		memcpy(quoted, test_dontfrag, quoted_len);
 		test_conn_ack(&c, c.probe);
-		uint16 const next_hop = (uint16)(probe_size(floor) - below[i]);
+		uint16 const next_hop = (uint16)(test_first_probe(floor) - below[i]);
 		utp_process_icmp_fragmentation(c.ctx, quoted, quoted_len,
 			(const struct sockaddr *)&peer->ss, peer->len, next_hop);
 		struct test_mtu const icmp = test_last_mtu("ICMP");
@@ -115,12 +111,12 @@ static void check_icmp_after_ack(const struct test_peer *peer, int floor)
 // the probe's ACK still counts.
 static void check_close_with_probe_out(const struct test_peer *peer, int floor)
 {
-	struct test_conn c = test_probe_out(peer, 1452);
+	struct test_conn c = test_probe_out(peer, 1452, 1000);
 	size_t const probes = test_dontfrag_count;
 	utp_close(c.s);
 	test_conn_ack(&c, test_seq_of(test_sent));
 	test_expect(test_dontfrag_count == probes, "close %s: the FIN is not a probe", peer->name);
-	test_expect_mtu("close with a probe out", peer, "ACK", probe_size(floor), 1452, -1);
+	test_expect_mtu("close with a probe out", peer, "ACK", test_first_probe(floor), 1452, -1);
 	utp_destroy(c.ctx);
 }
 
@@ -128,14 +124,14 @@ static void check_close_with_probe_out(const struct test_peer *peer, int floor)
 // any timeout: the probe's ACK still raises the floor, and data flows again.
 static void check_zero_window(const struct test_peer *peer, int floor)
 {
-	struct test_conn c = test_probe_out(peer, 1452);
+	struct test_conn c = test_probe_out(peer, 1452, 1000);
 	test_peer_window = 0;
 	test_conn_ack(&c, (uint16)(c.probe - 1));
 	test_now_ms += 100;
 	utp_check_timeouts(c.ctx);
 	test_peer_window = 1 << 20;
 	test_conn_ack(&c, c.probe);
-	test_expect_mtu("zero window, then the probe's ack", peer, "ACK", probe_size(floor), 1452, -1);
+	test_expect_mtu("zero window, then the probe's ack", peer, "ACK", test_first_probe(floor), 1452, -1);
 	size_t const sent = test_sent_count;
 	(void)utp_write(c.s, test_data, sizeof test_data);
 	test_expect(test_sent_count > sent, "zero window %s: data flows again", peer->name);

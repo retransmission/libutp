@@ -250,29 +250,7 @@ void test_receive_pkt(utp_context *ctx, const struct test_peer *peer, const stru
 	test_receive(ctx, peer, pkt, len + p->len);
 }
 
-void test_receive_state(utp_context *ctx, const struct test_peer *peer, const byte *syn,
-	uint16 ack_nr, uint32 window, uint32 sack)
-{
-	enum { PEER_SEQ = 100 };
-	struct test_pkt p = test_pkt(TEST_ST_STATE, test_conn_id_of(syn), PEER_SEQ, ack_nr);
-	p.window = window;
-	p.sack = sack;
-	p.sack_len = sack ? 4 : 0;
-	test_receive_pkt(ctx, peer, &p);
-}
-
 uint16 test_seq_of(const byte *pkt) { return (uint16)(pkt[16] << 8 | pkt[17]); }
-
-void test_receive_sack(utp_context *ctx, const struct test_peer *peer, const byte *syn,
-	uint16 ack_nr, uint32 sack)
-{
-	test_receive_state(ctx, peer, syn, ack_nr, test_peer_window, sack);
-}
-
-void test_receive_ack(utp_context *ctx, const struct test_peer *peer, const byte *syn, uint16 ack_nr)
-{
-	test_receive_sack(ctx, peer, syn, ack_nr, 0);
-}
 
 uint32 test_sack_bit(uint16 ack_nr, uint16 seq) { return 1u << (uint16)(seq - ack_nr - 2); }
 
@@ -292,39 +270,29 @@ size_t test_data_offset(const byte *pkt, size_t len)
 	return off;
 }
 
-uint16 test_write_until_probe(utp_context *ctx, utp_socket *s, const struct test_peer *peer, const byte *syn,
-	size_t len)
+uint16 test_write_until_probe(struct test_conn *c, size_t len, int acks)
 {
 	test_dontfrag_len = 0;
 	for (int round = 0; round < 50; round++) {
-		(void)utp_write(s, test_data, len);
+		(void)utp_write(c->s, test_data, len);
 		if (test_dontfrag_len != 0) break;
-		test_now_ms += 10;
-		test_receive_ack(ctx, peer, syn, test_seq_of(test_sent));
+		for (int i = 0; i < acks; i++) {
+			test_now_ms += 10;
+			test_conn_ack(c, test_seq_of(test_sent));
+		}
 	}
-	return test_seq_of(test_dontfrag);
+	c->probe = test_seq_of(test_dontfrag);
+	return c->probe;
 }
 
-uint16 test_send_until_probe(utp_context *ctx, utp_socket *s, const struct test_peer *peer, byte *syn)
+struct test_conn test_probe_out(const struct test_peer *peer, uint64 udp_mtu, uint16 syn_seq)
 {
-	memcpy(syn, test_sent, TEST_HEADER);
-	test_receive_ack(ctx, peer, syn, test_seq_of(syn));
-	return test_write_until_probe(ctx, s, peer, syn, sizeof test_data);
-}
-
-struct test_conn test_probe_out(const struct test_peer *peer, uint64 udp_mtu)
-{
-	struct test_conn c;
-	memset(&c, 0, sizeof c);
-	c.ctx = test_context(udp_mtu);
-	c.s = test_connect(c.ctx, peer);
-	c.peer = peer;
-	c.probe = test_send_until_probe(c.ctx, c.s, peer, c.syn);
-	c.conn_id = test_conn_id_of(c.syn);
-	c.peer_seq = 100; // test_receive_state()'s
-	c.peer_ack = test_seq_of(test_sent);
+	struct test_conn c = test_connected(peer, udp_mtu, 0, syn_seq);
+	(void)test_write_until_probe(&c, sizeof test_data, 1);
 	return c;
 }
+
+int test_first_probe(int floor) { return (floor + 1452) / 2; }
 
 struct test_conn test_connected(const struct test_peer *peer, uint64 udp_mtu, uint64 rtt_ms, uint16 syn_seq)
 {
@@ -383,6 +351,13 @@ void test_conn_sack(struct test_conn *c, uint16 ack_nr, uint32 sack)
 void test_conn_ack(struct test_conn *c, uint16 ack_nr)
 {
 	test_conn_sack(c, ack_nr, 0);
+}
+
+void test_conn_sack_lost(struct test_conn *c, uint16 lost)
+{
+	uint16 const before = (uint16)(lost - 1);
+	test_conn_sack(c, before, test_sack_bit(before, (uint16)(lost + 1)) | test_sack_bit(before, (uint16)(lost + 2))
+		| test_sack_bit(before, (uint16)(lost + 3)));
 }
 
 size_t test_conn_fill(struct test_conn *c, uint16 *first)
