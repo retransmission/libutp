@@ -671,6 +671,7 @@ struct UTPSocket {
 	void mtu_search_update();
 	void mtu_probe_lost();
 	void mtu_reset();
+	size_t mtu_probe_size_for(const OutgoingPacket *pkt) const;
 
 	// Calculates the current receive window
 	size_t get_rcv_window()
@@ -741,6 +742,9 @@ struct UTPSocket {
 	void send_packet(OutgoingPacket *pkt);
 
 	bool is_full(int bytes = -1);
+	// the most bytes in flight: the congestion window, the peer's receive
+	// window and opt_sndbuf
+	size_t max_send() const { return std::min({ max_window, opt_sndbuf, max_window_user }); }
 	bool flush_packets();
 	void write_outgoing_packet(size_t payload, uint flags, struct utp_iovec *iovec, size_t num_iovecs);
 
@@ -989,7 +993,6 @@ void UTPSocket::send_packet(OutgoingPacket *pkt)
 	// a socket. Only enforce the quota when we're sending
 	// at slow rates (max window < packet size)
 
-	//size_t max_send = std::min(max_window, opt_sndbuf, max_window_user);
 	uint64 const cur_time = utp_call_get_milliseconds(this->ctx, this);
 
 	if (pkt->transmissions == 0 || pkt->need_resend) {
@@ -1013,7 +1016,6 @@ void UTPSocket::send_packet(OutgoingPacket *pkt)
 
 	//socklen_t salen;
 	//SOCKADDR_STORAGE sa = addr.get_sockaddr_storage(&salen);
-	bool use_as_mtu_probe = false;
 
 	if (mtu_discover_time < cur_time) {
 		// it's time to reset our MTU assupmtions
@@ -1021,18 +1023,6 @@ void UTPSocket::send_packet(OutgoingPacket *pkt)
 		mtu_reset();
 	}
 
-	// While the search is open, packets are mtu_floor bytes or less, a size
-	// known to get through. One new data packet at a time is the probe: it
-	// is padded to mtu_last, the size being probed, and sent with
-	// UTP_UDP_DONTFRAG. The padding is added to a copy, so a resend of a
-	// lost probe goes out at the packet's own size and fits where the floor
-	// does. The probe waits until the window has room for enough packets
-	// after it to raise duplicate ACKs, so its loss is seen in a round trip
-	// rather than at a timeout. A window that stays too small for that, out
-	// of slow start or capped by the peer or UTP_SNDBUF, sends the probe when
-	// nothing else is in flight: a timeout then blames the probe alone,
-	// without a congestion response. The probe is known by its seq_nr; 0 means no
-	// probe, so a packet whose seq_nr wrapped to 0 is not used.
 	uint16 const pkt_seq_nr = p1->seq_nr;
 	if (pkt->transmissions > 0 && mtu_probe_seq != 0 && pkt_seq_nr == mtu_probe_seq) {
 		// The probe is being resent, so it was lost. Its resend is
@@ -1041,30 +1031,11 @@ void UTPSocket::send_packet(OutgoingPacket *pkt)
 		log(UTP_LOG_MTU, "MTU [PROBE-RESEND] floor:%d ceiling:%d current:%d"
 			, mtu_floor, mtu_ceiling, mtu_last);
 	}
-	// a full packet near the end of the search has no room for the padding
-	// at mtu_last: probe the smallest size that has
-	size_t const probe_size = std::max<size_t>(mtu_last, pkt->length + PROBE_PADDING_MIN);
-	size_t const max_send = std::min({ max_window, opt_sndbuf, max_window_user });
-	// the probe, its padding, and enough packets after it to raise
-	// duplicate ACKs
-	size_t const probe_window = (DUPLICATE_ACKS_BEFORE_RESEND + 1) * get_packet_size()
-		+ (probe_size - pkt->length);
-	bool const window_stays_small = !slow_start || std::min(opt_sndbuf, max_window_user) < probe_window;
-	if (mtu_floor < mtu_ceiling
-		&& mtu_probe_seq == 0
-		&& pkt_seq_nr != 0
-		&& pkt->transmissions == 0
-		&& p1->type() == ST_DATA
-		&& (max_send >= probe_window
-			|| (window_stays_small && pkt_seq_nr == ((seq_nr - cur_window_packets) & ACK_NR_MASK)))
-		&& probe_size <= mtu_ceiling
-		// the padding counts against the window too (pkt->padding)
-		&& cur_window + (probe_size - pkt->length) <= max_send) {
-
+	size_t const probe_size = mtu_probe_size_for(pkt);
+	if (probe_size != 0) {
 		assert(mtu_last <= mtu_ceiling);
 		mtu_probe_seq = pkt_seq_nr;
 		mtu_probe_size = (uint32)probe_size;
-		use_as_mtu_probe = true;
 		log(UTP_LOG_MTU, "MTU [PROBE] floor:%d ceiling:%d current:%d"
 			, mtu_floor, mtu_ceiling, mtu_probe_size);
 	}
@@ -1073,11 +1044,13 @@ void UTPSocket::send_packet(OutgoingPacket *pkt)
 	bandwidth_type_t const type = (state == CS_SYN_SENT) ? connect_overhead
 		: (pkt->transmissions == 1) ? payload_bandwidth
 		: retransmit_overhead;
-	if (!use_as_mtu_probe) {
+	if (probe_size == 0) {
 		send_data((byte*)pkt->data, pkt->length, type, 0);
 		return;
 	}
 
+	// The padding goes into a copy, so a resend of a lost probe goes out at
+	// the packet's own size and fits where the floor does.
 	size_t const header_size = get_header_size();
 	byte *probe = (byte*)malloc(mtu_probe_size);
 	memcpy(probe, pkt->data, header_size);
@@ -1094,12 +1067,49 @@ void UTPSocket::send_packet(OutgoingPacket *pkt)
 		utp_call_on_overhead_statistics(ctx, this, true, pkt->padding, header_overhead);
 }
 
+// The size to probe with `pkt`, a packet about to be sent, or 0 for none.
+//
+// While the search is open, packets are mtu_floor bytes or less, a size
+// known to get through. One new data packet at a time is the probe: it is
+// padded to mtu_last, the size being probed, and sent with
+// UTP_UDP_DONTFRAG. The probe waits until the window has room for enough
+// packets after it to raise duplicate ACKs, so its loss is seen in a round
+// trip rather than at a timeout. A window that stays too small for that, out
+// of slow start or capped by the peer or UTP_SNDBUF, sends the probe when
+// nothing else is in flight: a timeout then blames the probe alone, without
+// a congestion response. The probe is known by its seq_nr; 0 means no probe,
+// so a packet whose seq_nr wrapped to 0 is not used.
+size_t UTPSocket::mtu_probe_size_for(const OutgoingPacket *pkt) const
+{
+	const PacketFormatV1 *p1 = (const PacketFormatV1*)pkt->data;
+	uint16 const pkt_seq_nr = p1->seq_nr;
+	if (mtu_floor >= mtu_ceiling || mtu_probe_seq != 0 || pkt_seq_nr == 0
+		|| pkt->transmissions > 0 || p1->type() != ST_DATA)
+		return 0;
+
+	// a full packet near the end of the search has no room for the padding
+	// at mtu_last: probe the smallest size that has
+	size_t const probe_size = std::max<size_t>(mtu_last, pkt->length + PROBE_PADDING_MIN);
+	if (probe_size > mtu_ceiling) return 0;
+
+	size_t const padding = probe_size - pkt->length;
+	// the probe, its padding, and enough packets after it to raise
+	// duplicate ACKs
+	size_t const probe_window = (DUPLICATE_ACKS_BEFORE_RESEND + 1) * get_packet_size() + padding;
+	bool const window_stays_small = !slow_start || std::min(opt_sndbuf, max_window_user) < probe_window;
+	bool const oldest = pkt_seq_nr == ((seq_nr - cur_window_packets) & ACK_NR_MASK);
+	if (max_send() < probe_window && !(window_stays_small && oldest)) return 0;
+	// the padding counts against the window too (pkt->padding)
+	if (cur_window + padding > max_send()) return 0;
+	return probe_size;
+}
+
 bool UTPSocket::is_full(int bytes)
 {
 	size_t packet_size = get_packet_size();
 	if (bytes < 0) bytes = packet_size;
 	else if (bytes > (int)packet_size) bytes = (int)packet_size;
-	size_t max_send = std::min({ max_window, opt_sndbuf, max_window_user });
+	size_t const max_send = this->max_send();
 
 	// subtract one to save space for the FIN packet
 	if (cur_window_packets >= OUTGOING_BUFFER_MAX_SIZE - 1) {
