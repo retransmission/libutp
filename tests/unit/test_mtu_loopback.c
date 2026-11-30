@@ -28,7 +28,16 @@ static utp_context *sender, *receiver;
 static size_t received, wrong;
 static int paddings[MAX_DGRAM];
 
-static byte pattern(size_t offset) { return (byte)(offset * 7 + (offset >> 11)); }
+// The stream's bytes: offset * 7 + (offset >> 11), which repeats every
+// 512 KiB. One period, and a write's worth past it, so any write or read
+// is a slice: built once, compared with memcmp().
+enum { PERIOD = 512 * 1024, WRITE = 8192 };
+static byte pattern[PERIOD + WRITE];
+
+static void init_pattern(void)
+{
+	for (size_t i = 0; i < sizeof pattern; i++) pattern[i] = (byte)(i * 7 + (i >> 11));
+}
 
 static uint64 on_sendto(utp_callback_arguments *a)
 {
@@ -60,8 +69,13 @@ static uint64 on_accept(utp_callback_arguments *a)
 
 static uint64 on_read(utp_callback_arguments *a)
 {
-	for (size_t i = 0; i < a->len; i++)
-		if (a->buf[i] != pattern(received + i)) wrong++;
+	for (size_t done = 0; done < a->len;) {
+		size_t const at = (received + done) % PERIOD;
+		size_t const n = a->len - done < PERIOD - at ? a->len - done : PERIOD - at;
+		if (memcmp(a->buf + done, pattern + at, n) != 0)
+			for (size_t i = 0; i < n; i++) wrong += a->buf[done + i] != pattern[at + i];
+		done += n;
+	}
 	received += a->len;
 	utp_read_drained(a->socket);
 	return 0;
@@ -80,10 +94,6 @@ static void deliver(const struct test_peer *peer)
 	utp_issue_deferred_acks(sender);
 }
 
-// utp_connect() leaves fast_resend_seq_nr at 1, and selective_ack() resends
-// nothing when seq_nr starts more than half the space away from it: each
-// lost probe would cost a timeout. Start near it: the SYN at 1000.
-
 // Sends over a path of `path` bytes until the MTU search is done and every
 // byte written is received; returns the sender's floor, or 0.
 static int transfer(const struct test_peer *peer, uint64 udp_mtu, size_t path)
@@ -95,6 +105,9 @@ static int transfer(const struct test_peer *peer, uint64 udp_mtu, size_t path)
 	utp_set_callback(receiver, UTP_ON_READ, on_read);
 	sender = test_context(udp_mtu);
 	utp_set_callback(sender, UTP_SENDTO, on_sendto);
+	// utp_connect() leaves fast_resend_seq_nr at 1, and selective_ack()
+	// resends nothing when seq_nr starts more than half the space away from
+	// it: each lost probe would cost a timeout. Start near it: the SYN at 1000.
 	test_set_random(sender, 999);
 	queue_head = queue_len = 0;
 	path_mtu = path;
@@ -102,17 +115,10 @@ static int transfer(const struct test_peer *peer, uint64 udp_mtu, size_t path)
 
 	utp_socket *s = test_connect(sender, peer);
 	size_t written = 0;
-	// refilled only when a write took something: most find the window full
-	byte data[8192];
-	size_t filled_for = (size_t)-1;
-	for (int ms = 0; ms < 60 * 1000 && !(test_last_mtu("DONE").seen && received == written); ms++) {
-		if (!test_last_mtu("DONE").seen) {
-			if (filled_for != written) {
-				for (size_t i = 0; i < sizeof data; i++) data[i] = pattern(written + i);
-				filled_for = written;
-			}
-			written += (size_t)utp_write(s, data, sizeof data);
-		}
+	for (int ms = 0; ms < 60 * 1000; ms++) {
+		int const done = test_last_mtu("DONE").seen;
+		if (done && received == written) break;
+		if (!done) written += (size_t)utp_write(s, pattern + written % PERIOD, WRITE);
 		// a millisecond on the link: libutp grows its window only on a
 		// non-zero delay
 		test_now_ms++;
@@ -162,6 +168,7 @@ static void sweep(const struct test_peer *peer, int floor)
 
 int main(void)
 {
+	init_pattern();
 	sweep(&test_ipv4, 576);
 	sweep(&test_ipv6, 1232);
 	return test_result();

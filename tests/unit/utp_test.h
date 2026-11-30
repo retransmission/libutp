@@ -199,6 +199,8 @@ void test_conn_grow(struct test_conn *c, int rounds);
 
 // The last "MTU [<tag>]" line logged since test_context(), e.g. "RESET".
 struct test_mtu test_last_mtu(const char *tag);
+// The search state in one "MTU [<tag>] ..." line.
+struct test_mtu test_parse_mtu(const char *line);
 
 // Report one check; -1 means "any value".
 void test_expect_mtu(const char *what, const struct test_peer *peer, const char *tag,

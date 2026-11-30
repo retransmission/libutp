@@ -15,6 +15,7 @@
 
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 enum { SEEDS = 300, STEPS = 400 };
 
@@ -28,27 +29,18 @@ static uint32 next(void)
 
 static uint32 pick(uint32 n) { return next() % n; }
 
-static int dead;
+static int inconsistent;
 
-static uint64 on_error(utp_callback_arguments *a)
+// Checks each MTU line as it is logged, in place of the harness's log
+// callback: floor <= ceiling, and a probe's size fits its ceiling.
+static uint64 on_log(utp_callback_arguments *a)
 {
-	(void)a;
-	dead = 1;
+	const char *line = strstr((const char *)a->buf, "MTU [");
+	if (line == NULL) return 0;
+	struct test_mtu const m = test_parse_mtu(line);
+	if (m.floor > m.ceiling) inconsistent = 1;
+	if (strncmp(line, "MTU [PROBE]", 11) == 0 && m.current > m.ceiling) inconsistent = 1;
 	return 0;
-}
-
-static const char *const tags[] = { "RESET", "PROBE", "ACK", "DUPACK", "ICMP", "PROBE-TIMEOUT", "PROBE-RESEND", "DONE" };
-
-// Every MTU line kept so far has floor <= ceiling, and a probe's size fits
-// its ceiling.
-static int consistent(void)
-{
-	for (size_t i = 0; i < sizeof tags / sizeof tags[0]; i++) {
-		struct test_mtu const m = test_last_mtu(tags[i]);
-		if (m.seen && m.floor > m.ceiling) return 0;
-		if (m.seen && i == 1 && m.current > m.ceiling) return 0;
-	}
-	return 1;
 }
 
 static int run(uint32 seed)
@@ -59,33 +51,31 @@ static int run(uint32 seed)
 
 	rng = seed;
 	const struct test_peer *peer = test_families[seed % TEST_FAMILIES].peer;
-	utp_context *ctx = test_context(host_mtus[pick(sizeof host_mtus / sizeof host_mtus[0])]);
-	utp_set_callback(ctx, UTP_ON_ERROR, on_error);
-	dead = 0;
-	utp_socket *s = test_connect(ctx, peer);
-	byte syn[TEST_HEADER];
-	for (int i = 0; i < TEST_HEADER; i++) syn[i] = test_sent[i];
-	uint16 acked = test_seq_of(syn);
-	test_receive_ack(ctx, peer, syn, acked);
+	inconsistent = 0;
+	struct test_conn c = test_connected(peer, host_mtus[pick(sizeof host_mtus / sizeof host_mtus[0])], 0,
+		(uint16)next());
+	utp_context *const ctx = c.ctx;
+	utp_set_callback(ctx, UTP_LOG, on_log);
+	uint16 acked = c.peer_ack;
 	int timeouts = 0; // in a row: four kill the connection
 
-	for (int step = 0; step < STEPS && !dead; step++) {
+	for (int step = 0; step < STEPS && test_error < 0 && !inconsistent; step++) {
 		uint16 const last = test_seq_of(test_sent);
 		uint16 const in_flight = (uint16)(last - acked);
 		switch (pick(10)) {
 		case 0: case 1:
-			(void)utp_write(s, test_data, 1 + pick(sizeof test_data));
+			(void)utp_write(c.s, test_data, 1 + pick(sizeof test_data));
 			break;
 		case 2: // a cumulative ACK of some of what is in flight
 			if (in_flight > 0 && in_flight < 1000) acked = (uint16)(acked + 1 + pick(in_flight));
-			test_receive_ack(ctx, peer, syn, acked);
+			test_conn_ack(&c, acked);
 			timeouts = 0;
 			break;
 		case 3: // a selective ACK of random packets after it
-			test_receive_sack(ctx, peer, syn, acked, next() | 1);
+			test_conn_sack(&c, acked, next() | 1);
 			break;
 		case 4: // a duplicate ACK
-			test_receive_ack(ctx, peer, syn, acked);
+			test_conn_ack(&c, acked);
 			break;
 		case 5: // ICMP quoting the last packet sent
 			utp_process_icmp_fragmentation(ctx, test_sent, test_sent_len < 64 ? test_sent_len : 64,
@@ -113,13 +103,9 @@ static int run(uint32 seed)
 			test_peer_window = windows[pick(sizeof windows / sizeof windows[0])];
 			break;
 		}
-		if (!consistent()) {
-			utp_destroy(ctx);
-			return 0;
-		}
 	}
 	utp_destroy(ctx);
-	return 1;
+	return !inconsistent;
 }
 
 int main(int argc, char **argv)

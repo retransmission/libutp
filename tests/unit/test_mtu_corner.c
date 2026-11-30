@@ -146,17 +146,20 @@ static void check_zero_window(const struct test_peer *peer, int floor)
 // exactly, and one far above Ethernet. The search starts within them, and
 // a transfer runs without tripping libutp's asserts. A UDP MTU below the
 // 20-byte header is not tried: mtu_reset() does not reject it yet, and the
-// packet size wraps.
+// packet size wraps. A probe is not waited for: at 100 and 1232 bytes the
+// floor is the ceiling and none comes. Each write is about 64 packets, which
+// makes a probe at 9000 bytes and keeps the tiny MTU's queue short.
 static void check_host_mtu(const struct test_peer *peer, uint64 udp_mtu)
 {
-	struct test_conn c = test_probe_out(peer, udp_mtu);
+	struct test_conn c = test_connected(peer, udp_mtu, 0, 1000);
 	struct test_mtu const reset = test_last_mtu("RESET");
 	test_expect(reset.seen && reset.floor <= reset.ceiling && reset.ceiling == (int)udp_mtu,
 		"host mtu %u %s: floor %d, ceiling %d", (unsigned)udp_mtu, peer->name, reset.floor, reset.ceiling);
+	size_t const len = udp_mtu * 64 < sizeof test_data ? (size_t)udp_mtu * 64 : sizeof test_data;
 	for (int round = 0; round < 20; round++) {
+		(void)utp_write(c.s, test_data, len);
 		test_now_ms += 10;
 		test_conn_ack(&c, test_seq_of(test_sent));
-		(void)utp_write(c.s, test_data, sizeof test_data);
 	}
 	struct test_mtu const last = test_last_mtu("ACK");
 	test_expect(!last.seen || (last.floor <= last.ceiling && last.ceiling <= (int)udp_mtu),

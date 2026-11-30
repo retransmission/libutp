@@ -409,6 +409,12 @@ static int field(const char *line, const char *name)
 	return p ? (int)strtol(p + strlen(name), NULL, 10) : -1;
 }
 
+struct test_mtu test_parse_mtu(const char *line)
+{
+	struct test_mtu const m = { 1, field(line, "floor:"), field(line, "ceiling:"), field(line, "current:") };
+	return m;
+}
+
 struct test_mtu test_last_mtu(const char *tag)
 {
 	struct test_mtu m = { 0, -1, -1, -1 };
@@ -417,13 +423,7 @@ struct test_mtu test_last_mtu(const char *tag)
 	size_t const first = mtu_line_count > 32 ? mtu_line_count - 32 : 0;
 	for (size_t i = mtu_line_count; i-- > first;) {
 		const char *line = mtu_lines[i % 32];
-		if (strncmp(line, prefix, strlen(prefix)) == 0) {
-			m.seen = 1;
-			m.floor = field(line, "floor:");
-			m.ceiling = field(line, "ceiling:");
-			m.current = field(line, "current:");
-			break;
-		}
+		if (strncmp(line, prefix, strlen(prefix)) == 0) return test_parse_mtu(line);
 	}
 	return m;
 }
