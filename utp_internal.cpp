@@ -958,17 +958,17 @@ void UTPSocket::send_rst(utp_context *ctx,
 //
 // libutp drops a packet whose first extension type is 3 or more (see
 // UTP_Version()). So the chain starts with an extension-bits header of zeros,
-// which libutp stores and never reads, and padding follows it.
-static const size_t PROBE_PADDING_MIN = 2 + 8;
+// which libutp stores and never reads, and at least one padding extension
+// follows it: PROBE_PADDING_MIN is both headers, with the padding one empty.
+static const size_t PROBE_PADDING_MIN = (2 + 8) + 2;
 static byte *write_padding(byte *p, size_t pad)
 {
-	// send_packet() pads by PROBE_PADDING_MIN + 2 or more
-	assert(pad >= PROBE_PADDING_MIN && pad != PROBE_PADDING_MIN + 1);
-	pad -= PROBE_PADDING_MIN;
-	p[0] = pad > 0 ? UTP_EXT_PADDING : 0;
+	assert(pad >= PROBE_PADDING_MIN);
+	p[0] = UTP_EXT_PADDING;
 	p[1] = 8;
 	memset(p + 2, 0, 8);
-	p += PROBE_PADDING_MIN;
+	p += 2 + 8;
+	pad -= 2 + 8;
 	while (pad > 0) {
 		size_t len = std::min<size_t>(pad - 2, 255);
 		// one byte left over could not hold another extension's header
@@ -1042,10 +1042,8 @@ void UTPSocket::send_packet(OutgoingPacket *pkt)
 			, mtu_floor, mtu_ceiling, mtu_last);
 	}
 	// a full packet near the end of the search has no room for the padding
-	// at mtu_last: probe the smallest size that has. The padding is at least
-	// PROBE_PADDING_MIN + 2 bytes: PROBE_PADDING_MIN + 1 would leave one byte,
-	// too few for another extension's header (write_padding())
-	size_t const probe_size = std::max<size_t>(mtu_last, pkt->length + PROBE_PADDING_MIN + 2);
+	// at mtu_last: probe the smallest size that has
+	size_t const probe_size = std::max<size_t>(mtu_last, pkt->length + PROBE_PADDING_MIN);
 	size_t const max_send = std::min({ max_window, opt_sndbuf, max_window_user });
 	// the probe, its padding, and enough packets after it to raise
 	// duplicate ACKs
