@@ -276,17 +276,24 @@ void test_receive_ack(utp_context *ctx, const struct test_peer *peer, const byte
 
 uint32 test_sack_bit(uint16 ack_nr, uint16 seq) { return 1u << (uint16)(seq - ack_nr - 2); }
 
-uint16 test_send_until_probe(utp_context *ctx, utp_socket *s, const struct test_peer *peer, byte *syn)
+uint16 test_write_until_probe(utp_context *ctx, utp_socket *s, const struct test_peer *peer, const byte *syn,
+	size_t len)
 {
-	memcpy(syn, test_sent, 20);
-	test_receive_ack(ctx, peer, syn, test_seq_of(syn));
-	for (int round = 0; round < 50 && test_dontfrag_len == 0; round++) {
-		(void)utp_write(s, test_data, sizeof test_data);
+	test_dontfrag_len = 0;
+	for (int round = 0; round < 50; round++) {
+		(void)utp_write(s, test_data, len);
 		if (test_dontfrag_len != 0) break;
 		test_now_ms += 10;
 		test_receive_ack(ctx, peer, syn, test_seq_of(test_sent));
 	}
 	return test_seq_of(test_dontfrag);
+}
+
+uint16 test_send_until_probe(utp_context *ctx, utp_socket *s, const struct test_peer *peer, byte *syn)
+{
+	memcpy(syn, test_sent, TEST_HEADER);
+	test_receive_ack(ctx, peer, syn, test_seq_of(syn));
+	return test_write_until_probe(ctx, s, peer, syn, sizeof test_data);
 }
 
 struct test_conn test_probe_out(const struct test_peer *peer, uint64 udp_mtu)

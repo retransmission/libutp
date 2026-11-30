@@ -144,9 +144,13 @@ uint32 test_sack_bit(uint16 ack_nr, uint16 seq);
 // 64 KiB of 'x', for utp_write().
 extern byte test_data[64 * 1024];
 
-// Copy our SYN to `syn`, accept the connection, then write test_data and ACK
-// everything sent until a probe goes out, 10 ms per round trip. Leaves the
-// probe unacked; returns its seq_nr.
+// Write `len` bytes of test_data and ACK everything sent until a new probe
+// goes out, 10 ms per round trip. Leaves the probe unacked; returns its
+// seq_nr.
+uint16 test_write_until_probe(utp_context *ctx, utp_socket *s, const struct test_peer *peer, const byte *syn,
+	size_t len);
+// Copy our SYN to `syn`, accept the connection, then
+// test_write_until_probe() with all of test_data.
 uint16 test_send_until_probe(utp_context *ctx, utp_socket *s, const struct test_peer *peer, byte *syn);
 
 // A connection between libutp and the test, which plays the peer.
