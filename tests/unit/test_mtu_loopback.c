@@ -109,10 +109,15 @@ static int transfer(const struct test_peer *peer, uint64 udp_mtu, size_t path)
 
 	utp_socket *s = test_connect(sender, peer);
 	size_t written = 0;
+	// refilled only when a write took something: most find the window full
+	byte data[8192];
+	size_t filled_for = (size_t)-1;
 	for (int ms = 0; ms < 60 * 1000 && !(test_last_mtu("DONE").seen && received == written); ms++) {
 		if (!test_last_mtu("DONE").seen) {
-			byte data[8192];
-			for (size_t i = 0; i < sizeof data; i++) data[i] = pattern(written + i);
+			if (filled_for != written) {
+				for (size_t i = 0; i < sizeof data; i++) data[i] = pattern(written + i);
+				filled_for = written;
+			}
 			written += (size_t)utp_write(s, data, sizeof data);
 		}
 		// a millisecond on the link: libutp grows its window only on a
