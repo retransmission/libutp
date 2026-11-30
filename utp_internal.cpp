@@ -997,8 +997,8 @@ void UTPSocket::send_packet(OutgoingPacket *pkt)
 
 	if (pkt->transmissions == 0 || pkt->need_resend) {
 		cur_window += pkt->payload;
-	} else if (pkt->padding) {
-		// a fast resend of the probe: it goes out without the padding
+	} else {
+		// a fast resend of the probe goes out without the padding
 		cur_window -= pkt->padding;
 	}
 	pkt->padding = 0;
@@ -1866,7 +1866,9 @@ void UTPSocket::selective_ack(uint base, const byte *mask, byte len)
 
 		// On Loss. A probe lost the first time was most likely too big: no
 		// congestion response for it (RFC 8899, section 3)
-		if (pkt->transmissions > 1 || v == 0 || (v != mtu_probe_seq && v != mtu_lost_seq))
+		bool const probe_lost_first_time = pkt->transmissions == 1 && v != 0
+			&& (v == mtu_probe_seq || v == mtu_lost_seq);
+		if (!probe_lost_first_time)
 			back_off = true;
 
 		#ifdef _DEBUG
@@ -2030,7 +2032,7 @@ static void utp_register_recv_packet(UTPSocket *conn, size_t len)
 // connection is allowed to send
 size_t UTPSocket::get_packet_size() const
 {
-	return mtu_floor - sizeof(PacketFormatV1);
+	return mtu_floor - get_header_size();
 }
 
 // Process an incoming packet
@@ -2117,7 +2119,7 @@ size_t utp_process_incoming(UTPSocket *conn, const byte *packet, size_t len, boo
 			case 1: // Selective Acknowledgment
 				selack_ptr = data;
 				break;
-			case 2: // extension bits
+			case UTP_EXT_BITS:
 				if (data[-1] != 8) {
 
 					#if UTP_DEBUG_LOGGING
