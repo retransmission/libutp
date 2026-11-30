@@ -9,20 +9,10 @@
  */
 #include "utp_test.h"
 
-enum { HEADER = 20 };
-
-static uint16 start_seq;
-
-static uint64 on_random(utp_callback_arguments *a)
-{
-	(void)a;
-	return start_seq;
-}
-
 static utp_socket *connect_at(utp_context *ctx, const struct test_peer *peer, uint16 seq)
 {
-	start_seq = seq;
-	utp_set_callback(ctx, UTP_GET_RANDOM, on_random);
+	// utp_connect() draws the receive id, then seq_nr
+	test_set_random(ctx, (uint16)(seq - 1));
 	return test_connect(ctx, peer);
 }
 
@@ -31,7 +21,7 @@ static uint16 probe_offset(const struct test_peer *peer)
 {
 	utp_context *ctx = test_context(1452);
 	utp_socket *s = connect_at(ctx, peer, 1000);
-	byte syn[HEADER];
+	byte syn[TEST_HEADER];
 	uint16 const probe = test_send_until_probe(ctx, s, peer, syn);
 	utp_destroy(ctx);
 	return (uint16)(probe - 1000);
@@ -42,7 +32,7 @@ static void check_probe_skips_zero(const struct test_peer *peer, uint16 offset)
 {
 	utp_context *ctx = test_context(1452);
 	utp_socket *s = connect_at(ctx, peer, (uint16)(0 - offset));
-	byte syn[HEADER];
+	byte syn[TEST_HEADER];
 	uint16 const probe = test_send_until_probe(ctx, s, peer, syn);
 	test_expect(test_dontfrag_count == 1 && probe == 1,
 		"wrap %s: the probe passes over seq 0 (probe %u, %zu DONTFRAG sends)", peer->name, probe, test_dontfrag_count);
@@ -57,7 +47,7 @@ static void check_lost_probe_at_wrap(const struct test_peer *peer, uint16 offset
 {
 	utp_context *ctx = test_context(1452);
 	utp_socket *s = connect_at(ctx, peer, (uint16)(65535 - offset));
-	byte syn[HEADER];
+	byte syn[TEST_HEADER];
 	uint16 const probe = test_send_until_probe(ctx, s, peer, syn);
 	test_expect(probe == 65535 && test_seq_of(test_sent) != probe, "wrap %s: probe 65535, packets after it (probe %u)",
 		peer->name, probe);

@@ -11,7 +11,7 @@
 
 #include <string.h>
 
-enum { HEADER = 20, MAX_DGRAM = 2400, QUEUE = 1024 };
+enum { MAX_DGRAM = 2400, QUEUE = 1024 };
 
 struct dgram {
 	int to_receiver;
@@ -33,12 +33,12 @@ static byte pattern(size_t offset) { return (byte)(offset * 7 + (offset >> 11));
 // The padding of a probe: its extension chain, less the header.
 static size_t padding_of(const byte *pkt, size_t len)
 {
-	size_t off = HEADER;
+	size_t off = TEST_HEADER;
 	for (byte next = pkt[1]; next != 0 && off + 2 <= len;) {
 		next = pkt[off];
 		off += 2 + pkt[off + 1];
 	}
-	return off - HEADER;
+	return off - TEST_HEADER;
 }
 
 static uint64 on_sendto(utp_callback_arguments *a)
@@ -89,8 +89,7 @@ static void deliver(const struct test_peer *peer)
 
 // utp_connect() leaves fast_resend_seq_nr at 1, and selective_ack() resends
 // nothing when seq_nr starts more than half the space away from it: each
-// lost probe would cost a timeout. Start near it.
-static uint64 on_random(utp_callback_arguments *a) { (void)a; return 1000; }
+// lost probe would cost a timeout. Start near it: the SYN at 1000.
 
 // Sends over a path of `path` bytes until the MTU search is done and every
 // byte written is received; returns the sender's floor, or 0.
@@ -103,7 +102,7 @@ static int transfer(const struct test_peer *peer, uint64 udp_mtu, size_t path)
 	utp_set_callback(receiver, UTP_ON_READ, on_read);
 	sender = test_context(udp_mtu);
 	utp_set_callback(sender, UTP_SENDTO, on_sendto);
-	utp_set_callback(sender, UTP_GET_RANDOM, on_random);
+	test_set_random(sender, 999);
 	queue_head = queue_len = 0;
 	path_mtu = path;
 	received = wrong = 0;

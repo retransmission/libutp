@@ -81,9 +81,14 @@ static void check_probe_across_reset(const struct test_peer *peer)
 
 int main(void)
 {
-	check_init(&test_ipv4, 576);
-	check_init(&test_ipv6, 1232);
-	check_init(&test_v4_mapped, 576);
+	for (int i = 0; i < TEST_FAMILIES; i++) {
+		const struct test_peer *peer = test_families[i].peer;
+		int const floor = test_families[i].floor;
+		check_init(peer, floor);
+		check_reset(peer, 1452, floor);
+		check_reset_keeps_floor(peer);
+		check_probe_across_reset(peer);
+	}
 
 	// narrower than the floor: the floor follows, and the search is done
 	check_reset(&test_ipv4, 500, 500);
@@ -94,17 +99,5 @@ int main(void)
 	check_reset(&test_ipv4, 1200, 576);
 	check_reset(&test_ipv6, 1300, 1232);
 	check_reset(&test_v4_mapped, 1200, 576);
-
-	check_reset(&test_ipv4, 1452, 576);
-	check_reset(&test_ipv6, 1452, 1232);
-	check_reset(&test_v4_mapped, 1452, 576);
-
-	check_reset_keeps_floor(&test_ipv4);
-	check_reset_keeps_floor(&test_ipv6);
-	check_reset_keeps_floor(&test_v4_mapped);
-
-	check_probe_across_reset(&test_ipv4);
-	check_probe_across_reset(&test_ipv6);
-	check_probe_across_reset(&test_v4_mapped);
 	return test_result();
 }

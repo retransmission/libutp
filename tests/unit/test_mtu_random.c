@@ -16,7 +16,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 
-enum { HEADER = 20, SEEDS = 300, STEPS = 400 };
+enum { SEEDS = 300, STEPS = 400 };
 
 static uint32 rng;
 
@@ -63,8 +63,8 @@ static int run(uint32 seed)
 	utp_set_callback(ctx, UTP_ON_ERROR, on_error);
 	dead = 0;
 	utp_socket *s = test_connect(ctx, peer);
-	byte syn[HEADER];
-	for (int i = 0; i < HEADER; i++) syn[i] = test_sent[i];
+	byte syn[TEST_HEADER];
+	for (int i = 0; i < TEST_HEADER; i++) syn[i] = test_sent[i];
 	uint16 acked = test_seq_of(syn);
 	test_receive_ack(ctx, peer, syn, acked);
 	int timeouts = 0; // in a row: four kill the connection
