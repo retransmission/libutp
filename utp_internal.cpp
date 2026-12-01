@@ -1146,13 +1146,21 @@ bool UTPSocket::is_full(int bytes)
 	// frees about one packet, which the next one takes, so padding larger
 	// than that would never fit (mtu_probe_size_for()), and the search would
 	// stall. The window holds at least four packets and the padding
-	// (mtu_probe_size_wanted()), so the room comes as it drains. Not a lone
-	// probe (oldest), which goes out only when nothing else is in flight.
+	// (mtu_probe_size_wanted()), so the room comes as it drains.
 	size_t const length = bytes + get_header_size();
 	size_t const probe_size = mtu_probe_size_wanted(length, false);
 	size_t const reserve = probe_size != 0 ? probe_size - length : 0;
 
-	if (cur_window + bytes + reserve > max_send) {
+	// A lone probe is due instead: it goes out only as the oldest packet,
+	// with nothing else in flight. In a full window that stays small, each
+	// ACK frees room for the next packet while others are still in flight,
+	// so no new packet would ever be the oldest. Hold new packets until the
+	// window drains, once per probe. A resend after a timeout still goes out:
+	// the timeout empties cur_window.
+	bool const lone_probe_waits = probe_size == 0 && cur_window > 0
+		&& mtu_probe_size_wanted(length, true) != 0;
+
+	if (lone_probe_waits || cur_window + bytes + reserve > max_send) {
 		last_maxed_out_window = ctx->current_ms;
 		return true;
 	}

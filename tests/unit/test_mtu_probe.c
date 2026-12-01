@@ -334,6 +334,43 @@ static void check_lone_probe(const struct test_peer *peer, int floor, size_t tai
 	utp_destroy(c.ctx);
 }
 
+// The peer's window holds three packets, too few for a probe with followers.
+// Each probe meets an ICMP report of a route 20 bytes narrower, so the
+// search goes on. For 3 rounds every packet is acked, and the window grows.
+// From then on the sender keeps it full: each round acks the oldest packet
+// only, and the next packet takes its room. No new packet is ever the
+// oldest, so a lone probe goes out only if new packets wait for the window
+// to drain, which takes as many rounds as the window holds packets.
+static void check_lone_probe_steady(const struct test_peer *peer, int floor)
+{
+	struct test_conn c = connect_acked(peer, 3 * (uint32)(floor - TEST_HEADER));
+	int const overhead = peer == &test_ipv6 ? 48 : 28;
+	uint16 next = (uint16)(c.peer_ack + 1);
+	int wait = 0, longest = 0;
+	for (int round = 0; round < 50; round++) {
+		size_t const probes = test_dontfrag_count;
+		(void)utp_write(c.s, test_data, sizeof test_data);
+		if (test_dontfrag_count != probes) {
+			(void)utp_process_icmp_fragmentation(c.ctx, test_dontfrag, test_dontfrag_len,
+				(const struct sockaddr *)&peer->ss, peer->len, (uint16)(test_dontfrag_len + overhead - 20));
+			wait = 0;
+		} else if (round >= 3 && !test_last_mtu("DONE").seen && ++wait > longest) {
+			longest = wait;
+		}
+		test_now_ms += 10;
+		uint16 const last = test_seq_of(test_sent);
+		if (round < 3) {
+			test_conn_ack(&c, last);
+			next = (uint16)(last + 1);
+		} else if ((uint16)(last - next) < 0x8000) {
+			test_conn_ack(&c, next++);
+		}
+	}
+	test_expect(longest <= 3, "lone probe in a steady stream %s: at most 3 rounds without a probe (%d)", peer->name,
+		longest);
+	utp_destroy(c.ctx);
+}
+
 // The peer's window holds four packets and a little more. A probe's padding
 // does not fit next to three full packets: the window must count it, so the
 // bytes in flight stay within the peer's window. The probe goes out first,
@@ -385,6 +422,7 @@ int main(void)
 		check_big_probe_in_full_window(peer, floor);
 		check_lone_probe(peer, floor, 0);
 		check_lone_probe(peer, floor, 44);
+		check_lone_probe_steady(peer, floor);
 		check_padding_fits_window(peer, floor);
 	}
 	return test_result();
