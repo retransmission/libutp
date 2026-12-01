@@ -232,6 +232,35 @@ static void check_small_gap(const struct test_peer *peer, int floor)
 	utp_destroy(c.ctx);
 }
 
+// A bulk sender keeps the window full: each ACK frees about one packet, and
+// the next packet takes that room. A probe padded by more than a packet, here
+// toward an 8952-byte ceiling, still goes out once the window has grown:
+// is_full() keeps room for its padding. Every packet is acked as soon as it
+// is sent, one ACK at a time, and the sender writes again after each.
+static void check_big_probe_in_full_window(const struct test_peer *peer, int floor)
+{
+	struct test_conn c = test_connected(peer, 8952, 0, 1000);
+	test_conn_ack(&c, c.peer_ack);
+	(void)utp_write(c.s, test_data, sizeof test_data);
+	size_t const first = test_sent_count;
+	uint16 acked = c.peer_ack;
+	int acks = 0;
+	for (; acks < 500 && test_dontfrag_count == 0; acks++) {
+		if (acked == test_seq_of(test_sent)) break; // nothing in flight
+		acked++;
+		test_now_ms += 1;
+		test_conn_ack(&c, acked);
+		(void)utp_write(c.s, test_data, sizeof test_data);
+	}
+	size_t probe_len = 0;
+	for (size_t n = first; n < test_sent_count; n++)
+		if (test_sent_nth(n)->len > (size_t)floor) probe_len = test_sent_nth(n)->len;
+	test_expect(test_dontfrag_count == 1 && probe_len > 2 * (size_t)floor,
+		"big probe in a full window %s: probed %zu bytes after %d ACKs (%zu DF sends)",
+		peer->name, probe_len, acks, test_dontfrag_count);
+	utp_destroy(c.ctx);
+}
+
 // A connection to `peer` with a 1452-byte UDP MTU, its SYN acked; the peer
 // advertises `window` bytes from that ACK on.
 static struct test_conn connect_acked(const struct test_peer *peer, uint32 window)
@@ -305,6 +334,7 @@ int main(void)
 		check_probe_sacked(peer, floor);
 		check_icmp_below_floor(peer, floor);
 		check_small_gap(peer, floor);
+		check_big_probe_in_full_window(peer, floor);
 		check_lone_probe(peer, floor, 0);
 		check_lone_probe(peer, floor, 44);
 		check_padding_fits_window(peer, floor);

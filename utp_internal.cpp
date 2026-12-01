@@ -671,6 +671,7 @@ struct UTPSocket {
 	void mtu_search_update();
 	void mtu_probe_lost();
 	void mtu_reset();
+	size_t mtu_probe_size_wanted(size_t length, bool oldest) const;
 	size_t mtu_probe_size_for(const OutgoingPacket *pkt) const;
 
 	// Calculates the current receive window
@@ -1083,24 +1084,35 @@ size_t UTPSocket::mtu_probe_size_for(const OutgoingPacket *pkt) const
 {
 	const PacketFormatV1 *p1 = (const PacketFormatV1*)pkt->data;
 	uint16 const pkt_seq_nr = p1->seq_nr;
-	if (mtu_floor >= mtu_ceiling || mtu_probe_seq != 0 || pkt_seq_nr == 0
-		|| pkt->transmissions > 0 || p1->type() != ST_DATA)
+	if (pkt_seq_nr == 0 || pkt->transmissions > 0 || p1->type() != ST_DATA)
 		return 0;
+	bool const oldest = pkt_seq_nr == ((seq_nr - cur_window_packets) & ACK_NR_MASK);
+	size_t const probe_size = mtu_probe_size_wanted(pkt->length, oldest);
+	// the padding counts against the window too (pkt->padding); is_full()
+	// keeps room for it
+	if (probe_size == 0 || cur_window + (probe_size - pkt->length) > max_send()) return 0;
+	return probe_size;
+}
+
+// The size a new data packet of `length` bytes, header included, is to be
+// probed at, once the window has room for its padding; 0 if it is not to be a
+// probe. `oldest`: no packet before it is in flight. mtu_probe_size_for()
+// describes the rules.
+size_t UTPSocket::mtu_probe_size_wanted(size_t length, bool oldest) const
+{
+	if (mtu_floor >= mtu_ceiling || mtu_probe_seq != 0) return 0;
 
 	// a full packet near the end of the search has no room for the padding
 	// at mtu_last: probe the smallest size that has
-	size_t const probe_size = std::max<size_t>(mtu_last, pkt->length + PROBE_PADDING_MIN);
+	size_t const probe_size = std::max<size_t>(mtu_last, length + PROBE_PADDING_MIN);
 	if (probe_size > mtu_ceiling) return 0;
 
-	size_t const padding = probe_size - pkt->length;
+	size_t const padding = probe_size - length;
 	// the probe, its padding, and enough packets after it to raise
 	// duplicate ACKs
 	size_t const probe_window = (DUPLICATE_ACKS_BEFORE_RESEND + 1) * get_packet_size() + padding;
 	bool const window_stays_small = !slow_start || std::min(opt_sndbuf, max_window_user) < probe_window;
-	bool const oldest = pkt_seq_nr == ((seq_nr - cur_window_packets) & ACK_NR_MASK);
 	if (max_send() < probe_window && !(window_stays_small && oldest)) return 0;
-	// the padding counts against the window too (pkt->padding)
-	if (cur_window + padding > max_send()) return 0;
 	return probe_size;
 }
 
@@ -1129,7 +1141,17 @@ bool UTPSocket::is_full(int bytes)
 		, max_window);
 	#endif
 
-	if (cur_window + bytes > max_send) {
+	// A probe is due: keep room for its padding. In a full window each ACK
+	// frees about one packet, which the next one takes, so padding larger
+	// than that would never fit (mtu_probe_size_for()), and the search would
+	// stall. The window holds at least four packets and the padding
+	// (mtu_probe_size_wanted()), so the room comes as it drains. Not a lone
+	// probe (oldest), which goes out only when nothing else is in flight.
+	size_t const length = bytes + get_header_size();
+	size_t const probe_size = mtu_probe_size_wanted(length, false);
+	size_t const reserve = probe_size != 0 ? probe_size - length : 0;
+
+	if (cur_window + bytes + reserve > max_send) {
 		last_maxed_out_window = ctx->current_ms;
 		return true;
 	}
