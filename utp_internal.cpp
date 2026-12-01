@@ -1035,7 +1035,8 @@ void UTPSocket::send_packet(OutgoingPacket *pkt)
 	}
 	size_t const probe_size = mtu_probe_size_for(pkt);
 	if (probe_size != 0) {
-		assert(mtu_last <= mtu_ceiling);
+		// mtu_probe_size_wanted() probes no size above the ceiling
+		assert(probe_size <= mtu_ceiling);
 		mtu_probe_seq = pkt_seq_nr;
 		mtu_probe_size = (uint32)probe_size;
 		log(UTP_LOG_MTU, "MTU [PROBE] floor:%d ceiling:%d current:%d"
@@ -1056,6 +1057,8 @@ void UTPSocket::send_packet(OutgoingPacket *pkt)
 	size_t const header_size = get_header_size();
 	byte *probe = (byte*)malloc(mtu_probe_size);
 	memcpy(probe, pkt->data, header_size);
+	// a data packet carries no extension (write_outgoing_packet()), and only
+	// data packets are probes (mtu_probe_size_for())
 	assert(((PacketFormatV1*)probe)->ext == 0);
 	((PacketFormatV1*)probe)->ext = UTP_EXT_BITS;
 	pkt->padding = mtu_probe_size - pkt->length;
