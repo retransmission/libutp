@@ -678,6 +678,7 @@ struct UTPSocket {
 	void mtu_probe_mark_lost();
 	bool mtu_timeout();
 	void mtu_reset();
+	uint32 mtu_family_floor() const;
 	size_t mtu_probe_size_wanted(size_t length, bool oldest) const;
 	size_t mtu_probe_size_for(const OutgoingPacket *pkt) const;
 
@@ -1647,6 +1648,13 @@ void UTPSocket::mtu_probe_lost()
 	mtu_search_update();
 }
 
+// The size the family is sure to carry. Less would not pass TCP... IPv6
+// guarantees a 1280-byte MTU (RFC 8200): 1232 bytes of UDP payload.
+uint32 UTPSocket::mtu_family_floor() const
+{
+	return addr.get_family() == AF_INET6 ? IPV6_MIN_MTU - udp_ip_overhead(true) : 576;
+}
+
 void UTPSocket::mtu_reset()
 {
 	mtu_ceiling = get_udp_mtu();
@@ -1654,13 +1662,10 @@ void UTPSocket::mtu_reset()
 	// most the ceiling: a smaller ceiling (0 when UTP_GET_UDP_MTU is unset)
 	// would wrap around
 	assert(mtu_ceiling > get_header_size());
-	// At connect, start at the size the family is sure to carry. Less would
-	// not pass TCP... IPv6 guarantees a 1280-byte MTU (RFC 8200): 1232 bytes
-	// of UDP payload. Later, keep the size the last search confirmed, so
-	// packets stay that size and the search probes only above it, unless the
-	// host's MTU for this route is now smaller.
-	uint32 const base = addr.get_family() == AF_INET6 ? IPV6_MIN_MTU - udp_ip_overhead(true) : 576;
-	mtu_floor = std::min<uint32>(mtu_floor ? mtu_floor : base, mtu_ceiling);
+	// Keep the size the last search confirmed, so packets stay that size and
+	// the search probes only above it, unless the host's MTU for this route
+	// is now smaller.
+	mtu_floor = std::min<uint32>(mtu_floor ? mtu_floor : mtu_family_floor(), mtu_ceiling);
 	mtu_ceiling_probed = false;
 	mtu_search_update();
 	// The ceiling is the host's or the route's MTU, which is often the
@@ -2948,8 +2953,13 @@ void utp_initialize_socket(	utp_socket *conn,
 	conn->their_hist.clear(conn->ctx->current_ms);
 	conn->rtt_hist.clear(conn->ctx->current_ms);
 
-	// initialize MTU floor and ceiling
-	conn->mtu_reset();
+	// Packets start at the family's floor, the search closed. The first
+	// packet send_packet() sends starts it (mtu_discover_time 0), and only
+	// then asks UTP_GET_UDP_MTU: at our SYN, or at the first data an accepted
+	// connection sends. The default answer opens a socket; a connection that
+	// never sends, a spoofed SYN among them, need not pay for one.
+	conn->mtu_floor = conn->mtu_ceiling = conn->mtu_last = conn->mtu_family_floor();
+	conn->mtu_discover_time = 0;
 
 	conn->ctx->utp_sockets.add(UTPSocketKey{ psaddr, conn->conn_id_recv }, conn);
 
@@ -3472,6 +3482,10 @@ int utp_process_icmp_fragmentation(utp_context *ctx, const byte* buffer, size_t 
 {
 	UTPSocket* conn = parse_icmp_payload(ctx, buffer, len, to, tolen);
 	if (!conn) return 0;
+	// No packet of ours has started the search yet (utp_initialize_socket()),
+	// so none was too big. Acting on the report would end the search at the
+	// family's floor, for 30 minutes
+	if (conn->mtu_discover_time == 0) return 1;
 
 	// The report is about the probe only if it quotes the probe's seq_nr. A
 	// late report can quote an earlier probe, already counted lost.

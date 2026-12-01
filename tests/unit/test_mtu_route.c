@@ -63,6 +63,33 @@ static void check(const struct test_peer *peer, const struct test_peer *routed, 
 	utp_destroy(ctx);
 }
 
+// UTP_GET_UDP_MTU, whose default opens a socket, is asked when the search
+// starts: at our SYN, and for an accepted connection only once it sends data.
+// A connection that never sends, a spoofed SYN among them, costs no lookup.
+static void check_lookup_when_sending(const struct test_peer *peer)
+{
+	struct test_conn c = test_accept(peer, 3000, 500);
+	// the peer's first data connects it, and libutp acks it
+	struct test_pkt data = test_conn_pkt(&c, TEST_ST_DATA, c.peer_seq);
+	data.data = test_data;
+	data.len = 10;
+	test_receive_pkt(c.ctx, peer, &data);
+	test_expect(test_udp_mtu_calls == 0, "lookup %s: none for an accepted connection that receives (%zu)", peer->name,
+		test_udp_mtu_calls);
+	// a report before our first data, stale or forged, leaves the search to it
+	test_expect(utp_process_icmp_fragmentation(c.ctx, test_sent, test_sent_len, (const struct sockaddr *)&peer->ss,
+			    peer->len, 1400) == 1,
+		"lookup %s: an ICMP report quoting our ACK is ours", peer->name);
+	test_expect(utp_write(c.s, test_data, 1000) > 0, "lookup %s: data goes out", peer->name);
+	test_expect(test_udp_mtu_calls == 1, "lookup %s: one at its first data (%zu)", peer->name, test_udp_mtu_calls);
+	utp_destroy(c.ctx);
+
+	utp_context *ctx = test_context(1452);
+	test_connect(ctx, peer);
+	test_expect(test_udp_mtu_calls == 1, "lookup %s: one at our SYN (%zu)", peer->name, test_udp_mtu_calls);
+	utp_destroy(ctx);
+}
+
 int main(void)
 {
 	utp_destroy(test_context(0)); // the first context sets up the harness's peers
@@ -78,5 +105,7 @@ int main(void)
 	check(&v6, &v6, 1500 - 48, 1232);
 	// libutp passes a v4-mapped peer to UTP_GET_UDP_MTU as AF_INET
 	check(&mapped, &v4, 1500 - 28, 1402);
+	for (size_t i = 0; i < TEST_FAMILIES; i++)
+		check_lookup_when_sending(test_families[i].peer);
 	return test_result();
 }

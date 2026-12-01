@@ -29,6 +29,8 @@ uint16 test_ack_of(const byte *pkt);
 
 // Inputs the fake callbacks return.
 extern uint64 test_udp_mtu;
+// How often UTP_GET_UDP_MTU was asked since test_context()
+extern size_t test_udp_mtu_calls;
 extern uint64 test_now_ms;
 
 // The last packet libutp sent, and the last one it sent with

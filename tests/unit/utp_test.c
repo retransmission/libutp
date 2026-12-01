@@ -99,7 +99,13 @@ static uint64 on_error(utp_callback_arguments *a)
 	return 0;
 }
 
-static uint64 on_get_udp_mtu(utp_callback_arguments *a) { (void)a; return test_udp_mtu; }
+size_t test_udp_mtu_calls;
+static uint64 on_get_udp_mtu(utp_callback_arguments *a)
+{
+	(void)a;
+	test_udp_mtu_calls++;
+	return test_udp_mtu;
+}
 static uint64 on_get_milliseconds(utp_callback_arguments *a) { (void)a; return test_now_ms; }
 static uint64 on_get_microseconds(utp_callback_arguments *a) { (void)a; return test_now_ms * 1000; }
 
@@ -163,6 +169,7 @@ utp_context *test_context(uint64 udp_mtu)
 	test_sent_len = 0;
 	test_dontfrag_len = 0;
 	test_sent_count = test_sent_bytes = test_dontfrag_count = 0;
+	test_udp_mtu_calls = 0;
 	test_peer_window = 1 << 20;
 	mtu_line_count = 0;
 	test_max_window = -1;
