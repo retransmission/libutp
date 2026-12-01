@@ -375,6 +375,12 @@ void UTPSocket::check_timeouts()
 	}
 }
 
+size_t utp_deferred_ack_count(utp_context *ctx)
+{
+	assert(ctx);
+	return ctx ? ctx->ack_sockets.size() : 0;
+}
+
 // Should be called each time the UDP socket is drained
 void utp_issue_deferred_acks(utp_context *ctx)
 {

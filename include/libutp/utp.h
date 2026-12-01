@@ -296,6 +296,8 @@ int				utp_process_icmp				(utp_context *ctx, const utp_icmp_report *report);
 // returns.
 void			utp_check_timeouts				(utp_context *ctx);
 void			utp_issue_deferred_acks			(utp_context *ctx);
+// The number of sockets with an ACK that utp_issue_deferred_acks() would send now.
+size_t			utp_deferred_ack_count			(utp_context *ctx);
 // Until utp_context_clear_time(), libutp takes now_ms and now_us as the current time instead of
 // calling the clock callbacks: for a caller that handles many packets at once, one clock read per
 // batch instead of several per packet. The times are in the clocks of the UTP_GET_MILLISECONDS and
