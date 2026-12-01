@@ -154,11 +154,12 @@ static void sweep(const struct test_peer *peer, int floor)
 		size_t const narrower = (size_t)udp_mtu - (udp_mtu % 3) * 40;
 		check(peer, floor, udp_mtu, narrower > (size_t)floor ? narrower : (size_t)floor);
 	}
-	// the first probe, (floor + udp_mtu) / 2, has 268 or 525 bytes of padding
-	check(peer, floor, (uint64)floor + 2 * 268, (size_t)floor + 2 * 268);
-	check(peer, floor, (uint64)floor + 2 * 525, (size_t)floor + 2 * 525);
-	// one probe lost for another reason than its size: the search probes
-	// its size again, rather than ending below the path
+	// the first probe, at the ceiling udp_mtu, has 268 or 525 bytes of padding
+	check(peer, floor, (uint64)floor + 268, (size_t)floor + 268);
+	check(peer, floor, (uint64)floor + 525, (size_t)floor + 525);
+	// the first probe, at the ceiling, lost for another reason than its size:
+	// the search goes on from the midpoint, and still ends within 16 bytes of
+	// the path
 	drop_probe = 1;
 	check(peer, floor, (uint64)floor + 400, (size_t)floor + 400);
 	test_expect(!drop_probe, "loopback %s: the first probe was dropped", peer->name);

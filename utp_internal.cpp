@@ -1112,9 +1112,16 @@ size_t UTPSocket::mtu_probe_size_wanted(size_t length, bool oldest) const
 {
 	if (mtu_floor >= mtu_ceiling || mtu_probe_seq != 0) return 0;
 
+	// The first try at the ceiling (mtu_reset()) does not fit a window the
+	// peer or UTP_SNDBUF keep smaller than it, and would never go out: probe
+	// the midpoint, as the search would after losing it.
+	size_t target = mtu_last;
+	if (mtu_last == mtu_ceiling && mtu_ceiling - mtu_floor > 16
+		&& std::min(opt_sndbuf, max_window_user) < mtu_ceiling - get_header_size())
+		target = (mtu_floor + mtu_ceiling) / 2;
 	// a full packet near the end of the search has no room for the padding
-	// at mtu_last: probe the smallest size that has
-	size_t const probe_size = std::max<size_t>(mtu_last, length + PROBE_PADDING_MIN);
+	// at the target: probe the smallest size that has
+	size_t const probe_size = std::max<size_t>(target, length + PROBE_PADDING_MIN);
 	if (probe_size > mtu_ceiling) return 0;
 
 	size_t const padding = probe_size - length;
@@ -1621,10 +1628,17 @@ void UTPSocket::mtu_probe_mark_lost()
 }
 
 // The probe was lost: probe its size again, or lower the ceiling below it
-// after MTU_PROBE_TRIES losses in a row.
+// after MTU_PROBE_TRIES losses in a row. A probe at the ceiling with the
+// search still wide open is the first try (mtu_reset()), or the size an ICMP
+// report gave: one loss sends the search to the midpoint instead, and keeps
+// the ceiling, which may still be the path's.
 void UTPSocket::mtu_probe_lost()
 {
 	mtu_probe_mark_lost();
+	if (mtu_probe_size == mtu_ceiling && mtu_ceiling - mtu_floor > 16) {
+		mtu_search_update();
+		return;
+	}
 	if (++mtu_probe_losses < MTU_PROBE_TRIES) {
 		mtu_probe_seq = mtu_probe_size = 0;
 		return;
@@ -1649,6 +1663,15 @@ void UTPSocket::mtu_reset()
 	mtu_floor = std::min<uint32>(mtu_floor ? mtu_floor : base, mtu_ceiling);
 	mtu_ceiling_probed = false;
 	mtu_search_update();
+	// The ceiling is the host's or the route's MTU, which is often the
+	// path's: probe it first, and the search may end at the first ACK
+	// (mtu_probe_lost() goes on from the midpoint if it is lost). A gap of 16
+	// bytes or less is a search already done, or probing its ceiling at the
+	// end (mtu_search_update()).
+	if (mtu_ceiling - mtu_floor > 16) {
+		mtu_ceiling_probed = true;
+		mtu_last = mtu_ceiling;
+	}
 	log(UTP_LOG_MTU, "MTU [RESET] floor:%d ceiling:%d current:%d"
 		, mtu_floor, mtu_ceiling, mtu_last);
 	assert(mtu_floor <= mtu_ceiling);

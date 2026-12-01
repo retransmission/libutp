@@ -32,7 +32,7 @@ static size_t window_after_loss(const struct test_peer *peer, int floor, enum lo
 	// Without fix/utp-connect-fast-resend, selective_ack() resends nothing
 	// when the SYN's random seq_nr is far from 1: start at 1000
 	struct test_conn c = test_connected(peer, 1452, 10, 1000);
-	(void)test_write_until_probe(&c, sizeof test_data, 1);
+	(void)test_skip_ceiling_try(&c, 1452);
 	uint16 last = test_seq_of(test_sent);
 	uint16 const lost = loss == AFTER_PROBE ? (uint16)(c.probe + 1) : c.probe;
 	test_expect((uint16)(last - lost) >= 3, "loss %s: 3 packets after the lost one", peer->name);

@@ -285,10 +285,23 @@ uint16 test_write_until_probe(struct test_conn *c, size_t len, int acks)
 	return c->probe;
 }
 
+uint16 test_skip_ceiling_try(struct test_conn *c, uint64 udp_mtu)
+{
+	uint16 const ceiling = test_write_until_probe(c, sizeof test_data, 1);
+	if (test_dontfrag_len != udp_mtu) return ceiling; // no ceiling try: the gap is 16 bytes or less
+	uint16 const last = test_seq_of(test_sent);
+	test_expect((uint16)(last - ceiling) >= 3, "probe out %s: 3 packets after the ceiling probe (last %u, probe %u)",
+		c->peer->name, last, ceiling);
+	test_conn_sack_lost(c, ceiling);
+	test_now_ms += 10;
+	test_conn_ack(c, last);
+	return test_write_until_probe(c, sizeof test_data, 1);
+}
+
 struct test_conn test_probe_out(const struct test_peer *peer, uint64 udp_mtu, uint16 syn_seq)
 {
 	struct test_conn c = test_connected(peer, udp_mtu, 0, syn_seq);
-	(void)test_write_until_probe(&c, sizeof test_data, 1);
+	(void)test_skip_ceiling_try(&c, udp_mtu);
 	return c;
 }
 

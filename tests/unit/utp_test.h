@@ -181,11 +181,15 @@ void test_conn_sack_lost(struct test_conn *c, uint16 lost);
 // new probe goes out. Leaves the probe unacked; sets c->probe and returns
 // it.
 uint16 test_write_until_probe(struct test_conn *c, size_t len, int acks);
-// test_connected() at `syn_seq`, then test_write_until_probe() with all of
-// test_data.
+// test_write_until_probe() with all of test_data, past the search's first
+// try at the ceiling `udp_mtu`: that probe is lost once by a selective ACK,
+// everything else acked, and the next probe, the first of the binary
+// search, is the one left out. Returns it.
+uint16 test_skip_ceiling_try(struct test_conn *c, uint64 udp_mtu);
+// test_connected() at `syn_seq`, then test_skip_ceiling_try().
 struct test_conn test_probe_out(const struct test_peer *peer, uint64 udp_mtu, uint16 syn_seq);
-// The first probe's size, the middle of `floor` and test_context(1452)'s
-// ceiling.
+// The first binary-search probe's size, after the ceiling try: the middle of
+// `floor` and test_context(1452)'s ceiling.
 int test_first_probe(int floor);
 
 // The last "MTU [<tag>]" line logged since test_context(), e.g. "RESET".

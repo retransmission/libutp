@@ -1,7 +1,7 @@
 /*
  * The MTU search restarts every 30 minutes (mtu_reset()) and re-reads the
  * host's UDP MTU. Every packet is mtu_floor bytes; "current" is the size of
- * the next probe, the middle of floor and ceiling.
+ * the next probe: the ceiling first, then the middle of floor and ceiling.
  */
 #include "utp_test.h"
 
@@ -16,7 +16,7 @@ static void check_init(const struct test_peer *peer, int floor)
 
 	ctx = test_context(1452);
 	test_connect(ctx, peer);
-	test_expect_mtu("connect", peer, "RESET", floor, 1452, test_first_probe(floor));
+	test_expect_mtu("connect", peer, "RESET", floor, 1452, 1452);
 	utp_destroy(ctx);
 }
 
@@ -31,7 +31,9 @@ static void check_reset(const struct test_peer *peer, uint64 new_udp_mtu, int fl
 	test_now_ms += 31 * 60 * 1000;
 	utp_check_timeouts(ctx);
 	int const ceiling = (int)new_udp_mtu;
-	int const current = ceiling - floor <= 16 ? floor : (floor + ceiling) / 2;
+	// the ceiling, unless a full packet has no room to be padded to it (12
+	// bytes, PROBE_PADDING_MIN): then the search is done at the floor
+	int const current = ceiling - floor >= 12 ? ceiling : floor;
 	test_expect_mtu("reset after 30 min", peer, "RESET", floor, ceiling, current);
 	utp_destroy(ctx);
 }
