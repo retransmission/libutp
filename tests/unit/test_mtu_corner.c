@@ -18,11 +18,13 @@ static void check_dupack_blames_probe(const struct test_peer *peer, int floor)
 	utp_destroy(c.ctx);
 }
 
-enum loss { NO_LOSS, PROBE_SILENT, PROBE_REPORTED, AFTER_PROBE };
+enum loss { NO_LOSS, PROBE_SILENT, PROBE_REPORTED, TWO_REPORTED, AFTER_PROBE };
 
 // A selective ACK of three packets after the lost one resends it. The lost
 // packet is the probe, or for PROBE_REPORTED the probe after an ICMP report
-// quoting it, or for AFTER_PROBE the packet after the acked probe. Returns
+// quoting it. For TWO_REPORTED, a second probe goes out after that report
+// and is reported too, before the first is resent. For AFTER_PROBE it is
+// the packet after the acked probe. Returns
 // how many bytes the next write sends once everything is acked: the
 // window.
 static size_t window_after_loss(const struct test_peer *peer, int floor, enum loss loss)
@@ -31,13 +33,25 @@ static size_t window_after_loss(const struct test_peer *peer, int floor, enum lo
 	// when the SYN's random seq_nr is far from 1: start at 1000
 	struct test_conn c = test_connected(peer, 1452, 10, 1000);
 	(void)test_write_until_probe(&c, sizeof test_data, 1);
-	uint16 const last = test_seq_of(test_sent);
+	uint16 last = test_seq_of(test_sent);
 	uint16 const lost = loss == AFTER_PROBE ? (uint16)(c.probe + 1) : c.probe;
 	test_expect((uint16)(last - lost) >= 3, "loss %s: 3 packets after the lost one", peer->name);
-	if (loss == PROBE_REPORTED)
+	if (loss == PROBE_REPORTED || loss == TWO_REPORTED)
 		test_expect(utp_process_icmp_fragmentation(c.ctx, test_dontfrag, test_dontfrag_len,
 			(const struct sockaddr *)&peer->ss, peer->len, (uint16)(test_first_probe(floor) - 14)) == 1,
 			"icmp loss %s: the ICMP report is taken", peer->name);
+	if (loss == TWO_REPORTED) {
+		// two packets after it arrive: room for a probe, one short of a resend
+		uint16 const before = (uint16)(lost - 1);
+		test_conn_sack(&c, before, test_sack_bit(before, (uint16)(lost + 1)) | test_sack_bit(before, (uint16)(lost + 2)));
+		size_t const probes = test_dontfrag_count;
+		(void)utp_write(c.s, test_data, sizeof test_data);
+		test_expect(test_dontfrag_count == probes + 1, "icmp loss %s: a second probe goes out", peer->name);
+		last = test_seq_of(test_sent);
+		test_expect(utp_process_icmp_fragmentation(c.ctx, test_dontfrag, test_dontfrag_len,
+			(const struct sockaddr *)&peer->ss, peer->len, (uint16)(test_dontfrag_len - 14)) == 1,
+			"icmp loss %s: the second ICMP report is taken", peer->name);
+	}
 	if (loss != NO_LOSS) test_conn_sack_lost(&c, lost);
 	test_expect(loss == NO_LOSS || test_seq_of(test_sent) == lost, "loss %s: %u is resent (last sent %u)",
 		peer->name, (unsigned)lost, (unsigned)test_seq_of(test_sent));
@@ -59,10 +73,12 @@ static void check_probe_loss_keeps_window(const struct test_peer *peer, int floo
 	size_t const none = window_after_loss(peer, floor, NO_LOSS);
 	size_t const silent = window_after_loss(peer, floor, PROBE_SILENT);
 	size_t const reported = window_after_loss(peer, floor, PROBE_REPORTED);
+	size_t const two = window_after_loss(peer, floor, TWO_REPORTED);
 	size_t const other = window_after_loss(peer, floor, AFTER_PROBE);
-	test_expect(silent * 100 >= none * 85 && reported * 100 >= none * 85 && other * 100 < none * 85,
-		"loss %s: window after the resend, in bytes: none %zu, probe %zu, reported probe %zu, other %zu",
-		peer->name, none, silent, reported, other);
+	test_expect(silent * 100 >= none * 85 && reported * 100 >= none * 85 && two * 100 >= none * 85
+			&& other * 100 < none * 85,
+		"loss %s: window after the resend, in bytes: none %zu, probe %zu, reported probe %zu, two reported %zu, "
+		"other %zu", peer->name, none, silent, reported, two, other);
 }
 
 // Duplicate ACKs of a packet before the one before the probe: an older
