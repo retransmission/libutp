@@ -4,11 +4,28 @@
  * A test drives libutp through its public API with fake callbacks: a clock
  * the test sets, a UDP MTU the test sets, and a sendto that keeps the last
  * packet sent. MTU search state is read back from the UTP_LOG_MTU lines.
+ * The test plays the remote peer: it builds BEP 29 packets and hands them
+ * to libutp.
  */
 #ifndef UTP_TEST_H
 #define UTP_TEST_H
 
 #include <libutp/utp.h>
+
+// BEP 29 packet types, and the size of the header every packet starts with.
+enum {
+	TEST_ST_DATA, TEST_ST_FIN, TEST_ST_STATE, TEST_ST_RESET, TEST_ST_SYN,
+	TEST_HEADER = 20
+};
+
+// Header fields, big-endian on the wire: type and version (byte 0), first
+// extension (1), connection id (2), timestamp (4), timestamp difference (8),
+// receive window (12), seq_nr (16), ack_nr (18).
+uint16 test_be16(const byte *p);
+uint32 test_be32(const byte *p);
+int test_type_of(const byte *pkt);
+uint16 test_conn_id_of(const byte *pkt);
+uint16 test_ack_of(const byte *pkt);
 
 // Inputs the fake callbacks return.
 extern uint64 test_udp_mtu;
@@ -25,6 +42,34 @@ extern size_t test_dontfrag_len;
 // many were sent with UTP_UDP_DONTFRAG.
 extern size_t test_sent_count, test_sent_bytes, test_dontfrag_count;
 
+// The start of every packet sent since test_context(): its header and a
+// selective ACK, if there is one. Only the last TEST_HISTORY are kept.
+enum { TEST_HISTORY = 256 };
+struct test_sent_packet {
+	byte head[32];
+	size_t len;
+};
+// Packet `n` (0: the first) of the test_sent_count sent.
+const struct test_sent_packet *test_sent_nth(size_t n);
+
+// The last "max_window:<n>" logged at UTP_LOG_NORMAL (congestion control and
+// timeouts log it), or -1.
+extern long test_max_window;
+
+// What test_track() records; test_context() resets it.
+extern utp_socket *test_accepted; // the last socket UTP_ON_ACCEPT got
+extern int test_accept_count;
+extern byte test_read[64 * 1024]; // UTP_ON_READ's bytes, in order
+extern size_t test_read_len;
+extern int test_on_connect, test_on_writable, test_on_eof, test_on_destroying; // UTP_ON_STATE_CHANGE counts
+extern int test_error; // UTP_ON_ERROR's error code, or -1
+
+// Record accepts, reads, state changes and errors on `ctx`.
+void test_track(utp_context *ctx);
+
+// Make UTP_GET_RANDOM return `first`, then first + 1, and so on.
+void test_set_random(utp_context *ctx, uint32 first);
+
 // A peer address, by family.
 struct test_peer {
 	const char *name;
@@ -32,6 +77,9 @@ struct test_peer {
 	socklen_t len;
 };
 extern struct test_peer test_ipv4, test_ipv6, test_v4_mapped;
+
+// `peer`'s address on another port.
+struct test_peer test_other_port(const struct test_peer *peer);
 
 // Each peer, with the floor its MTU search starts at.
 struct test_family {
@@ -57,6 +105,22 @@ utp_socket *test_connect(utp_context *ctx, const struct test_peer *peer);
 
 // Hand `len` bytes to libutp as a datagram from `peer`.
 void test_receive(utp_context *ctx, const struct test_peer *peer, const byte *buf, size_t len);
+
+// A packet the peer sends: test_pkt() fills in the peer's clock for the
+// timestamp, a 1 ms timestamp difference, test_peer_window and no selective
+// ACK; the test may change any field before test_receive_pkt().
+struct test_pkt {
+	int type;
+	uint16 conn_id;
+	uint32 tv_usec, reply_micro, window;
+	uint16 seq_nr, ack_nr;
+	uint64 sack; // selective ACK bits (bit i: seq_nr ack_nr + 2 + i)
+	int sack_len; // bytes of selective ACK: 0 (none), 4 or 8
+	const byte *data;
+	size_t len;
+};
+struct test_pkt test_pkt(int type, uint16 conn_id, uint16 seq_nr, uint16 ack_nr);
+void test_receive_pkt(utp_context *ctx, const struct test_peer *peer, const struct test_pkt *p);
 
 // A STATE packet from `peer` on the connection whose SYN is `syn`: an ACK up
 // to `ack_nr`, a receive window of `window` bytes, and a selective ACK of the
@@ -85,18 +149,44 @@ extern byte test_data[64 * 1024];
 // probe unacked; returns its seq_nr.
 uint16 test_send_until_probe(utp_context *ctx, utp_socket *s, const struct test_peer *peer, byte *syn);
 
-// A connection to `peer` with a probe in flight: test_context(udp_mtu),
-// test_connect() and test_send_until_probe().
+// A connection between libutp and the test, which plays the peer.
 struct test_conn {
 	utp_context *ctx;
 	utp_socket *s;
 	const struct test_peer *peer;
-	byte syn[20];
+	byte syn[20]; // the SYN, or the SYN-ACK for a connection libutp accepted
 	uint16 probe;
+	uint16 conn_id; // the connection id in the peer's packets
+	uint16 peer_seq; // the seq_nr of the peer's next DATA or FIN
+	uint16 peer_ack; // the ack_nr in the peer's packets
 };
+
+// A connection to `peer` with a probe in flight: test_context(udp_mtu),
+// test_connect() and test_send_until_probe().
 struct test_conn test_probe_out(const struct test_peer *peer, uint64 udp_mtu);
-// test_receive_ack() on that connection.
+
+// A connection libutp opened to `peer`, on a context with test_track(): its
+// SYN has seq_nr `syn_seq` and receive id syn_seq - 1, and `rtt_ms` later
+// the peer's SYN-ACK (seq_nr 100) acks it.
+struct test_conn test_connected(const struct test_peer *peer, uint64 udp_mtu, uint64 rtt_ms, uint16 syn_seq);
+
+// A connection `peer` opened to libutp, on a context with test_track() and
+// a UDP MTU of 1452: a SYN with connection id `id` and seq_nr `seq`, which
+// libutp answered with a SYN-ACK.
+struct test_conn test_accept(const struct test_peer *peer, uint16 id, uint16 seq);
+
+// A packet of `type` the peer sends on the connection, numbered `seq`.
+struct test_pkt test_conn_pkt(const struct test_conn *c, int type, uint16 seq);
+// A STATE packet from the peer that acks up to `ack_nr` and selectively
+// acks `sack` (4 bytes of bits, 0 for none).
+void test_conn_sack(struct test_conn *c, uint16 ack_nr, uint32 sack);
 void test_conn_ack(struct test_conn *c, uint16 ack_nr);
+
+// Write test_data until the window is full; returns how many packets went
+// out, and the seq_nr of the first in `first` (meaningless if none did).
+size_t test_conn_fill(struct test_conn *c, uint16 *first);
+// `rounds` times: fill the window, then ack all of it 10 ms later.
+void test_conn_grow(struct test_conn *c, int rounds);
 
 // The last "MTU [<tag>]" line logged since test_context(), e.g. "RESET".
 struct test_mtu test_last_mtu(const char *tag);
@@ -108,5 +198,8 @@ void test_expect(int ok, const char *format, ...);
 
 // Exit status for main(): 1 if any check failed.
 int test_result(void);
+
+// Run `checks` for each peer of test_families; returns test_result().
+int test_each_family(void (*checks)(const struct test_peer *peer));
 
 #endif

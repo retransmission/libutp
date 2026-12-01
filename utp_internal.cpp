@@ -732,6 +732,7 @@ struct UTPSocket {
 	int ack_packet(uint16 seq);
 	size_t selective_ack_bytes(uint base, const byte* mask, byte len, int64& min_rtt);
 	void selective_ack(uint base, const byte *mask, byte len);
+	void resend_lost(uint v, OutgoingPacket *pkt);
 	void apply_ccontrol(size_t bytes_acked, uint32 actual_delay, int64 min_rtt);
 	size_t get_packet_size() const;
 };
@@ -1707,18 +1708,9 @@ void UTPSocket::selective_ack(uint base, const byte *mask, byte len)
 		// case they will not be in the send queue anymore
 		if (!pkt) continue;
 
-		// used in parse_log.py
-		log(UTP_LOG_NORMAL, "Packet %u lost. Resending", v);
-
 		// On Loss
 		back_off = true;
-
-		#ifdef _DEBUG
-		++_stats.rexmit;
-		#endif
-
-		send_packet(pkt);
-		fast_resend_seq_nr = (v + 1) & ACK_NR_MASK;
+		resend_lost(v, pkt);
 
 		// Re-send max 4 packets.
 		if (++i >= 4) break;
@@ -1728,6 +1720,21 @@ void UTPSocket::selective_ack(uint base, const byte *mask, byte len)
 		maybe_decay_win(ctx->current_ms);
 
 	duplicate_ack = count;
+}
+
+// Resend packet v, presumed lost, and move fast_resend_seq_nr past it so
+// that duplicate ACKs do not resend it again.
+void UTPSocket::resend_lost(uint v, OutgoingPacket *pkt)
+{
+	// used in parse_log.py
+	log(UTP_LOG_NORMAL, "Packet %u lost. Resending", v);
+
+	#ifdef _DEBUG
+	++_stats.rexmit;
+	#endif
+
+	send_packet(pkt);
+	fast_resend_seq_nr = (v + 1) & ACK_NR_MASK;
 }
 
 void UTPSocket::apply_ccontrol(size_t bytes_acked, uint32 actual_delay, int64 min_rtt)
@@ -2060,10 +2067,21 @@ size_t utp_process_incoming(UTPSocket *conn, const byte *packet, size_t len, boo
 			conn->duplicate_ack = 0;
 		}
 
-		// TODO: if duplicate_ack == DUPLICATE_ACK_BEFORE_RESEND
-		// and fast_resend_seq_nr <= ack_nr + 1
-		//    resend ack_nr + 1
-		// also call maybe_decay_win()
+		// Three duplicate ACKs: the oldest packet in flight is lost.
+		// A selective ACK is left to selective_ack(), which counts the
+		// packets acked past the oldest and resends it itself.
+		// A lost MTU probe has lowered mtu_ceiling above; it is resent
+		// without UTP_UDP_DONTFRAG, as every resend is.
+		if (conn->duplicate_ack == DUPLICATE_ACKS_BEFORE_RESEND && selack_ptr == NULL) {
+			const uint oldest = (conn->seq_nr - conn->cur_window_packets) & ACK_NR_MASK;
+			// in outbuf while cur_window_packets > 0, but maybe not sent yet
+			OutgoingPacket *pkt = (OutgoingPacket*)conn->outbuf.get(oldest);
+			if (pkt->transmissions > 0
+				&& ((oldest - conn->fast_resend_seq_nr) & ACK_NR_MASK) <= OUTGOING_BUFFER_MAX_SIZE) {
+				conn->resend_lost(oldest, pkt);
+				conn->maybe_decay_win(conn->ctx->current_ms);
+			}
+		}
 	}
 
 	// figure out how many bytes were acked
