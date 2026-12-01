@@ -5,6 +5,8 @@
  */
 #include "utp_test.h"
 
+#include <string.h>
+
 // libutp's header_overhead (utp_internal.h), for UTP_ON_OVERHEAD_STATISTICS
 enum { HEADER_OVERHEAD = 4 };
 
@@ -220,6 +222,50 @@ static void check_icmp_below_floor(const struct test_peer *peer, int floor)
 	utp_destroy(c.ctx);
 }
 
+// An ICMP report quotes the probe, but says a size no smaller than the probe
+// fits: wrong for this path, say a tunnel's headers. Each report used to set
+// the ceiling to that size and probe it again, for good. Now the probe is
+// lost like any other: the same size once more, then a lower ceiling.
+static void check_icmp_too_wide(const struct test_peer *peer, int floor)
+{
+	struct test_conn c = test_probe_out(peer, 1452, 1000);
+	int const size = test_first_probe(floor);
+	int const overhead = peer == &test_ipv6 ? 48 : 28;
+	for (int report = 0; report < 2; report++) {
+		test_expect((int)test_dontfrag_len == size, "icmp too wide %s: probe %d at %d bytes (got %zu)", peer->name,
+			report + 1, size, test_dontfrag_len);
+		utp_process_icmp_fragmentation(c.ctx, test_dontfrag, test_dontfrag_len,
+			(const struct sockaddr *)&peer->ss, peer->len, (uint16)(size + overhead));
+		test_now_ms += 10;
+		test_conn_ack(&c, test_seq_of(test_sent));
+		(void)test_write_until_probe(&c, sizeof test_data, 1);
+	}
+	struct test_mtu const icmp = test_last_mtu("ICMP");
+	test_expect(icmp.seen && icmp.ceiling == size - 1 && (int)test_dontfrag_len < size,
+		"icmp too wide %s: two reports lower the ceiling to %d (got %d), next probe %zu", peer->name, size - 1,
+		icmp.ceiling, test_dontfrag_len);
+	utp_destroy(c.ctx);
+}
+
+// An ICMP report quotes another packet than the probe, here a late report
+// about an earlier one. It says a size no smaller than the probe fits: that
+// is a valid ceiling, not a loss of the probe in flight.
+static void check_icmp_other_packet(const struct test_peer *peer, int floor)
+{
+	struct test_conn c = test_probe_out(peer, 1452, 1000);
+	int const size = test_first_probe(floor);
+	int const overhead = peer == &test_ipv6 ? 48 : 28;
+	byte quoted[sizeof test_dontfrag];
+	memcpy(quoted, test_dontfrag, test_dontfrag_len);
+	uint16 const other = (uint16)(test_seq_of(quoted) - 1);
+	quoted[16] = (byte)(other >> 8);
+	quoted[17] = (byte)other;
+	utp_process_icmp_fragmentation(c.ctx, quoted, test_dontfrag_len,
+		(const struct sockaddr *)&peer->ss, peer->len, (uint16)(size + overhead));
+	test_expect_mtu("icmp other packet", peer, "ICMP", floor, size, size);
+	utp_destroy(c.ctx);
+}
+
 // Floor and ceiling 20 bytes apart: mtu_last leaves a full packet no room for
 // the padding, so the probe is the smallest size that has, and the search ends.
 static void check_small_gap(const struct test_peer *peer, int floor)
@@ -333,6 +379,8 @@ int main(void)
 		check_probe_resent(peer, floor);
 		check_probe_sacked(peer, floor);
 		check_icmp_below_floor(peer, floor);
+		check_icmp_too_wide(peer, floor);
+		check_icmp_other_packet(peer, floor);
 		check_small_gap(peer, floor);
 		check_big_probe_in_full_window(peer, floor);
 		check_lone_probe(peer, floor, 0);

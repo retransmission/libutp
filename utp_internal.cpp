@@ -3400,18 +3400,30 @@ int utp_process_icmp_fragmentation(utp_context *ctx, const byte* buffer, size_t 
 	UTPSocket* conn = parse_icmp_payload(ctx, buffer, len, to, tolen);
 	if (!conn) return 0;
 
-	// Every packet but the probe fits the floor, so the probe is the one
-	// too big: lost for its size, its resend is no response to congestion
-	if (conn->mtu_probe_seq != 0) conn->mtu_lost_seq = conn->mtu_probe_seq;
+	// The report is about the probe only if it quotes the probe's seq_nr. A
+	// late report can quote an earlier probe, already counted lost.
+	// parse_icmp_payload() checked that `buffer` holds a whole header
+	uint16 const quoted_seq = ((const PacketFormatV1*)buffer)->seq_nr;
+	bool const about_probe = conn->mtu_probe_seq != 0 && quoted_seq == conn->mtu_probe_seq;
+	// Lost for its size, the probe's resend is no response to congestion
+	if (about_probe) conn->mtu_lost_seq = conn->mtu_probe_seq;
 
 	bool const ipv6 = conn->addr.get_family() == AF_INET6;
 	// Constrain the next_hop_mtu to sane values.  It might not be initialized or sent properly,
 	// and every IPv6 link carries at least 1280 bytes (RFC 8200)
-	if (next_hop_mtu >= (ipv6 ? IPV6_MIN_MTU : 576) && next_hop_mtu < 0x2000) {
-		// next_hop_mtu is an IP datagram size; mtu_ceiling is a UDP payload size. Not
-		// get_udp_overhead(): libutp's default adds Teredo's outer headers for IPv6, and
-		// those are not part of an ICMPv6 MTU
-		conn->mtu_ceiling = std::min<uint32>(next_hop_mtu - udp_ip_overhead(ipv6), conn->mtu_ceiling);
+	// next_hop_mtu is an IP datagram size; mtu_ceiling is a UDP payload size. Not
+	// get_udp_overhead(): libutp's default adds Teredo's outer headers for IPv6, and
+	// those are not part of an ICMPv6 MTU
+	uint32 const reported = next_hop_mtu - udp_ip_overhead(ipv6);
+	if (next_hop_mtu >= (ipv6 ? IPV6_MIN_MTU : 576) && next_hop_mtu < 0x2000
+		&& about_probe && conn->mtu_probe_size <= reported) {
+		// The probe was too big, yet no bigger than the report says fits: the
+		// report is wrong for this path (a later hop, a tunnel's headers).
+		// Probing the reported size again is lost again, and each report would
+		// re-arm it: count the probe lost, as a timeout would.
+		conn->mtu_probe_lost();
+	} else if (next_hop_mtu >= (ipv6 ? IPV6_MIN_MTU : 576) && next_hop_mtu < 0x2000) {
+		conn->mtu_ceiling = std::min<uint32>(reported, conn->mtu_ceiling);
 		// every packet is mtu_floor bytes: a route narrower than it must lower it
 		conn->mtu_floor = std::min(conn->mtu_floor, conn->mtu_ceiling);
 		conn->mtu_search_update();
