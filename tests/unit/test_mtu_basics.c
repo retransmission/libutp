@@ -32,9 +32,8 @@ static void check_icmp_lookup(const struct test_peer *peer)
 		"icmp %s: too short to hold a header is ignored", peer->name);
 
 	// the wrong peer: another port
-	struct sockaddr_storage other = peer->ss;
-	((struct sockaddr_in *)&other)->sin_port ^= 0x0101; // sin_port and sin6_port share their offset
-	test_expect(utp_process_icmp_fragmentation(ctx, quoted, len, (const struct sockaddr *)&other, peer->len, 1420) == 0,
+	struct test_peer const other = test_other_port(peer);
+	test_expect(utp_process_icmp_fragmentation(ctx, quoted, len, (const struct sockaddr *)&other.ss, peer->len, 1420) == 0,
 		"icmp %s: another peer's address is ignored", peer->name);
 
 	// a data packet carries the send id, the SYN's id + 1 on the connecting side

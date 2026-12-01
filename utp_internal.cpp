@@ -3061,7 +3061,19 @@ int utp_process_udp(utp_context *ctx, const byte *buffer, size_t len, const stru
 		ctx->log(UTP_LOG_DEBUG, NULL, "Incoming connection from %s", addrfmt(addr, addrbuf));
 		#endif
 
-		if (ctx->utp_sockets.contains(UTPSocketKey{ addr, id + 1 })) {
+		if (auto* conn = ctx->utp_sockets.lookup(UTPSocketKey{ addr, id + 1 }); conn != nullptr) {
+			// The SYN we accepted, resent: our SYN-ACK was lost. The accept below
+			// set ack_nr to its seq_nr, and only the peer's DATA, which moves us
+			// to CS_CONNECTED, advances it.
+			if (conn->state == CS_SYN_RECV && conn->ack_nr == seq_nr) {
+
+				#if UTP_DEBUG_LOGGING
+				ctx->log(UTP_LOG_DEBUG, NULL, "recv repeated SYN, resend connect ACK");
+				#endif
+
+				conn->send_ack(true);
+				return 1;
+			}
 
 			#if UTP_DEBUG_LOGGING
 			ctx->log(UTP_LOG_DEBUG, NULL, "rejected incoming connection, connection already exists");
