@@ -607,6 +607,8 @@ struct UTPSocket {
 	uint32 mtu_probe_seq, mtu_probe_size;
 	// probes lost in a row at the size being probed
 	uint32 mtu_probe_losses;
+	// this search has probed, or is probing, the ceiling itself
+	bool mtu_ceiling_probed;
 
 	// this is the average delay samples, as compared to the initial
 	// sample. It's averaged over 5 seconds
@@ -1546,6 +1548,17 @@ void UTPSocket::mtu_search_update()
 	// to floor since that's the only size we know can go through
 	// also set the ceiling to floor to terminate the searching
 	if (mtu_ceiling - mtu_floor <= 16) {
+		// The search stops up to 16 bytes short of the ceiling, which is
+		// often the path's MTU itself: the host's, or the route's with the
+		// default UTP_GET_UDP_MTU. Probe it once first. Not when a full packet
+		// has no room to be padded to it (mtu_probe_size_for()): the probe
+		// would never go out, and the search never end. If it is lost,
+		// mtu_probe_lost() lowers the ceiling and this ends the search.
+		if (!mtu_ceiling_probed && mtu_ceiling - mtu_floor >= PROBE_PADDING_MIN) {
+			mtu_ceiling_probed = true;
+			mtu_last = mtu_ceiling;
+			return;
+		}
 		mtu_last = mtu_floor;
 		log(UTP_LOG_MTU, "MTU [DONE] floor:%d ceiling:%d current:%d"
 			, mtu_floor, mtu_ceiling, mtu_last);
@@ -1634,6 +1647,7 @@ void UTPSocket::mtu_reset()
 	// host's MTU for this route is now smaller.
 	uint32 const base = addr.get_family() == AF_INET6 ? IPV6_MIN_MTU - udp_ip_overhead(true) : 576;
 	mtu_floor = std::min<uint32>(mtu_floor ? mtu_floor : base, mtu_ceiling);
+	mtu_ceiling_probed = false;
 	mtu_search_update();
 	log(UTP_LOG_MTU, "MTU [RESET] floor:%d ceiling:%d current:%d"
 		, mtu_floor, mtu_ceiling, mtu_last);
@@ -2952,6 +2966,7 @@ utp_socket*	utp_create_socket(utp_context *ctx)
 	conn->mtu_probe_seq			= 0;
 	conn->mtu_probe_size		= 0;
 	conn->mtu_probe_losses		= 0;
+	conn->mtu_ceiling_probed	= false;
 	conn->mtu_last				= 0;
 	conn->mtu_floor				= 0;
 	conn->current_delay_sum		= 0;

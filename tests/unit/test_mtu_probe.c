@@ -328,6 +328,37 @@ static void check_big_probe_in_full_window(const struct test_peer *peer, int flo
 	utp_destroy(c.ctx);
 }
 
+// The binary search ends up to 16 bytes short of the ceiling: then it probes
+// the ceiling itself. Every probe is acked, so the search ends at the
+// ceiling; with `lose_ceiling`, the ceiling probe is lost twice, and the
+// search ends at the floor below it.
+static void check_search_to_ceiling(const struct test_peer *peer, int lose_ceiling)
+{
+	char const *what = lose_ceiling ? "ceiling probe lost" : "search to the ceiling";
+	struct test_conn c = test_probe_out(peer, 1452, 1000);
+	int ceiling_probes = 0;
+	for (int round = 0; round < 20 && !test_last_mtu("DONE").seen; round++) {
+		if (test_dontfrag_len == 1452) ceiling_probes++;
+		if (lose_ceiling && test_dontfrag_len == 1452)
+			lose_at_sack(&c, c.probe);
+		else
+			test_conn_ack(&c, c.probe);
+		if (test_last_mtu("DONE").seen) break;
+		test_conn_ack(&c, test_seq_of(test_sent));
+		(void)test_write_until_probe(&c, sizeof test_data, 1);
+	}
+	struct test_mtu const done = test_last_mtu("DONE");
+	if (lose_ceiling)
+		test_expect(done.seen && done.floor < 1452 && done.floor >= 1452 - 16 && ceiling_probes == 2,
+			"%s %s: done at %d, 16 bytes or less below 1452, after 2 ceiling probes (%d)",
+			what, peer->name, done.floor, ceiling_probes);
+	else
+		test_expect(done.seen && done.floor == 1452 && ceiling_probes == 1,
+			"%s %s: done at %d, the ceiling 1452, after 1 ceiling probe (%d)",
+			what, peer->name, done.floor, ceiling_probes);
+	utp_destroy(c.ctx);
+}
+
 // A connection to `peer` with a 1452-byte UDP MTU, its SYN acked; the peer
 // advertises `window` bytes from that ACK on.
 static struct test_conn connect_acked(const struct test_peer *peer, uint32 window)
@@ -465,6 +496,8 @@ int main(void)
 		check_icmp_invalid_about_probe(peer, floor);
 		check_small_gap(peer, floor);
 		check_big_probe_in_full_window(peer, floor);
+		check_search_to_ceiling(peer, 0);
+		check_search_to_ceiling(peer, 1);
 		check_lone_probe(peer, floor, 0);
 		check_lone_probe(peer, floor, 44);
 		check_lone_probe_steady(peer, floor);
