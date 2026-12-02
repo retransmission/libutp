@@ -34,7 +34,20 @@ typedef struct UTPSocket					utp_socket;
 typedef struct struct_utp_context			utp_context;
 
 enum {
-	UTP_UDP_DONTFRAG = 2	// Used to be a #define as UDP_IP_DONTFRAG
+	UTP_UDP_DONTFRAG = 2,	// Used to be a #define as UDP_IP_DONTFRAG
+
+	// UTP_SENDTO's buf is the packet libutp keeps for resending, not a temporary copy.
+	// libutp frees or reuses it only while it processes an incoming packet, checks timeouts
+	// or is destroyed, and reports UTP_STATE_DESTROYING before it frees a socket's packets.
+	// So the caller may queue the pointer instead of the bytes, if it sends the queue:
+	// - before it calls utp_process_udp(), utp_check_timeouts() or utp_destroy();
+	// - before it returns from a callback in which it called utp_write(), utp_writev() or
+	//   utp_close(), because libutp processes the rest of the incoming packet after the callback;
+	// - in the UTP_STATE_DESTROYING callback.
+	// If libutp sends the packet again before then, it rewrites the header in place, and
+	// both sends carry the newer header.
+	// Without this flag, buf is valid only during the callback.
+	UTP_UDP_STABLE_BUFFER = 4
 };
 
 enum {

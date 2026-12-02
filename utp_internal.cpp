@@ -1007,7 +1007,7 @@ void UTPSocket::send_packet(OutgoingPacket *pkt)
 	send_data((byte*)pkt->data, pkt->length,
 		(state == CS_SYN_SENT) ? connect_overhead
 		: (pkt->transmissions == 1) ? payload_bandwidth
-		: retransmit_overhead, use_as_mtu_probe ? UTP_UDP_DONTFRAG : 0);
+		: retransmit_overhead, UTP_UDP_STABLE_BUFFER | (use_as_mtu_probe ? UTP_UDP_DONTFRAG : 0));
 }
 
 // The most bytes in flight: opt_sndbuf, or less on a path too short to hold that much.
