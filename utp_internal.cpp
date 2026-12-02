@@ -51,6 +51,7 @@
 #include "utp_types.h"
 #include "utp_packedsockaddr.h"
 #include "utp_internal.h"
+#include "utp_utils.h"
 
 #define	TIMEOUT_CHECK_INTERVAL	500
 
@@ -949,7 +950,7 @@ void UTPSocket::send_packet(OutgoingPacket *pkt)
 	// at slow rates (max window < packet size)
 
 	//size_t max_send = std::min(max_window, opt_sndbuf, max_window_user);
-	time_t cur_time = utp_call_get_milliseconds(this->ctx, this);
+	uint64 const cur_time = utp_call_get_milliseconds(this->ctx, this);
 
 	if (pkt->transmissions == 0 || pkt->need_resend) {
 		cur_window += pkt->payload;
@@ -970,8 +971,7 @@ void UTPSocket::send_packet(OutgoingPacket *pkt)
 	//SOCKADDR_STORAGE sa = addr.get_sockaddr_storage(&salen);
 	bool use_as_mtu_probe = false;
 
-	// TODO: this is subject to nasty wrapping issues! Below as well
- 	if (mtu_discover_time < (uint64)cur_time) {
+	if (mtu_discover_time < cur_time) {
 		// it's time to reset our MTU assupmtions
 		// and trigger a new search
 		mtu_reset();
@@ -1447,7 +1447,18 @@ void UTPSocket::mtu_reset()
 {
 	mtu_ceiling = get_udp_mtu();
 	// Less would not pass TCP...
-	mtu_floor = 576;
+	// IPv6 guarantees a 1280-byte MTU (RFC 8200): 1232 bytes of UDP payload
+	bool const ipv6 = addr.get_family() == AF_INET6;
+	mtu_floor = std::min<uint32>(ipv6 ? IPV6_MIN_MTU - udp_ip_overhead(true) : 576, mtu_ceiling);
+	// a probe still in flight was sized for the old range: its ACK or loss
+	// must not move the new one
+	mtu_probe_seq = mtu_probe_size = 0;
+	// the route may have narrowed since the last search; packets larger
+	// than the ceiling are never probes, so the search would never shrink them
+	mtu_last = std::min(mtu_last, mtu_ceiling);
+	// nor are packets no larger than the floor, so it would never grow them
+	// either: search from the midpoint. 0 is connect, which sets mtu_last next.
+	if (mtu_last != 0 && mtu_last <= mtu_floor) mtu_search_update();
 	log(UTP_LOG_MTU, "MTU [RESET] floor:%d ceiling:%d current:%d"
 		, mtu_floor, mtu_ceiling, mtu_last);
 	assert(mtu_floor <= mtu_ceiling);
@@ -2760,6 +2771,7 @@ utp_socket*	utp_create_socket(utp_context *ctx)
 	conn->last_maxed_out_window	= 0;
 	conn->mtu_probe_seq			= 0;
 	conn->mtu_probe_size		= 0;
+	conn->mtu_last				= 0;
 	conn->current_delay_sum		= 0;
 	conn->average_delay_base	= 0;
 	conn->retransmit_count		= 0;
@@ -3232,15 +3244,22 @@ static UTPSocket* parse_icmp_payload(utp_context *ctx, const byte *buffer, size_
 // @len: buffer length
 // @to: destination address of the original UDP pakcet
 // @tolen: address length
-// @next_hop_mtu: 
+// @next_hop_mtu: the next hop's MTU as the ICMP or ICMPv6 message reports it: an IP datagram size,
+//                 headers included (sock_extended_err.ee_info on Linux), not a UDP payload size
 int utp_process_icmp_fragmentation(utp_context *ctx, const byte* buffer, size_t len, const struct sockaddr *to, socklen_t tolen, uint16 next_hop_mtu)
 {
 	UTPSocket* conn = parse_icmp_payload(ctx, buffer, len, to, tolen);
 	if (!conn) return 0;
 
-	// Constrain the next_hop_mtu to sane values.  It might not be initialized or sent properly
-	if (next_hop_mtu >= 576 && next_hop_mtu < 0x2000) {
-		conn->mtu_ceiling = std::min<uint32>(next_hop_mtu, conn->mtu_ceiling);
+	bool const ipv6 = conn->addr.get_family() == AF_INET6;
+	// Constrain the next_hop_mtu to sane values.  It might not be initialized or sent properly,
+	// and every IPv6 link carries at least 1280 bytes (RFC 8200)
+	if (next_hop_mtu >= (ipv6 ? IPV6_MIN_MTU : 576) && next_hop_mtu < 0x2000) {
+		// next_hop_mtu is an IP datagram size; mtu_ceiling is a UDP payload size. Not
+		// get_udp_overhead(): libutp's default adds Teredo's outer headers for IPv6, and
+		// those are not part of an ICMPv6 MTU
+		conn->mtu_ceiling = std::min<uint32>(next_hop_mtu - udp_ip_overhead(ipv6), conn->mtu_ceiling);
+		conn->mtu_floor = std::min(conn->mtu_floor, conn->mtu_ceiling);
 		conn->mtu_search_update();
 		// this is something of a speecial case, where we don't set mtu_last
 		// to the value in between the floor and the ceiling. We can update the
