@@ -51,6 +51,7 @@
 #include "utp_types.h"
 #include "utp_packedsockaddr.h"
 #include "utp_internal.h"
+#include "utp_utils.h"
 
 #define	TIMEOUT_CHECK_INTERVAL	500
 
@@ -1447,7 +1448,9 @@ void UTPSocket::mtu_reset()
 {
 	mtu_ceiling = get_udp_mtu();
 	// Less would not pass TCP...
-	mtu_floor = 576;
+	// IPv6 guarantees a 1280-byte MTU (RFC 8200): 1232 bytes of UDP payload
+	bool const ipv6 = addr.get_family() == AF_INET6;
+	mtu_floor = std::min<uint32>(ipv6 ? IPV6_MIN_MTU - udp_ip_overhead(true) : 576, mtu_ceiling);
 	log(UTP_LOG_MTU, "MTU [RESET] floor:%d ceiling:%d current:%d"
 		, mtu_floor, mtu_ceiling, mtu_last);
 	assert(mtu_floor <= mtu_ceiling);
@@ -3232,15 +3235,22 @@ static UTPSocket* parse_icmp_payload(utp_context *ctx, const byte *buffer, size_
 // @len: buffer length
 // @to: destination address of the original UDP pakcet
 // @tolen: address length
-// @next_hop_mtu: 
+// @next_hop_mtu: the next hop's MTU as the ICMP or ICMPv6 message reports it: an IP datagram size,
+//                 headers included (sock_extended_err.ee_info on Linux), not a UDP payload size
 int utp_process_icmp_fragmentation(utp_context *ctx, const byte* buffer, size_t len, const struct sockaddr *to, socklen_t tolen, uint16 next_hop_mtu)
 {
 	UTPSocket* conn = parse_icmp_payload(ctx, buffer, len, to, tolen);
 	if (!conn) return 0;
 
-	// Constrain the next_hop_mtu to sane values.  It might not be initialized or sent properly
-	if (next_hop_mtu >= 576 && next_hop_mtu < 0x2000) {
-		conn->mtu_ceiling = std::min<uint32>(next_hop_mtu, conn->mtu_ceiling);
+	bool const ipv6 = conn->addr.get_family() == AF_INET6;
+	// Constrain the next_hop_mtu to sane values.  It might not be initialized or sent properly,
+	// and every IPv6 link carries at least 1280 bytes (RFC 8200)
+	if (next_hop_mtu >= (ipv6 ? IPV6_MIN_MTU : 576) && next_hop_mtu < 0x2000) {
+		// next_hop_mtu is an IP datagram size; mtu_ceiling is a UDP payload size. Not
+		// get_udp_overhead(): libutp's default adds Teredo's outer headers for IPv6, and
+		// those are not part of an ICMPv6 MTU
+		conn->mtu_ceiling = std::min<uint32>(next_hop_mtu - udp_ip_overhead(ipv6), conn->mtu_ceiling);
+		conn->mtu_floor = std::min(conn->mtu_floor, conn->mtu_ceiling);
 		conn->mtu_search_update();
 		// this is something of a speecial case, where we don't set mtu_last
 		// to the value in between the floor and the ceiling. We can update the
