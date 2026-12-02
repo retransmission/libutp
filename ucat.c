@@ -493,7 +493,9 @@ void network_loop(void)
 	p[1].fd = fd;
 	p[1].events = POLLIN;
 
-	ret = poll(p, 2, 500);
+	// Wake at least every 100 ms, libutp's timeout check interval, so its 250 ms minimum RTO
+	// and tail loss probe are not held back by the poll
+	ret = poll(p, 2, 100);
 	if (ret < 0) {
 		if (errno == EINTR)
 			debug("poll() returned EINTR\n");

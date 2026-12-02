@@ -10,6 +10,7 @@
 
 uint64 test_udp_mtu;
 uint64 test_now_ms;
+uint16 test_random;
 byte test_sent[2048];
 size_t test_sent_len;
 byte test_dontfrag[2048];
@@ -26,7 +27,7 @@ int test_on_connect, test_on_writable, test_on_eof, test_on_destroying;
 int test_error;
 struct test_peer test_ipv4, test_ipv6, test_v4_mapped;
 const struct test_family test_families[TEST_FAMILIES] = {
-	{ &test_ipv4, 576 }, { &test_ipv6, 576 }, { &test_v4_mapped, 576 },
+	{ &test_ipv4, 576 }, { &test_ipv6, 1232 }, { &test_v4_mapped, 576 },
 };
 
 static struct test_sent_packet history[TEST_HISTORY];
@@ -102,6 +103,8 @@ static uint64 on_error(utp_callback_arguments *a)
 static uint64 on_get_udp_mtu(utp_callback_arguments *a) { (void)a; return test_udp_mtu; }
 static uint64 on_get_milliseconds(utp_callback_arguments *a) { (void)a; return test_now_ms; }
 static uint64 on_get_microseconds(utp_callback_arguments *a) { (void)a; return test_now_ms * 1000; }
+// rand(), as libutp's default does.
+static uint64 on_get_test_random(utp_callback_arguments *a) { (void)a; return test_random != 0 ? test_random : (uint64)rand(); }
 
 // Documentation addresses (RFC 5737, RFC 3849); filled in by bytes, so no
 // winsock call is needed before WSAStartup().
@@ -156,10 +159,12 @@ utp_context *test_context(uint64 udp_mtu)
 	if (udp_mtu != 0) utp_set_callback(ctx, UTP_GET_UDP_MTU, on_get_udp_mtu);
 	utp_set_callback(ctx, UTP_GET_MILLISECONDS, on_get_milliseconds);
 	utp_set_callback(ctx, UTP_GET_MICROSECONDS, on_get_microseconds);
+	utp_set_callback(ctx, UTP_GET_RANDOM, on_get_test_random);
 	utp_context_set_option(ctx, UTP_LOG_MTU, 1);
 	utp_context_set_option(ctx, UTP_LOG_NORMAL, 1);
 	test_udp_mtu = udp_mtu;
 	test_now_ms = 1000;
+	test_random = 0;
 	test_sent_len = 0;
 	test_dontfrag_len = 0;
 	test_sent_count = test_sent_bytes = test_dontfrag_count = 0;
@@ -250,58 +255,49 @@ void test_receive_pkt(utp_context *ctx, const struct test_peer *peer, const stru
 	test_receive(ctx, peer, pkt, len + p->len);
 }
 
-void test_receive_state(utp_context *ctx, const struct test_peer *peer, const byte *syn,
-	uint16 ack_nr, uint32 window, uint32 sack)
-{
-	enum { PEER_SEQ = 100 };
-	struct test_pkt p = test_pkt(TEST_ST_STATE, test_conn_id_of(syn), PEER_SEQ, ack_nr);
-	p.window = window;
-	p.sack = sack;
-	p.sack_len = sack ? 4 : 0;
-	test_receive_pkt(ctx, peer, &p);
-}
-
 uint16 test_seq_of(const byte *pkt) { return (uint16)(pkt[16] << 8 | pkt[17]); }
-
-void test_receive_sack(utp_context *ctx, const struct test_peer *peer, const byte *syn,
-	uint16 ack_nr, uint32 sack)
-{
-	test_receive_state(ctx, peer, syn, ack_nr, test_peer_window, sack);
-}
-
-void test_receive_ack(utp_context *ctx, const struct test_peer *peer, const byte *syn, uint16 ack_nr)
-{
-	test_receive_sack(ctx, peer, syn, ack_nr, 0);
-}
 
 uint32 test_sack_bit(uint16 ack_nr, uint16 seq) { return 1u << (uint16)(seq - ack_nr - 2); }
 
-uint16 test_send_until_probe(utp_context *ctx, utp_socket *s, const struct test_peer *peer, byte *syn)
+size_t test_data_offset(const byte *pkt, size_t len)
 {
-	memcpy(syn, test_sent, 20);
-	test_receive_ack(ctx, peer, syn, test_seq_of(syn));
-	for (int round = 0; round < 50 && test_dontfrag_len == 0; round++) {
-		(void)utp_write(s, test_data, sizeof test_data);
-		if (test_dontfrag_len != 0) break;
-		test_now_ms += 10;
-		test_receive_ack(ctx, peer, syn, test_seq_of(test_sent));
+	if (pkt[1] != 2) return 0; // first: extension bits, which every libutp accepts
+	size_t off = TEST_HEADER;
+	for (byte next = pkt[1]; next != 0;) {
+		if (off + 2 > len) return 0;
+		next = pkt[off];
+		size_t const ext_len = pkt[off + 1];
+		for (size_t i = 0; i < ext_len; i++)
+			if (pkt[off + 2 + i] != 0) return 0;
+		off += 2 + ext_len;
+		if (next != 0 && next != 255) return 0;
 	}
-	return test_seq_of(test_dontfrag);
+	return off;
 }
 
-struct test_conn test_probe_out(const struct test_peer *peer, uint64 udp_mtu)
+uint16 test_write_until_probe(struct test_conn *c, size_t len, int acks)
 {
-	struct test_conn c;
-	memset(&c, 0, sizeof c);
-	c.ctx = test_context(udp_mtu);
-	c.s = test_connect(c.ctx, peer);
-	c.peer = peer;
-	c.probe = test_send_until_probe(c.ctx, c.s, peer, c.syn);
-	c.conn_id = test_conn_id_of(c.syn);
-	c.peer_seq = 100; // test_receive_state()'s
-	c.peer_ack = test_seq_of(test_sent);
+	test_dontfrag_len = 0;
+	for (int round = 0; round < 50; round++) {
+		(void)utp_write(c->s, test_data, len);
+		if (test_dontfrag_len != 0) break;
+		for (int i = 0; i < acks; i++) {
+			test_now_ms += 10;
+			test_conn_ack(c, test_seq_of(test_sent));
+		}
+	}
+	c->probe = test_seq_of(test_dontfrag);
+	return c->probe;
+}
+
+struct test_conn test_probe_out(const struct test_peer *peer, uint64 udp_mtu, uint16 syn_seq)
+{
+	struct test_conn c = test_connected(peer, udp_mtu, 0, syn_seq);
+	(void)test_write_until_probe(&c, sizeof test_data, 1);
 	return c;
 }
+
+int test_first_probe(int floor) { return (floor + 1452) / 2; }
 
 struct test_conn test_connected(const struct test_peer *peer, uint64 udp_mtu, uint64 rtt_ms, uint16 syn_seq)
 {
@@ -362,6 +358,13 @@ void test_conn_ack(struct test_conn *c, uint16 ack_nr)
 	test_conn_sack(c, ack_nr, 0);
 }
 
+void test_conn_sack_lost(struct test_conn *c, uint16 lost)
+{
+	uint16 const before = (uint16)(lost - 1);
+	test_conn_sack(c, before, test_sack_bit(before, (uint16)(lost + 1)) | test_sack_bit(before, (uint16)(lost + 2))
+		| test_sack_bit(before, (uint16)(lost + 3)));
+}
+
 size_t test_conn_fill(struct test_conn *c, uint16 *first)
 {
 	size_t const before = test_sent_count;
@@ -386,6 +389,12 @@ static int field(const char *line, const char *name)
 	return p ? (int)strtol(p + strlen(name), NULL, 10) : -1;
 }
 
+struct test_mtu test_parse_mtu(const char *line)
+{
+	struct test_mtu const m = { 1, field(line, "floor:"), field(line, "ceiling:"), field(line, "current:") };
+	return m;
+}
+
 struct test_mtu test_last_mtu(const char *tag)
 {
 	struct test_mtu m = { 0, -1, -1, -1 };
@@ -394,13 +403,7 @@ struct test_mtu test_last_mtu(const char *tag)
 	size_t const first = mtu_line_count > 32 ? mtu_line_count - 32 : 0;
 	for (size_t i = mtu_line_count; i-- > first;) {
 		const char *line = mtu_lines[i % 32];
-		if (strncmp(line, prefix, strlen(prefix)) == 0) {
-			m.seen = 1;
-			m.floor = field(line, "floor:");
-			m.ceiling = field(line, "ceiling:");
-			m.current = field(line, "current:");
-			break;
-		}
+		if (strncmp(line, prefix, strlen(prefix)) == 0) return test_parse_mtu(line);
 	}
 	return m;
 }

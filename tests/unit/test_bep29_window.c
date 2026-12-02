@@ -63,7 +63,9 @@ static void check_above_target(const struct test_peer *peer)
 }
 
 // A delay of 50 ms grows the window under the default target of 100 ms, and
-// shrinks it under a UTP_TARGET_DELAY of 20 ms.
+// shrinks it under a UTP_TARGET_DELAY of 20 ms. libutp's delay is the lowest of
+// its last 3 samples, so the window is compared from the third 50 ms round trip
+// on: before that, slow start still doubles it.
 static void check_target_option(const struct test_peer *peer)
 {
 	for (int lower = 0; lower < 2; lower++) {
@@ -71,6 +73,7 @@ static void check_target_option(const struct test_peer *peer)
 		if (lower) utp_setsockopt(c.s, UTP_TARGET_DELAY, 20000);
 		long w = 0;
 		for (int i = 0; i < 5; i++) w = round_trip(&c, 10, 1000);
+		for (int i = 0; i < 3; i++) w = round_trip(&c, 100, 51000);
 		long const before = w;
 		for (int i = 0; i < 6; i++) w = round_trip(&c, 100, 51000);
 		test_expect(lower ? w < before : w > before, "target %s: 50 ms delay, %s target: window %ld to %ld",
