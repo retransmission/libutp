@@ -671,6 +671,7 @@ struct UTPSocket {
 	void mtu_search_update();
 	void mtu_probe_lost();
 	void mtu_probe_mark_lost();
+	bool mtu_timeout();
 	void mtu_reset();
 	size_t mtu_probe_size_wanted(size_t length, bool oldest) const;
 	size_t mtu_probe_size_for(const OutgoingPacket *pkt) const;
@@ -1390,41 +1391,7 @@ void UTPSocket::check_timeouts()
 		if ((int)(ctx->current_ms - rto_timeout) >= 0
 			&& rto_timeout > 0) {
 
-			bool ignore_loss = false;
-
-			// The oldest packet not acked is the probe, and it was the only
-			// packet sent or a packet after it was selectively acked:
-			// everything else arrived, so it was most likely dropped for its
-			// size. If every packet sent timed out, that says nothing about
-			// its size.
-			uint16 const oldest = (seq_nr - cur_window_packets) & ACK_NR_MASK;
-			// `unacked`: a packet after the oldest was sent and not acked,
-			// so it timed out too
-			bool acked = false, unacked = false;
-			for (int i = 1; i < cur_window_packets; ++i) {
-				OutgoingPacket const *p = (OutgoingPacket*)outbuf.get(oldest + i);
-				if (p == NULL) acked = true;
-				else if (p->transmissions > 0) unacked = true;
-			}
-			bool const probe_lost = mtu_probe_seq != 0 && oldest == mtu_probe_seq
-				&& (acked || !unacked);
-			if (probe_lost) {
-				mtu_probe_lost();
-				log(UTP_LOG_MTU, "MTU [PROBE-TIMEOUT] floor:%d ceiling:%d current:%d"
-					, mtu_floor, mtu_ceiling, mtu_last);
-			}
-			// A probe lost for its size says nothing about congestion (RFC
-			// 8899, section 3). To accelerate the binary search for the MTU,
-			// resend immediately and don't reset the window size. Not when
-			// its unpadded resend is lost too, or when other packets timed
-			// out with it: that loss is congestion's
-			OutgoingPacket const *first = (OutgoingPacket*)outbuf.get(oldest);
-			ignore_loss = first != NULL && first->lost_for_size
-				&& first->transmissions == 1 && !unacked;
-			// we dropepd the probe, clear these fields to
-			// allow us to send a new one
-			mtu_probe_seq = mtu_probe_size = 0;
-			log(UTP_LOG_MTU, "MTU [TIMEOUT]");
+			bool const ignore_loss = mtu_timeout();
 
 			/*
 			OutgoingPacket *pkt = (OutgoingPacket*)outbuf.get(seq_nr - cur_window_packets);
@@ -1586,6 +1553,47 @@ void UTPSocket::mtu_search_update()
 // Mark the probe in flight lost for its size, so its resend gets no
 // congestion response. Each packet keeps its own mark: a second probe lost
 // before the first is resent must not clear the first one's
+// The oldest packet in flight timed out: settle the MTU probe. Returns
+// whether the loss was the probe's size alone, which needs no congestion
+// response.
+bool UTPSocket::mtu_timeout()
+{
+	// The oldest packet not acked is the probe, and it was the only
+	// packet sent or a packet after it was selectively acked:
+	// everything else arrived, so it was most likely dropped for its
+	// size. If every packet sent timed out, that says nothing about
+	// its size.
+	uint16 const oldest = (seq_nr - cur_window_packets) & ACK_NR_MASK;
+	// `unacked`: a packet after the oldest was sent and not acked,
+	// so it timed out too
+	bool acked = false, unacked = false;
+	for (int i = 1; i < cur_window_packets; ++i) {
+		OutgoingPacket const *p = (OutgoingPacket*)outbuf.get(oldest + i);
+		if (p == NULL) acked = true;
+		else if (p->transmissions > 0) unacked = true;
+	}
+	bool const probe_lost = mtu_probe_seq != 0 && oldest == mtu_probe_seq
+		&& (acked || !unacked);
+	if (probe_lost) {
+		mtu_probe_lost();
+		log(UTP_LOG_MTU, "MTU [PROBE-TIMEOUT] floor:%d ceiling:%d current:%d"
+			, mtu_floor, mtu_ceiling, mtu_last);
+	}
+	// A probe lost for its size says nothing about congestion (RFC
+	// 8899, section 3). To accelerate the binary search for the MTU,
+	// resend immediately and don't reset the window size. Not when
+	// its unpadded resend is lost too, or when other packets timed
+	// out with it: that loss is congestion's
+	OutgoingPacket const *first = (OutgoingPacket*)outbuf.get(oldest);
+	bool const ignore_loss = first != NULL && first->lost_for_size
+		&& first->transmissions == 1 && !unacked;
+	// we dropepd the probe, clear these fields to
+	// allow us to send a new one
+	mtu_probe_seq = mtu_probe_size = 0;
+	log(UTP_LOG_MTU, "MTU [TIMEOUT]");
+	return ignore_loss;
+}
+
 void UTPSocket::mtu_probe_mark_lost()
 {
 	// acked and gone, the probe needs no mark
