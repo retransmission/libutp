@@ -20,8 +20,27 @@
  * THE SOFTWARE.
  */
 
+#ifndef __UTP_UTILS_H__
+#define __UTP_UTILS_H__
+
+#define IPV4_HEADER_SIZE 20
+#define IPV6_HEADER_SIZE 40
+#define UDP_HEADER_SIZE 8
+
+#define UDP_IPV4_OVERHEAD (IPV4_HEADER_SIZE + UDP_HEADER_SIZE)
+#define UDP_IPV6_OVERHEAD (IPV6_HEADER_SIZE + UDP_HEADER_SIZE)
+
+// Every IPv6 link carries at least this many bytes (RFC 8200)
+#define IPV6_MIN_MTU 1280
+
+// The IP and UDP headers of a datagram, IPv6 or IPv4: an IP MTU less this is a
+// UDP payload size
+static inline uint32 udp_ip_overhead(bool ipv6) { return ipv6 ? UDP_IPV6_OVERHEAD : UDP_IPV4_OVERHEAD; }
+
 uint64 utp_default_get_udp_mtu(utp_callback_arguments *args);
 uint64 utp_default_get_udp_overhead(utp_callback_arguments *args);
 uint64 utp_default_get_random(utp_callback_arguments *args);
 uint64 utp_default_get_milliseconds(utp_callback_arguments *args);
 uint64 utp_default_get_microseconds(utp_callback_arguments *args);
+
+#endif //__UTP_UTILS_H__

@@ -2,8 +2,8 @@
  * libutp as the sender of BEP 29 DATA: an ack_nr acks every packet up to it;
  * a selective ACK acks packets past it, and three of them past an unacked
  * packet resend it at once; an unacked packet is resent after the timeout,
- * rtt + 4 * rtt_var (at least 1 s; BEP 29 says 500 ms), which doubles on each
- * resend until the fourth fails the connection.
+ * rtt + 4 * rtt_var (at least 250 ms; BEP 29 says 500 ms), which doubles on
+ * each resend until a timeout after it reached 16 s fails the connection.
  *
  * A UDP MTU of 576 is also the MTU search's floor: every packet carries 556
  * bytes, and none is an MTU probe.
@@ -73,7 +73,7 @@ static void check_sack(const struct test_peer *peer, uint32 sacked, int resend, 
 	uint16 const oldest = (uint16)(first + oldest_after);
 	uint64 const at = next_resend(c.ctx, 5000);
 	test_expect(at != 0 && test_seq_of(test_sent) == oldest,
-		"sack %s: 0x%x: timeout resends %u, past the selectively acked (resent %u, %zu in flight)", peer->name,
+		"sack %s: 0x%x: the probe resends %u, past the selectively acked (resent %u, %zu in flight)", peer->name,
 		(unsigned)sacked, oldest, test_seq_of(test_sent), n);
 	utp_destroy(c.ctx);
 }
@@ -102,14 +102,17 @@ static void check_sack_64(const struct test_peer *peer)
 	utp_destroy(c.ctx);
 }
 
-// The timeout is at least 1 s and doubles on each resend; the fourth resend
-// that times out fails the connection.
+// The timeout is at least 250 ms and doubles on each resend. From the 1000 ms
+// send, the ticks 500 ms apart send a tail loss probe at 1500 in the first
+// timeout's place, which restarts it; the timeouts then resend at 2000
+// (500 ms timeout), 2500, 3500 and 5500. The connection fails at the first
+// timeout after the backoff reached 16 s, about 31 s without an ACK.
 static void check_timeout_backoff(const struct test_peer *peer)
 {
 	struct test_conn c = test_connected(peer, MTU, 0, SYN_SEQ);
 	(void)utp_write(c.s, test_data, 100);
 	uint16 const seq = test_seq_of(test_sent);
-	static const uint64 want[] = { 2000, 4000, 8000, 16000 };
+	static const uint64 want[] = { 1500, 2000, 2500, 3500, 5500 };
 	for (size_t i = 0; i < sizeof want / sizeof want[0]; i++) {
 		uint64 const at = next_resend(c.ctx, 20000);
 		test_expect(at == want[i] && test_seq_of(test_sent) == seq, "backoff %s: resend %zu at %u ms (want %u)",
@@ -119,25 +122,32 @@ static void check_timeout_backoff(const struct test_peer *peer)
 		test_now_ms += 500;
 		utp_check_timeouts(c.ctx);
 	}
-	test_expect(test_error == UTP_ETIMEDOUT && test_now_ms == 32000, "backoff %s: UTP_ETIMEDOUT at %u ms",
+	test_expect(test_error == UTP_ETIMEDOUT && test_now_ms == 33500, "backoff %s: UTP_ETIMEDOUT at %u ms",
 		peer->name, (unsigned)test_now_ms);
 	utp_destroy(c.ctx);
 }
 
-// A first RTT of 400 ms gives rtt_var 200 ms and a timeout of 1200 ms.
+// A first RTT of 400 ms gives rtt_var 200 ms and a timeout of 1200 ms. Before it,
+// after two round trips and 10 ms (810 ms), a tail loss probe resends the packet
+// and restarts the timeout.
 static void check_timeout_from_rtt(const struct test_peer *peer)
 {
 	struct test_conn c = test_connected(peer, MTU, 400, SYN_SEQ);
 	uint64 const sent = test_now_ms;
 	(void)utp_write(c.s, test_data, 100);
+	// the ticks are 500 ms apart: 1000 ms is the first after 810 ms, 2500 ms the first after
+	// the probe's 1000 ms + 1200 ms
+	uint64 const probe = next_resend(c.ctx, 5000);
+	test_expect(probe - sent == 1000, "rto %s: probe %u ms after sending (want 1000)", peer->name,
+		(unsigned)(probe - sent));
 	uint64 const at = next_resend(c.ctx, 5000);
-	// the ticks are 500 ms apart: 1500 ms is the first after 1200 ms
-	test_expect(at - sent == 1500, "rto %s: resent %u ms after sending (want 1500)", peer->name,
+	test_expect(at - sent == 2500, "rto %s: resent %u ms after sending (want 2500)", peer->name,
 		(unsigned)(at - sent));
 	utp_destroy(c.ctx);
 }
 
-// A timeout shrinks the window to one packet, so one packet is resent.
+// A tail loss probe resends the oldest packet and leaves the window. The
+// timeout after it shrinks the window to one packet, so one packet is resent.
 static void check_timeout_window(const struct test_peer *peer)
 {
 	struct test_conn c = test_connected(peer, MTU, 0, SYN_SEQ);
@@ -147,6 +157,9 @@ static void check_timeout_window(const struct test_peer *peer)
 	size_t const before = test_sent_count;
 	(void)next_resend(c.ctx, 5000);
 	test_expect(test_sent_count == before + 1 && test_seq_of(test_sent) == first,
+		"timeout window %s: the probe resends the oldest of %zu (%zu sent)", peer->name, n, test_sent_count - before);
+	(void)next_resend(c.ctx, 5000);
+	test_expect(test_sent_count == before + 2 && test_seq_of(test_sent) == first,
 		"timeout window %s: only the oldest of %zu is resent (%zu sent)", peer->name, n, test_sent_count - before);
 	test_expect(test_max_window == PAYLOAD, "timeout window %s: max_window %ld (want %d)", peer->name,
 		test_max_window, PAYLOAD);
@@ -165,7 +178,7 @@ static void check_wrap(const struct test_peer *peer)
 	test_conn_ack(&c, (uint16)(last - 2));
 	uint64 const at = next_resend(c.ctx, 5000);
 	test_expect(at != 0 && test_seq_of(test_sent) == (uint16)(last - 1),
-		"wrap %s: acked to %u, the timeout resends %u (resent %u)", peer->name, (uint16)(last - 2),
+		"wrap %s: acked to %u, the probe resends %u (resent %u)", peer->name, (uint16)(last - 2),
 		(uint16)(last - 1), test_seq_of(test_sent));
 	test_now_ms += 10;
 	test_conn_ack(&c, last);
