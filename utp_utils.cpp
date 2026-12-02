@@ -22,6 +22,7 @@
 
 #include <stdlib.h>
 #include <assert.h>
+#include <algorithm>
 #include "utp.h"
 #include "utp_types.h"
 
@@ -33,6 +34,9 @@
 #else //!WIN32
 	#include <time.h>
 	#include <sys/time.h>		// Linux needs both time.h and sys/time.h
+	#include <sys/socket.h>
+	#include <netinet/in.h>
+	#include <unistd.h>
 #endif
 
 #if defined(__APPLE__)
@@ -209,9 +213,6 @@ static inline uint64 UTP_GetMicroseconds()
 }
 
 #define ETHERNET_MTU 1500
-#define IPV4_HEADER_SIZE 20
-#define IPV6_HEADER_SIZE 40
-#define UDP_HEADER_SIZE 8
 #define GRE_HEADER_SIZE 24
 #define PPPOE_HEADER_SIZE 8
 #define MPPE_HEADER_SIZE 2
@@ -221,18 +222,55 @@ static inline uint64 UTP_GetMicroseconds()
 #define FUDGE_HEADER_SIZE 36
 #define TEREDO_MTU 1280
 
-#define UDP_IPV4_OVERHEAD (IPV4_HEADER_SIZE + UDP_HEADER_SIZE)
-#define UDP_IPV6_OVERHEAD (IPV6_HEADER_SIZE + UDP_HEADER_SIZE)
 #define UDP_TEREDO_OVERHEAD (UDP_IPV4_OVERHEAD + UDP_IPV6_OVERHEAD)
 
 #define UDP_IPV4_MTU (ETHERNET_MTU - IPV4_HEADER_SIZE - UDP_HEADER_SIZE - GRE_HEADER_SIZE - PPPOE_HEADER_SIZE - MPPE_HEADER_SIZE - FUDGE_HEADER_SIZE)
 #define UDP_IPV6_MTU (ETHERNET_MTU - IPV6_HEADER_SIZE - UDP_HEADER_SIZE - GRE_HEADER_SIZE - PPPOE_HEADER_SIZE - MPPE_HEADER_SIZE - FUDGE_HEADER_SIZE)
 #define UDP_TEREDO_MTU (TEREDO_MTU - IPV6_HEADER_SIZE - UDP_HEADER_SIZE)
 
+// Linux. Windows defines IP_MTU too, but its sockets need Winsock's calls.
+#if !defined(WIN32) && defined(IP_MTU) && defined(IPV6_MTU)
+#define UTP_ROUTE_MTU 1
+#endif
+
+#if UTP_ROUTE_MTU
+// The MTU of the local route to `address`, from a UDP socket connected to it: connect() picks the
+// route and sends nothing. 0 if unknown.
+static int route_mtu(const struct sockaddr *address, socklen_t address_len)
+{
+	int const family = address->sa_family;
+#ifdef SOCK_CLOEXEC
+	int const fd = socket(family, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+#else
+	int const fd = socket(family, SOCK_DGRAM, 0);
+#endif
+	if (fd < 0) return 0;
+	int mtu = 0;
+	socklen_t len = sizeof(mtu);
+	if (connect(fd, address, address_len) != 0
+		|| getsockopt(fd, family == AF_INET6 ? IPPROTO_IPV6 : IPPROTO_IP,
+			family == AF_INET6 ? IPV6_MTU : IP_MTU, &mtu, &len) != 0) {
+		mtu = 0;
+	}
+	close(fd);
+	return mtu;
+}
+#endif
+
 uint64 utp_default_get_udp_mtu(utp_callback_arguments *args) {
+	// libutp passes a v4-mapped peer as AF_INET (PackedSockAddr)
+	bool const ipv6 = args->address->sa_family == AF_INET6;
+#if UTP_ROUTE_MTU
+	// The MTU search only ever sends probes above the size it has
+	// confirmed, so it may search up to the local route's MTU. Not above
+	// an Ethernet MTU: a loopback or jumbo-frame route would make probes
+	// larger than many programs' receive buffers.
+	int const mtu = route_mtu(args->address, args->address_len);
+	if (mtu > 0) return std::min(mtu, ETHERNET_MTU) - udp_ip_overhead(ipv6);
+#endif
 	// Since we don't know the local address of the interface,
 	// be conservative and assume all IPv6 connections are Teredo.
-	return (args->address->sa_family == AF_INET6) ? UDP_TEREDO_MTU : UDP_IPV4_MTU;
+	return ipv6 ? UDP_TEREDO_MTU : UDP_IPV4_MTU;
 }
 
 uint64 utp_default_get_udp_overhead(utp_callback_arguments *args) {
