@@ -16,6 +16,7 @@ byte test_dontfrag[2048];
 size_t test_dontfrag_len;
 size_t test_sent_count, test_sent_bytes, test_dontfrag_count;
 uint32 test_peer_window;
+uint32 test_reply_us;
 byte test_data[64 * 1024];
 long test_max_window;
 utp_socket *test_accepted;
@@ -164,6 +165,7 @@ utp_context *test_context(uint64 udp_mtu)
 	test_dontfrag_len = 0;
 	test_sent_count = test_sent_bytes = test_dontfrag_count = 0;
 	test_peer_window = 1 << 20;
+	test_reply_us = 1000;
 	mtu_line_count = 0;
 	test_max_window = -1;
 	test_accepted = NULL;
@@ -256,6 +258,7 @@ void test_receive_state(utp_context *ctx, const struct test_peer *peer, const by
 	enum { PEER_SEQ = 100 };
 	struct test_pkt p = test_pkt(TEST_ST_STATE, test_conn_id_of(syn), PEER_SEQ, ack_nr);
 	p.window = window;
+	p.reply_micro = test_reply_us;
 	p.sack = sack;
 	p.sack_len = sack ? 4 : 0;
 	test_receive_pkt(ctx, peer, &p);
