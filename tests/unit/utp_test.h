@@ -42,6 +42,10 @@ extern size_t test_dontfrag_len;
 // many were sent with UTP_UDP_DONTFRAG.
 extern size_t test_sent_count, test_sent_bytes, test_dontfrag_count;
 
+// The UTP_SENDTO callback that keeps all of the above; a test that sets its
+// own calls it.
+uint64 test_on_sendto(utp_callback_arguments *a);
+
 // The start of every packet sent since test_context(): its header and a
 // selective ACK, if there is one. Only the last TEST_HISTORY are kept.
 enum { TEST_HISTORY = 256 };

@@ -17,4 +17,6 @@ foreach(source IN LISTS LIBUTP_TEST_SOURCES)
     add_executable(unit_${name} ${source})
     target_link_libraries(unit_${name} PRIVATE utp_unit_test)
     add_test(NAME unit.${name} COMMAND unit_${name})
+    # each test runs in well under a second: a hung one fails rather than holding up CI
+    set_tests_properties(unit.${name} PROPERTIES TIMEOUT 30)
 endforeach()

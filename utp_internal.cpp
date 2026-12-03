@@ -2425,18 +2425,21 @@ size_t utp_process_incoming(UTPSocket *conn, const byte *packet, size_t len, boo
 			conn->log(UTP_LOG_DEBUG, "Fast timeout %u,%u,%u?", (uint)conn->cur_window, conn->seq_nr - conn->timeout_seq_nr, conn->timeout_seq_nr);
 			#endif
 
-			// if the fast_resend_seq_nr is not pointing to the oldest outstanding packet, it suggests that we've already
-			// resent the packet that timed out, and we should leave the fast-timeout mode.
-			if (((conn->seq_nr - conn->cur_window_packets) & ACK_NR_MASK) != conn->fast_resend_seq_nr) {
-				conn->fast_timeout = false;
-			} else {
-				// resend the oldest packet and increment fast_resend_seq_nr
-				// to not allow another fast resend on it again
-				OutgoingPacket *pkt = (OutgoingPacket*)conn->outbuf.get(conn->seq_nr - conn->cur_window_packets);
-				if (pkt && pkt->transmissions > 0) {
+			const uint16 oldest = (conn->seq_nr - conn->cur_window_packets) & ACK_NR_MASK;
+			// Resend the oldest packet while it is the next one this mode resends.
+			if (oldest == conn->fast_resend_seq_nr) {
+				// Resend the oldest packet if the timeout marked it and nothing has resent it
+				// since: the timeout itself resent the oldest, and flush_packets() resends the
+				// rest of the flight as the window opens. A resend clears need_resend.
+				// Only check_timeouts() marks packets, so new data sent after the timeout is
+				// never resent here, even data a connect callback sends during this ACK.
+				// fast_resend_seq_nr moves past only a packet resent here, so selective_ack()
+				// can still resend one whose resend by flush_packets() was lost.
+				OutgoingPacket *pkt = (OutgoingPacket*)conn->outbuf.get(oldest);
+				if (pkt && pkt->transmissions > 0 && pkt->need_resend) {
 
 					#if UTP_DEBUG_LOGGING
-					conn->log(UTP_LOG_DEBUG, "Packet %u fast timeout-retry.", conn->seq_nr - conn->cur_window_packets);
+					conn->log(UTP_LOG_DEBUG, "Packet %u fast timeout-retry.", oldest);
 					#endif
 
 					#ifdef _DEBUG
@@ -2446,6 +2449,8 @@ size_t utp_process_incoming(UTPSocket *conn, const byte *packet, size_t len, boo
 					conn->fast_resend_seq_nr++;
 					conn->send_packet(pkt);
 				}
+			} else {
+				conn->fast_timeout = false;
 			}
 		}
 	}
