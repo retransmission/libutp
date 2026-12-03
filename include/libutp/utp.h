@@ -298,6 +298,12 @@ void			utp_check_timeouts				(utp_context *ctx);
 void			utp_issue_deferred_acks			(utp_context *ctx);
 // The number of sockets with an ACK that utp_issue_deferred_acks() would send now.
 size_t			utp_deferred_ack_count			(utp_context *ctx);
+// How long, in microseconds, the caller may wait before it reads incoming packets (and so the ACKs
+// in them) without any socket running out of send window. delay_us is the wait in effect now, 0 if
+// none. Returns 0 while a socket is connecting, cannot send, has no RTT sample yet or has used three
+// quarters of its window, max_us if no socket has data in flight, and otherwise the shortest wait
+// any socket can take, at most max_us.
+uint64			utp_ack_delay_budget_us			(utp_context *ctx, uint64 delay_us, uint64 max_us);
 // Until utp_context_clear_time(), libutp takes now_ms and now_us as the current time instead of
 // calling the clock callbacks: for a caller that handles many packets at once, one clock read per
 // batch instead of several per packet. The times are in the clocks of the UTP_GET_MILLISECONDS and

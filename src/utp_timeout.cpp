@@ -381,6 +381,58 @@ size_t utp_deferred_ack_count(utp_context *ctx)
 	return ctx ? ctx->ack_sockets.size() : 0;
 }
 
+uint64 utp_ack_delay_budget_us(utp_context *ctx, uint64 delay_us, uint64 max_us)
+{
+	assert(ctx);
+	if (!ctx) return 0;
+
+	// Keep a quarter of each window free: room for the rate to grow and for the burst of
+	// packets the delayed ACKs release at once.
+	constexpr double MaxFill = 0.75;
+
+	uint64 budget = max_us;
+	ctx->utp_sockets.for_each([&](UTPSocket const& conn) {
+		if (budget == 0) return;
+		if (conn.state == CS_SYN_SENT || conn.state == CS_SYN_RECV || conn.state == CS_CONNECTED_FULL) {
+			// Never slow a handshake, nor a socket is_full() holds back: it waits for these ACKs.
+			budget = 0;
+			return;
+		}
+		size_t const max_send = conn.max_send();
+		if (max_send == 0) {
+			// The peer's window is closed: the packet that opens it is among those to read.
+			budget = 0;
+			return;
+		}
+		if (conn.cur_window == 0) return;
+
+		// How full the window is, by bytes and by packets, whichever is the limit (see is_full()).
+		// Count the next packet too: a window with no room for it is full, however little it holds.
+		double const fill = std::max(double(conn.cur_window + conn.get_packet_size()) / double(max_send),
+			double(conn.cur_window_packets + 1) / double(OUTGOING_BUFFER_MAX_SIZE - 1));
+		if (fill >= MaxFill) {
+			budget = 0;
+			return;
+		}
+
+		// The smallest recent RTT: later samples include the wait itself, since the ACK was read
+		// late. rtt_hist keeps whole ms, 0 on a LAN: then only the smoothed RTT is left.
+		uint64 rtt_us = conn.rtt_us;
+		if (conn.shortest_rtt() != 0) rtt_us = std::min<uint64>(rtt_us, uint64(conn.shortest_rtt()) * 1000);
+		if (rtt_us == 0) {
+			// No RTT sample yet.
+			budget = 0;
+			return;
+		}
+
+		// The socket sent cur_window bytes in one cycle of rtt + delay, so it keeps its rate while
+		// rate * (rtt + wait) stays within MaxFill of its window.
+		double const wait_us = double(rtt_us + delay_us) * MaxFill / fill - double(rtt_us);
+		budget = std::min(budget, wait_us > 0 ? uint64(wait_us) : uint64(0));
+	});
+	return budget;
+}
+
 // Should be called each time the UDP socket is drained
 void utp_issue_deferred_acks(utp_context *ctx)
 {

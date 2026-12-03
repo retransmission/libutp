@@ -157,6 +157,13 @@ public:
 		map_[key].reset(value);
 	}
 
+	template<typename F>
+	void for_each(F&& fn) const {
+		for (auto const& [key, conn] : map_) {
+			fn(*conn);
+		}
+	}
+
 	void erase_if(std::function<bool(Map::iterator const&)> pred) {
 		for (auto it = map_.begin(); it != map_.end(); ) {
 			if (pred(it)) {
