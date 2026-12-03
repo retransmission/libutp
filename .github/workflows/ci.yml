@@ -58,3 +58,34 @@ jobs:
         run: cmake --build _build --config ${{ matrix.build_type }}
       - name: Test
         run: cmake -E chdir _build ctest --build-config ${{ matrix.build_type }} --output-on-failure
+
+  strict_compilers:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        include:
+          - cc: clang
+            cxx: clang++
+            system: Linux
+            programs: "ON"
+          - cc: x86_64-w64-mingw32-gcc
+            cxx: x86_64-w64-mingw32-g++
+            system: Windows
+            programs: "OFF"
+    steps:
+      - uses: actions/checkout@v3
+      - name: Install MinGW
+        if: matrix.system == 'Windows'
+        run: sudo apt-get update && sudo apt-get install -y g++-mingw-w64-x86-64
+      # CMake defines _DEBUG for MSVC only: define it here too, so check_invariant()
+      # and the other _DEBUG code build under these compilers' warnings
+      - name: Configure a strict Debug build
+        env:
+          CC: ${{ matrix.cc }}
+          CXX: ${{ matrix.cxx }}
+        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug -DCMAKE_SYSTEM_NAME=${{ matrix.system }} -DLIBUTP_BUILD_PROGRAMS=${{ matrix.programs }} -DCMAKE_C_FLAGS=-D_DEBUG -DCMAKE_CXX_FLAGS=-D_DEBUG
+      - name: Build with warnings as errors
+        run: cmake --build build --parallel
+      - name: Run native unit tests
+        if: matrix.system == 'Linux'
+        run: ctest --test-dir build --output-on-failure

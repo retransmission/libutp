@@ -35,7 +35,7 @@ static char mtu_lines[32][128];
 static size_t mtu_line_count;
 static int failures;
 
-static uint64 on_sendto(utp_callback_arguments *a)
+uint64 test_on_sendto(utp_callback_arguments *a)
 {
 	test_sent_len = a->len < sizeof test_sent ? a->len : sizeof test_sent;
 	memcpy(test_sent, a->buf, test_sent_len);
@@ -151,7 +151,7 @@ utp_context *test_context(uint64 udp_mtu)
 		memset(test_data, 'x', sizeof test_data);
 	}
 	utp_context *ctx = utp_init(2);
-	utp_set_callback(ctx, UTP_SENDTO, on_sendto);
+	utp_set_callback(ctx, UTP_SENDTO, test_on_sendto);
 	utp_set_callback(ctx, UTP_LOG, on_log);
 	if (udp_mtu != 0) utp_set_callback(ctx, UTP_GET_UDP_MTU, on_get_udp_mtu);
 	utp_set_callback(ctx, UTP_GET_MILLISECONDS, on_get_milliseconds);
@@ -309,7 +309,7 @@ struct test_conn test_connected(const struct test_peer *peer, uint64 udp_mtu, ui
 	memset(&c, 0, sizeof c);
 	c.ctx = test_context(udp_mtu);
 	test_track(c.ctx);
-	// utp_connect() draws the receive id, then seq_nr
+	// utp_initialize_socket() draws the receive id, then seq_nr
 	test_set_random(c.ctx, (uint16)(syn_seq - 1));
 	c.s = test_connect(c.ctx, peer);
 	c.peer = peer;
