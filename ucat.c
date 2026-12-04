@@ -238,14 +238,21 @@ uint64 callback_on_state_change(utp_callback_arguments *a)
 			stats = utp_get_stats(a->socket);
 			if (stats) {
 				debug("Socket Statistics:\n");
-				debug("    Bytes sent:          %d\n", stats->nbytes_xmit);
-				debug("    Bytes received:      %d\n", stats->nbytes_recv);
-				debug("    Packets received:    %d\n", stats->nrecv);
-				debug("    Packets sent:        %d\n", stats->nxmit);
-				debug("    Duplicate receives:  %d\n", stats->nduprecv);
-				debug("    Retransmits:         %d\n", stats->rexmit);
-				debug("    Fast Retransmits:    %d\n", stats->fastrexmit);
-				debug("    Best guess at MTU:   %d\n", stats->mtu_guess);
+				debug("    Bytes sent:          %llu\n", (unsigned long long)stats->nbytes_xmit);
+				debug("    Bytes received:      %llu\n", (unsigned long long)stats->nbytes_recv);
+				debug("    Packets received:    %u\n", stats->nrecv);
+				debug("    Packets sent:        %u\n", stats->nxmit);
+				debug("    Duplicate receives:  %u\n", stats->nduprecv);
+				debug("    Retransmits:         %u\n", stats->rexmit);
+				debug("    Fast Retransmits:    %u\n", stats->fastrexmit);
+				debug("    MTU floor:           %u\n", stats->mtu_guess);
+				debug("    MTU ceiling:         %u\n", stats->mtu_ceiling);
+				debug("    MTU probes:          %u, %u lost\n", stats->mtu_probes, stats->mtu_probes_lost);
+				debug("    ICMP too-big:        %u\n", stats->icmp_too_big);
+				debug("    Limited, ms:         %u by cwnd, %u by peer window, %u by app\n",
+					stats->cwnd_limited_ms, stats->rwnd_limited_ms, stats->app_limited_ms);
+				debug("    Window cuts:         %u for loss, %llu bytes; %llu bytes for delay\n", stats->loss_cuts,
+					(unsigned long long)stats->loss_cut_bytes, (unsigned long long)stats->delay_cut_bytes);
 			}
 			else {
 				debug("No socket statistics available\n");
@@ -259,16 +266,46 @@ uint64 callback_on_state_change(utp_callback_arguments *a)
 	return 0;
 }
 
+#ifdef __linux__
+// the socket's IP_MTU_DISCOVER mode, which every packet but a probe uses
+int pmtudisc;
+
+void set_pmtudisc(int mode)
+{
+	if (setsockopt(fd, SOL_IP, IP_MTU_DISCOVER, &mode, sizeof(mode)) != 0)
+		pdie("setsockopt");
+}
+
+// An MTU probe goes out whole with DF set, even above a path MTU the kernel
+// learned. Fragments would confirm a size the path does not carry
+void send_probe(const utp_callback_arguments *a)
+{
+	set_pmtudisc(IP_PMTUDISC_PROBE);
+	sendto(fd, a->buf, a->len, 0, a->address, a->address_len);
+	set_pmtudisc(pmtudisc);
+}
+#define DF_NOTE "  (DF)"
+#else
+#define DF_NOTE "  (DF bit requested, but not yet implemented)"
+#endif
+
 uint64 callback_sendto(utp_callback_arguments *a)
 {
 	struct sockaddr_in *sin = (struct sockaddr_in *) a->address;
+	int const probe = (a->flags & UTP_UDP_DONTFRAG) != 0;
 
 	debug("sendto: %zd byte packet to %s:%d%s\n", a->len, inet_ntoa(sin->sin_addr), ntohs(sin->sin_port),
-				(a->flags & UTP_UDP_DONTFRAG) ? "  (DF bit requested, but not yet implemented)" : "");
+				probe ? DF_NOTE : "");
 
 	if (o_debug >= 3)
 		hexdump(a->buf, a->len);
 
+	#ifdef __linux__
+	if (probe) {
+		send_probe(a);
+		return 0;
+	}
+	#endif
 	sendto(fd, a->buf, a->len, 0, a->address, a->address_len);
 	return 0;
 }
@@ -305,6 +342,9 @@ void setup(void)
 	int on = 1;
 	if (setsockopt(fd, SOL_IP, IP_RECVERR, &on, sizeof(on)) != 0)
 		pdie("setsockopt");
+	socklen_t pmtudisc_len = sizeof(pmtudisc);
+	if (getsockopt(fd, SOL_IP, IP_MTU_DISCOVER, &pmtudisc, &pmtudisc_len) != 0)
+		pdie("getsockopt");
 	#endif
 
 	memset(&hints, 0, sizeof(hints));

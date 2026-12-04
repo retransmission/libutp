@@ -48,21 +48,20 @@ static void check_icmp_lookup(const struct test_peer *peer)
 	utp_destroy(ctx);
 }
 
-// A next-hop MTU outside 576..0x1fff halves the search range instead.
-static void check_icmp_bogus_mtu(const struct test_peer *peer, int floor)
+// A next-hop MTU below what every link of the family carries (576 for
+// IPv4, 1280 for IPv6, RFC 8200) or above 0x1fff halves the search range
+// instead.
+static void check_icmp_bogus_mtu(const struct test_peer *peer, int floor, uint16 next_hop)
 {
-	static const uint16 bogus[] = { 0, 575, 0x2000 };
-	for (size_t i = 0; i < sizeof bogus / sizeof bogus[0]; i++) {
-		utp_context *ctx = test_context(1452);
-		test_connect(ctx, peer);
-		utp_process_icmp_fragmentation(ctx, test_sent, test_sent_len,
-			(const struct sockaddr *)&peer->ss, peer->len, bogus[i]);
-		int const ceiling = (floor + 1452) / 2;
-		char what[32];
-		(void)snprintf(what, sizeof what, "icmp next-hop %u", (unsigned)bogus[i]);
-		test_expect_mtu(what, peer, "ICMP", floor, ceiling, (floor + ceiling) / 2);
-		utp_destroy(ctx);
-	}
+	utp_context *ctx = test_context(1452);
+	test_connect(ctx, peer);
+	utp_process_icmp_fragmentation(ctx, test_sent, test_sent_len,
+		(const struct sockaddr *)&peer->ss, peer->len, next_hop);
+	int const ceiling = (floor + 1452) / 2;
+	char what[32];
+	(void)snprintf(what, sizeof what, "icmp next-hop %u", (unsigned)next_hop);
+	test_expect_mtu(what, peer, "ICMP", floor, ceiling, (floor + ceiling) / 2);
+	utp_destroy(ctx);
 }
 
 int main(void)
@@ -73,8 +72,11 @@ int main(void)
 	check_icmp_lookup(&test_ipv4);
 	check_icmp_lookup(&test_ipv6);
 	check_icmp_lookup(&test_v4_mapped);
-	check_icmp_bogus_mtu(&test_ipv4, 576);
-	check_icmp_bogus_mtu(&test_v4_mapped, 576);
-	check_icmp_bogus_mtu(&test_ipv6, 576);
+	static const uint16 bogus[] = { 0, 575, 0x2000 };
+	for (int i = 0; i < TEST_FAMILIES; i++)
+		for (size_t j = 0; j < sizeof bogus / sizeof bogus[0]; j++)
+			check_icmp_bogus_mtu(test_families[i].peer, test_families[i].floor, bogus[j]);
+	check_icmp_bogus_mtu(&test_ipv6, 1232, 1000);
+	check_icmp_bogus_mtu(&test_ipv6, 1232, 1279);
 	return test_result();
 }
