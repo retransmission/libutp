@@ -91,6 +91,11 @@ enum {
 	UTP_RCVBUF,
 	UTP_TARGET_DELAY,
 
+	// socket option that may only be queried: the smoothed round trip time
+	// in milliseconds, from ACKs of data sent once; 0 before the first one,
+	// and while it is under 1 ms
+	UTP_RTT,
+
 	UTP_ARRAY_SIZE	// must be last
 };
 
