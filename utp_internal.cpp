@@ -3450,14 +3450,21 @@ int utp_process_icmp_fragmentation(utp_context *ctx, const byte* buffer, size_t 
 	// get_udp_overhead(): libutp's default adds Teredo's outer headers for IPv6, and
 	// those are not part of an ICMPv6 MTU
 	uint32 const reported = next_hop_mtu - udp_ip_overhead(ipv6);
-	if (next_hop_mtu >= (ipv6 ? IPV6_MIN_MTU : 576) && next_hop_mtu < 0x2000
-		&& about_probe && conn->mtu_probe_size <= reported) {
+	bool const valid = next_hop_mtu >= (ipv6 ? IPV6_MIN_MTU : 576) && next_hop_mtu < 0x2000;
+	if (valid && about_probe && conn->mtu_probe_size <= reported) {
 		// The probe was too big, yet no bigger than the report says fits: the
 		// report is wrong for this path (a later hop, a tunnel's headers).
 		// Probing the reported size again is lost again, and each report would
-		// re-arm it: count the probe lost, as a timeout would.
+		// re-arm it: count the probe lost, as a timeout would. RFC 8899
+		// section 4.6.2 discards such a report instead; the probe's timeout or
+		// duplicate ACKs then end the same way.
 		conn->mtu_probe_lost();
-	} else if (next_hop_mtu >= (ipv6 ? IPV6_MIN_MTU : 576) && next_hop_mtu < 0x2000) {
+	} else if (valid && reported >= conn->mtu_ceiling) {
+		// A late report about an earlier probe, or one about a packet the
+		// ceiling already allows: nothing to learn (RFC 8899, section 4.6.2).
+		// Acting on it would cancel the probe in flight, forget its losses and
+		// move the next probe to the ceiling.
+	} else if (valid) {
 		conn->mtu_ceiling = std::min<uint32>(reported, conn->mtu_ceiling);
 		// every packet is mtu_floor bytes: a route narrower than it must lower it
 		conn->mtu_floor = std::min(conn->mtu_floor, conn->mtu_ceiling);

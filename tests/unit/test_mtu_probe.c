@@ -248,9 +248,10 @@ static void check_icmp_too_wide(const struct test_peer *peer, int floor)
 }
 
 // An ICMP report quotes another packet than the probe, here a late report
-// about an earlier one. It says a size no smaller than the probe fits: that
-// is a valid ceiling, not a loss of the probe in flight.
-static void check_icmp_other_packet(const struct test_peer *peer, int floor)
+// about an earlier one. A size no smaller than the probe, `reported`, is a
+// valid ceiling, not a loss of the probe in flight. One at the ceiling
+// teaches nothing: the probe stays one, and its ACK raises the floor.
+static void check_icmp_other_packet(const struct test_peer *peer, int floor, int reported)
 {
 	struct test_conn c = test_probe_out(peer, 1452, 1000);
 	int const size = test_first_probe(floor);
@@ -260,9 +261,14 @@ static void check_icmp_other_packet(const struct test_peer *peer, int floor)
 	uint16 const other = (uint16)(test_seq_of(quoted) - 1);
 	quoted[16] = (byte)(other >> 8);
 	quoted[17] = (byte)other;
-	utp_process_icmp_fragmentation(c.ctx, quoted, test_dontfrag_len,
-		(const struct sockaddr *)&peer->ss, peer->len, (uint16)(size + overhead));
-	test_expect_mtu("icmp other packet", peer, "ICMP", floor, size, size);
+	test_expect(utp_process_icmp_fragmentation(c.ctx, quoted, test_dontfrag_len,
+		(const struct sockaddr *)&peer->ss, peer->len, (uint16)(reported + overhead)) == 1,
+		"icmp other packet %s: the report is recognised", peer->name);
+	test_expect_mtu("icmp other packet", peer, "ICMP", floor, reported, size);
+	if (reported == 1452) {
+		test_conn_ack(&c, c.probe);
+		test_expect_mtu("icmp other packet at the ceiling, probe acked", peer, "ACK", size, 1452, -1);
+	}
 	utp_destroy(c.ctx);
 }
 
@@ -439,7 +445,8 @@ int main(void)
 		check_probe_sacked(peer, floor);
 		check_icmp_below_floor(peer, floor);
 		check_icmp_too_wide(peer, floor);
-		check_icmp_other_packet(peer, floor);
+		check_icmp_other_packet(peer, floor, test_first_probe(floor));
+		check_icmp_other_packet(peer, floor, 1452);
 		check_small_gap(peer, floor);
 		check_big_probe_in_full_window(peer, floor);
 		check_lone_probe(peer, floor, 0);
