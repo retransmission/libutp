@@ -435,25 +435,30 @@ static void check_lone_probe_steady(const struct test_peer *peer, int floor)
 	utp_destroy(c.ctx);
 }
 
-// An 8952-byte host MTU and a 3000-byte peer window: the probe's padding
-// alone is more than the window, so the probe never goes out. New packets
-// must not wait for it: each round sends a window's worth, not one packet.
-static void check_lone_probe_too_big(const struct test_peer *peer)
+// An 8952-byte host MTU and a 3000-byte peer window: a probe at the ceiling,
+// or at the midpoint, would never fit the window. Each probe is halved toward
+// the floor until it fits, so probes go out and the floor climbs. New packets
+// wait for a lone probe at most one round per probe: other rounds send at
+// least half the window, once slow start has filled it (3 rounds).
+static void check_lone_probe_too_big(const struct test_peer *peer, int floor)
 {
 	struct test_conn c = test_connected(peer, 8952, 0, 1000);
 	test_peer_window = 3000;
 	test_conn_ack(&c, c.peer_ack);
-	size_t fewest = SIZE_MAX;
-	for (int round = 0; round < 20; round++) {
-		size_t const count = test_sent_count;
+	int held = 0;
+	for (int round = 0; round < 40; round++) {
+		size_t const bytes = test_sent_bytes;
 		(void)utp_write(c.s, test_data, sizeof test_data);
-		if (round >= 3 && test_sent_count - count < fewest) fewest = test_sent_count - count;
+		if (round >= 3 && test_sent_bytes - bytes < test_peer_window / 2) held++;
 		test_now_ms += 10;
 		test_conn_ack(&c, test_seq_of(test_sent));
 	}
-	test_expect(fewest >= 2 && test_dontfrag_count == 0,
-		"lone probe too big for the window %s: at least 2 packets a round (got %zu, %zu DF sends)", peer->name,
-		fewest, test_dontfrag_count);
+	struct test_mtu const acked = test_last_mtu("ACK");
+	test_expect(acked.seen && acked.floor > floor && acked.floor - TEST_HEADER <= (int)test_peer_window,
+		"probe too big for the window %s: the floor climbs, within the window (%d)", peer->name, acked.floor);
+	test_expect((size_t)held <= test_dontfrag_count,
+		"probe too big for the window %s: at most a held round per probe (%d held, %zu probes)", peer->name,
+		held, test_dontfrag_count);
 	utp_destroy(c.ctx);
 }
 
@@ -513,7 +518,7 @@ int main(void)
 		check_lone_probe(peer, floor, 0);
 		check_lone_probe(peer, floor, 44);
 		check_lone_probe_steady(peer, floor);
-		check_lone_probe_too_big(peer);
+		check_lone_probe_too_big(peer, floor);
 		check_padding_fits_window(peer, floor);
 	}
 	return test_result();

@@ -1116,13 +1116,14 @@ size_t UTPSocket::mtu_probe_size_wanted(size_t length, bool oldest) const
 {
 	if (mtu_floor >= mtu_ceiling || mtu_probe_seq != 0) return 0;
 
-	// The first try at the ceiling (mtu_reset()) does not fit a window the
-	// peer or UTP_SNDBUF keep smaller than it, and would never go out: probe
-	// the midpoint, as the search would after losing it.
+	// A probe bigger than a window the peer or UTP_SNDBUF keep smaller would
+	// never go out, and the search would stop: halve toward the floor until
+	// it fits, as the search would after losing it. The ceiling stays: the
+	// path did not refuse the size, and the window may grow.
 	size_t target = mtu_last;
-	if (mtu_last == mtu_ceiling && mtu_ceiling - mtu_floor > MTU_SEARCH_DONE_GAP
-		&& std::min(opt_sndbuf, max_window_user) < mtu_ceiling - get_header_size())
-		target = (mtu_floor + mtu_ceiling) / 2;
+	size_t const room = std::min(opt_sndbuf, max_window_user);
+	while (target - mtu_floor > MTU_SEARCH_DONE_GAP && room < target - get_header_size())
+		target = (mtu_floor + target) / 2;
 	// a full packet near the end of the search has no room for the padding
 	// at the target: probe the smallest size that has
 	size_t const probe_size = std::max<size_t>(target, length + PROBE_PADDING_MIN);
