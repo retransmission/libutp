@@ -164,7 +164,8 @@ struct PACKED_ATTRIBUTE PacketFormatV1 {
 // Header extensions. Padding fills an MTU probe up to the size being probed.
 // Its bytes mean nothing; a receiver skips it as it skips any extension type
 // it does not know. It takes the highest type, far from the ones in use: BEP 29
-// defines 1 and 2, libtorrent uses 3.
+// defines 1 (selective ACK), libtorrent uses 3 (close reason), and libutp still
+// parses 2 (extension bits), which BEP 29 dropped in 2012.
 static const byte UTP_EXT_BITS = 2;
 static const byte UTP_EXT_PADDING = 255;
 
