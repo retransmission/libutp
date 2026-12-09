@@ -1121,6 +1121,9 @@ size_t UTPSocket::mtu_probe_size_wanted(size_t length, bool oldest) const
 	size_t const probe_window = (DUPLICATE_ACKS_BEFORE_RESEND + 1) * get_packet_size() + padding;
 	bool const window_stays_small = !slow_start || std::min(opt_sndbuf, max_window_user) < probe_window;
 	if (max_send() < probe_window && !(window_stays_small && oldest)) return 0;
+	// A lone probe must fit once the window drains: otherwise is_full()
+	// holds every new packet for a probe mtu_probe_size_for() never sends
+	if (max_send() < probe_size - get_header_size()) return 0;
 	return probe_size;
 }
 

@@ -371,6 +371,28 @@ static void check_lone_probe_steady(const struct test_peer *peer, int floor)
 	utp_destroy(c.ctx);
 }
 
+// An 8952-byte host MTU and a 3000-byte peer window: the probe's padding
+// alone is more than the window, so the probe never goes out. New packets
+// must not wait for it: each round sends a window's worth, not one packet.
+static void check_lone_probe_too_big(const struct test_peer *peer)
+{
+	struct test_conn c = test_connected(peer, 8952, 0, 1000);
+	test_peer_window = 3000;
+	test_conn_ack(&c, c.peer_ack);
+	size_t fewest = SIZE_MAX;
+	for (int round = 0; round < 20; round++) {
+		size_t const count = test_sent_count;
+		(void)utp_write(c.s, test_data, sizeof test_data);
+		if (round >= 3 && test_sent_count - count < fewest) fewest = test_sent_count - count;
+		test_now_ms += 10;
+		test_conn_ack(&c, test_seq_of(test_sent));
+	}
+	test_expect(fewest >= 2 && test_dontfrag_count == 0,
+		"lone probe too big for the window %s: at least 2 packets a round (got %zu, %zu DF sends)", peer->name,
+		fewest, test_dontfrag_count);
+	utp_destroy(c.ctx);
+}
+
 // The peer's window holds four packets and a little more. A probe's padding
 // does not fit next to three full packets: the window must count it, so the
 // bytes in flight stay within the peer's window. The probe goes out first,
@@ -423,6 +445,7 @@ int main(void)
 		check_lone_probe(peer, floor, 0);
 		check_lone_probe(peer, floor, 44);
 		check_lone_probe_steady(peer, floor);
+		check_lone_probe_too_big(peer);
 		check_padding_fits_window(peer, floor);
 	}
 	return test_result();
