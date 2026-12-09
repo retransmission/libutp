@@ -1561,8 +1561,8 @@ void UTPSocket::mtu_search_update()
 	// also set the ceiling to floor to terminate the searching
 	if (mtu_ceiling - mtu_floor <= MTU_SEARCH_DONE_GAP) {
 		// The search stops up to MTU_SEARCH_DONE_GAP bytes short of the ceiling, which is
-		// often the path's MTU itself: the host's, or the route's with the
-		// default UTP_GET_UDP_MTU. Probe it once first. Not when a full packet
+		// often the path's MTU itself: the host's, or the route's with
+		// utp_route_udp_mtu(). Probe it once first. Not when a full packet
 		// has no room to be padded to it (mtu_probe_size_for()): the probe
 		// would never go out, and the search never end. If it is lost,
 		// mtu_probe_lost() lowers the ceiling and this ends the search.
@@ -2960,7 +2960,7 @@ void utp_initialize_socket(	utp_socket *conn,
 	// Packets start at the family's floor, the search closed. The first
 	// packet send_packet() sends starts it (mtu_discover_time 0), and only
 	// then asks UTP_GET_UDP_MTU: at our SYN, or at the first data an accepted
-	// connection sends. The default answer opens a socket; a connection that
+	// connection sends. utp_route_udp_mtu() opens a socket; a connection that
 	// never sends, a spoofed SYN among them, need not pay for one.
 	conn->mtu_floor = conn->mtu_ceiling = conn->mtu_last = conn->mtu_family_floor();
 	conn->mtu_discover_time = 0;

@@ -1,8 +1,8 @@
 /*
- * libutp's default UTP_GET_UDP_MTU: where the system tells the local
- * route's MTU (Linux), the search may climb to it, capped at an Ethernet
- * MTU; elsewhere it stays at the fixed sizes, 1402 for IPv4 and 1232 for
- * IPv6. Loopback's MTU is 65536, so the cap applies.
+ * libutp's default UTP_GET_UDP_MTU stays at the fixed sizes, 1402 for IPv4
+ * and 1232 for IPv6. With utp_route_udp_mtu(), where the system tells the
+ * local route's MTU (Linux), the search may climb to it, capped at an
+ * Ethernet MTU. Loopback's MTU is 65536, so the cap applies.
  */
 #include "utp_test.h"
 
@@ -47,23 +47,32 @@ static int has_route(const struct test_peer *peer)
 #endif
 
 // `routed`: the route to look up, for a v4-mapped peer its IPv4 address
-static void check(const struct test_peer *peer, const struct test_peer *routed, int route, int fixed)
+static int ceiling(const struct test_peer *peer, utp_callback_t *get_udp_mtu)
 {
 	utp_context *ctx = test_context(0);
+	if (get_udp_mtu != NULL) utp_set_callback(ctx, UTP_GET_UDP_MTU, get_udp_mtu);
 	test_connect(ctx, peer);
-	struct test_mtu const m = test_last_mtu("RESET");
-#ifdef __linux__
-	int const ok = m.ceiling == (has_route(routed) ? route : fixed);
-#else
-	int const ok = m.ceiling == fixed;
-	(void)routed;
-	(void)route;
-#endif
-	test_expect(ok, "default udp mtu %s: ceiling %d (route %d, fixed %d)", peer->name, m.ceiling, route, fixed);
+	int const c = test_last_mtu("RESET").ceiling;
 	utp_destroy(ctx);
+	return c;
 }
 
-// UTP_GET_UDP_MTU, whose default opens a socket, is asked when the search
+static void check(const struct test_peer *peer, const struct test_peer *routed, int route, int fixed)
+{
+	int const def = ceiling(peer, NULL);
+	test_expect(def == fixed, "default udp mtu %s: ceiling %d (fixed %d)", peer->name, def, fixed);
+
+	int const c = ceiling(peer, &utp_route_udp_mtu);
+#ifdef __linux__
+	int const ok = c == (has_route(routed) ? route : fixed);
+#else
+	int const ok = c == fixed;
+	(void)routed;
+#endif
+	test_expect(ok, "route udp mtu %s: ceiling %d (route %d, fixed %d)", peer->name, c, route, fixed);
+}
+
+// UTP_GET_UDP_MTU, which utp_route_udp_mtu() answers with a socket, is asked when the search
 // starts: at our SYN, and for an accepted connection only once it sends data.
 // A connection that never sends, a spoofed SYN among them, costs no lookup.
 static void check_lookup_when_sending(const struct test_peer *peer)

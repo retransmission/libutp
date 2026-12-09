@@ -258,19 +258,22 @@ static int route_mtu(const struct sockaddr *address, socklen_t address_len)
 #endif
 
 uint64 utp_default_get_udp_mtu(utp_callback_arguments *args) {
-	// libutp passes a v4-mapped peer as AF_INET (PackedSockAddr)
-	bool const ipv6 = args->address->sa_family == AF_INET6;
+	// Since we don't know the local address of the interface,
+	// be conservative and assume all IPv6 connections are Teredo.
+	return (args->address->sa_family == AF_INET6) ? UDP_TEREDO_MTU : UDP_IPV4_MTU;
+}
+
+uint64 utp_route_udp_mtu(utp_callback_arguments *args) {
 #if UTP_ROUTE_MTU
 	// The MTU search only ever sends probes above the size it has
 	// confirmed, so it may search up to the local route's MTU. Not above
 	// an Ethernet MTU: a loopback or jumbo-frame route would make probes
 	// larger than many programs' receive buffers.
 	int const mtu = route_mtu(args->address, args->address_len);
-	if (mtu > 0) return std::min(mtu, ETHERNET_MTU) - udp_ip_overhead(ipv6);
+	// libutp passes a v4-mapped peer as AF_INET (PackedSockAddr)
+	if (mtu > 0) return std::min(mtu, ETHERNET_MTU) - udp_ip_overhead(args->address->sa_family == AF_INET6);
 #endif
-	// Since we don't know the local address of the interface,
-	// be conservative and assume all IPv6 connections are Teredo.
-	return ipv6 ? UDP_TEREDO_MTU : UDP_IPV4_MTU;
+	return utp_default_get_udp_mtu(args);
 }
 
 uint64 utp_default_get_udp_overhead(utp_callback_arguments *args) {

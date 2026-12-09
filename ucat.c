@@ -366,6 +366,10 @@ void setup(void)
 
 	utp_set_callback(ctx, UTP_LOG,				&callback_log);
 	utp_set_callback(ctx, UTP_SENDTO,			&callback_sendto);
+#ifdef __linux__
+	// send_probe() sends probes as UTP_UDP_DONTFRAG asks
+	utp_set_callback(ctx, UTP_GET_UDP_MTU,		&utp_route_udp_mtu);
+#endif
 	utp_set_callback(ctx, UTP_ON_ERROR,			&callback_on_error);
 	utp_set_callback(ctx, UTP_ON_STATE_CHANGE,	&callback_on_state_change);
 	utp_set_callback(ctx, UTP_ON_READ,			&callback_on_read);
