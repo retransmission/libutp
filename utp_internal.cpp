@@ -3476,12 +3476,13 @@ int utp_process_icmp_fragmentation(utp_context *ctx, const byte* buffer, size_t 
 		// MTU size first. If the next probe gets through, mtu_floor is updated
 		conn->mtu_last = conn->mtu_ceiling;
 	} else {
-		// Otherwise, binary search. At this point we don't actually know
-		// what size the packet that failed was, and apparently we can't
-		// trust the next hop mtu either. It seems reasonably conservative
-		// to just lower the ceiling. This should not happen on working networks
-		// anyway.
-		conn->mtu_ceiling = (conn->mtu_floor + conn->mtu_ceiling) / 2;
+		// Otherwise, binary search. We can't trust the next hop mtu, and
+		// unless the report quotes the probe we don't know what size the
+		// packet that failed was. It seems reasonably conservative to just
+		// lower the ceiling: below the probe, which was too big, or else
+		// below the ceiling. This should not happen on working networks anyway.
+		uint32 const too_big = about_probe ? conn->mtu_probe_size : conn->mtu_ceiling;
+		conn->mtu_ceiling = (conn->mtu_floor + too_big) / 2;
 		conn->mtu_search_update();
 	}
 

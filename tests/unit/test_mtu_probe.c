@@ -272,6 +272,21 @@ static void check_icmp_other_packet(const struct test_peer *peer, int floor, int
 	utp_destroy(c.ctx);
 }
 
+// A report quotes the probe but gives a next-hop MTU the code rejects (575,
+// or 1279 for IPv6): the probe was too big, by how much is unknown. Halve
+// between the floor and the probe, not the ceiling.
+static void check_icmp_invalid_about_probe(const struct test_peer *peer, int floor)
+{
+	struct test_conn c = test_probe_out(peer, 1452, 1000);
+	int const size = test_first_probe(floor);
+	uint16 const next_hop = peer == &test_ipv6 ? 1279 : 575;
+	utp_process_icmp_fragmentation(c.ctx, test_dontfrag, test_dontfrag_len,
+		(const struct sockaddr *)&peer->ss, peer->len, next_hop);
+	int const ceiling = (floor + size) / 2;
+	test_expect_mtu("icmp invalid about the probe", peer, "ICMP", floor, ceiling, (floor + ceiling) / 2);
+	utp_destroy(c.ctx);
+}
+
 // Floor and ceiling 20 bytes apart: mtu_last leaves a full packet no room for
 // the padding, so the probe is the smallest size that has, and the search ends.
 static void check_small_gap(const struct test_peer *peer, int floor)
@@ -447,6 +462,7 @@ int main(void)
 		check_icmp_too_wide(peer, floor);
 		check_icmp_other_packet(peer, floor, test_first_probe(floor));
 		check_icmp_other_packet(peer, floor, 1452);
+		check_icmp_invalid_about_probe(peer, floor);
 		check_small_gap(peer, floor);
 		check_big_probe_in_full_window(peer, floor);
 		check_lone_probe(peer, floor, 0);
