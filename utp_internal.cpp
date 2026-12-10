@@ -69,14 +69,16 @@
 #define DELAY_BASE_HISTORY 13
 #define MAX_WINDOW_DECAY 100 // ms
 
-// The most bytes a connection keeps in flight when its lowest round trip time
-// is under 1 ms. They can then all wait in the peer's UDP receive buffer
-// until it reads them, and what does not fit is dropped. 64 KiB is about 50
-// full packets, and Linux's default 208 KiB buffer holds about 90.
+// A path whose lowest round trip time is under this many ms is short: a slow peer can drop
+// what we send from its UDP receive buffer before its queueing delay shows it to LEDBAT.
+#define SHORT_PATH_RTT_MS 5
+// The least the short path cap goes down to: about 50 full packets. Linux's default 208 KiB
+// UDP receive buffer holds about 90.
 #define SHORT_PATH_WINDOW (64 * 1024)
-// How much more for each millisecond of round trip time: what is in transit
-// instead of in that buffer, for a peer that reads 32 MiB/s as data arrives.
-#define WINDOW_PER_RTT_MS (32 * 1024)
+// A loss event within this many acked packets of the previous one sets the short path cap: two
+// full windows (OUTGOING_BUFFER_MAX_SIZE). A receiver that cannot keep up loses packets in every
+// window; a fast LAN peer loses one in hundreds of thousands, which LEDBAT alone handles.
+#define SHORT_PATH_LOSS_GAP 2048
 
 #define REORDER_BUFFER_SIZE 32
 #define REORDER_BUFFER_MAX_SIZE 1024
@@ -497,6 +499,13 @@ struct UTPSocket {
 	size_t max_window;
 	// UTP_SNDBUF setting, in bytes
 	size_t opt_sndbuf;
+	// The most bytes in flight after a short path lost packets while its queueing
+	// delay was low; SIZE_MAX until then. See on_short_path_loss().
+	size_t short_path_cap;
+	// Packets acked since the last loss event began, up to SHORT_PATH_LOSS_GAP, and the packets
+	// in flight when it began. See on_short_path_loss().
+	uint32 acked_since_loss;
+	uint32 loss_event_packets;
 	// UTP_RCVBUF setting, in bytes
 	size_t opt_rcvbuf;
 
@@ -730,6 +739,7 @@ struct UTPSocket {
 	void send_packet(OutgoingPacket *pkt);
 
 	size_t max_send_window() const;
+	void on_short_path_loss();
 	bool is_full(int bytes = -1);
 	bool flush_packets();
 	void write_outgoing_packet(size_t payload, uint flags, struct utp_iovec *iovec, size_t num_iovecs);
@@ -1011,12 +1021,30 @@ void UTPSocket::send_packet(OutgoingPacket *pkt)
 		: retransmit_overhead, use_as_mtu_probe ? UTP_UDP_DONTFRAG : 0);
 }
 
-// The most bytes in flight: opt_sndbuf, or less on a path too short to hold that much.
+// The most bytes in flight: opt_sndbuf, or less on a short path that lost packets.
 size_t UTPSocket::max_send_window() const
 {
-	// the lowest round trip time in rtt_hist's memory, 0 until it has one
-	const size_t rtt_ms = rtt_hist.delay_base;
-	return std::min(opt_sndbuf, SHORT_PATH_WINDOW + rtt_ms * WINDOW_PER_RTT_MS);
+	return std::min(opt_sndbuf, short_path_cap);
+}
+
+// Called when packets were lost. A peer on a short path (same host, LAN) that reads slower
+// than we send fills its UDP receive buffer and drops what does not fit. That queue does not
+// raise LEDBAT's delay, and LEDBAT halves its window at most once per MAX_WINDOW_DECAY, which
+// is 100 round trips of 1 ms. So when loss events come within SHORT_PATH_LOSS_GAP packets of
+// each other, cap the window at half of what was in flight; apply_ccontrol() raises the cap by
+// one packet per round trip. A fast peer on the same path loses packets too rarely to be capped.
+void UTPSocket::on_short_path_loss()
+{
+	// Losses found until the flight of the event's first loss is acked belong to that event:
+	// selective_ack() reports a burst of lost packets 4 per ACK.
+	if (acked_since_loss < loss_event_packets) return;
+	const bool frequent = acked_since_loss < SHORT_PATH_LOSS_GAP;
+	acked_since_loss = 0;
+	loss_event_packets = cur_window_packets;
+	if (!frequent) return;
+	if (!rtt_hist.delay_base_initialized || rtt_hist.delay_base >= SHORT_PATH_RTT_MS) return;
+	if (our_hist.get_value() >= (uint32)target_delay / 4) return;
+	short_path_cap = std::max<size_t>(SHORT_PATH_WINDOW, cur_window / 2);
 }
 
 bool UTPSocket::is_full(int bytes)
@@ -1328,6 +1356,9 @@ void UTPSocket::check_timeouts()
 			if (!ignore_loss) {
 				// On Timeout
 				duplicate_ack = 0;
+				// only a timeout with data in flight lost packets: an idle connection, or a
+				// SYN (no payload), times out too
+				if (cur_window > 0) on_short_path_loss();
 
 				int packet_size = get_packet_size();
 
@@ -1490,6 +1521,7 @@ int UTPSocket::ack_packet(uint16 seq)
 	#endif
 
 	outbuf.put(seq, NULL);
+	if (acked_since_loss < SHORT_PATH_LOSS_GAP) ++acked_since_loss;
 
 	// if we never re-sent the packet, update the RTT estimate
 	if (pkt->transmissions == 1) {
@@ -1508,8 +1540,8 @@ int UTPSocket::ack_packet(uint16 seq)
 			rtt = rtt - rtt/8 + ertt/8;
 			// sanity check. rtt should never be more than 6 seconds
 //			assert(rtt < 6000);
-			rtt_hist.add_sample(ertt, ctx->current_ms);
 		}
+		rtt_hist.add_sample(ertt, ctx->current_ms);
 		rto = std::max<uint>(rtt + rtt_var * 4U, 1000U);
 
 		#if UTP_DEBUG_LOGGING
@@ -1739,8 +1771,10 @@ void UTPSocket::selective_ack(uint base, const byte *mask, byte len)
 		if (++i >= 4) break;
 	}
 
-	if (back_off)
+	if (back_off) {
+		on_short_path_loss();
 		maybe_decay_win(ctx->current_ms);
+	}
 
 	duplicate_ack = count;
 }
@@ -1837,6 +1871,12 @@ void UTPSocket::apply_ccontrol(size_t bytes_acked, uint32 actual_delay, int64 mi
 		max_window = ledbat_cwnd;
 	}
 
+
+	// raise the short path cap by one packet per window acked
+	if (short_path_cap != SIZE_MAX) {
+		short_path_cap += std::max<size_t>(1, bytes_acked * get_packet_size() / short_path_cap);
+		if (short_path_cap >= opt_sndbuf) short_path_cap = SIZE_MAX;
+	}
 
 	// make sure that the congestion window is below max
 	// make sure that we don't shrink our window too small
@@ -2778,6 +2818,9 @@ utp_socket*	utp_create_socket(utp_context *ctx)
 	conn->target_delay			= ctx->target_delay;
 	conn->reply_micro			= 0;
 	conn->opt_sndbuf			= ctx->opt_sndbuf;
+	conn->short_path_cap		= SIZE_MAX;
+	conn->acked_since_loss		= SHORT_PATH_LOSS_GAP;
+	conn->loss_event_packets	= 0;
 	conn->opt_rcvbuf			= ctx->opt_rcvbuf;
 	conn->slow_start			= true;
 	conn->ssthresh				= conn->opt_sndbuf;
