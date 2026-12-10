@@ -26,7 +26,7 @@ int test_on_connect, test_on_writable, test_on_eof, test_on_destroying;
 int test_error;
 struct test_peer test_ipv4, test_ipv6, test_v4_mapped;
 const struct test_family test_families[TEST_FAMILIES] = {
-	{ &test_ipv4, 576 }, { &test_ipv6, 576 }, { &test_v4_mapped, 576 },
+	{ &test_ipv4, 576 }, { &test_ipv6, 1232 }, { &test_v4_mapped, 576 },
 };
 
 static struct test_sent_packet history[TEST_HISTORY];

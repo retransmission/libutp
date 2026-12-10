@@ -1447,8 +1447,14 @@ void UTPSocket::mtu_search_update()
 void UTPSocket::mtu_reset()
 {
 	mtu_ceiling = get_udp_mtu();
+	// get_packet_size() is the floor less the uTP header, and the floor is at
+	// most the ceiling: a smaller ceiling (0 when UTP_GET_UDP_MTU is unset)
+	// would wrap around
+	assert(mtu_ceiling > get_header_size());
 	// Less would not pass TCP...
-	mtu_floor = 576;
+	// IPv6 guarantees a 1280-byte MTU (RFC 8200): 1232 bytes of UDP payload
+	bool const ipv6 = addr.get_family() == AF_INET6;
+	mtu_floor = std::min<uint32>(ipv6 ? IPV6_MIN_MTU - udp_ip_overhead(true) : 576, mtu_ceiling);
 	log(UTP_LOG_MTU, "MTU [RESET] floor:%d ceiling:%d current:%d"
 		, mtu_floor, mtu_ceiling, mtu_last);
 	assert(mtu_floor <= mtu_ceiling);
