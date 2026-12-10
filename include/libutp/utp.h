@@ -34,6 +34,13 @@ typedef struct UTPSocket					utp_socket;
 typedef struct struct_utp_context			utp_context;
 
 enum {
+	// UTP_SENDTO flag: the datagram is an MTU probe. Send it with the
+	// don't-fragment bit set, and never fragment it locally, even above a
+	// path MTU the system has learned (Linux: IP_PMTUDISC_PROBE). A probe
+	// that arrives in fragments confirms a size the path does not carry, and
+	// every packet after it is fragmented. A host that cannot send probes
+	// this way should answer UTP_GET_UDP_MTU with a size its paths carry,
+	// such as the default, not with utp_route_udp_mtu().
 	UTP_UDP_DONTFRAG = 2	// Used to be a #define as UDP_IP_DONTFRAG
 };
 
@@ -75,6 +82,10 @@ enum {
 	UTP_ON_STATE_CHANGE,
 	UTP_GET_READ_BUFFER_SIZE,
 	UTP_ON_DELAY_SAMPLE,
+	// The largest UDP payload the MTU search may probe, for a peer. The
+	// default is 1402 for IPv4 and 1232 for IPv6. A host that sends
+	// UTP_UDP_DONTFRAG datagrams as that flag asks can set
+	// utp_route_udp_mtu() here.
 	UTP_GET_UDP_MTU,
 	UTP_GET_UDP_OVERHEAD,
 	UTP_GET_MILLISECONDS,
@@ -150,6 +161,12 @@ struct utp_iovec {
 utp_context*	utp_init						(int version);
 void			utp_destroy						(utp_context *ctx);
 void			utp_set_callback				(utp_context *ctx, int callback_name, utp_callback_t *proc);
+// A UTP_GET_UDP_MTU callback: where the system tells it (Linux), the MTU of
+// the local route to the peer, capped at Ethernet's; elsewhere the default.
+// It looks the route up from an unbound socket, which costs one socket per
+// lookup: a host whose socket is bound to an address or a device, or routed
+// by its mark, should answer with its own route's MTU.
+uint64			utp_route_udp_mtu				(utp_callback_arguments *args);
 void*			utp_context_set_userdata		(utp_context *ctx, void *userdata);
 void*			utp_context_get_userdata		(utp_context *ctx);
 int				utp_context_set_option			(utp_context *ctx, int opt, int val);

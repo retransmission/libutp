@@ -259,16 +259,46 @@ uint64 callback_on_state_change(utp_callback_arguments *a)
 	return 0;
 }
 
+#ifdef __linux__
+// the socket's IP_MTU_DISCOVER mode, which every packet but a probe uses
+int pmtudisc;
+
+void set_pmtudisc(int mode)
+{
+	if (setsockopt(fd, SOL_IP, IP_MTU_DISCOVER, &mode, sizeof(mode)) != 0)
+		pdie("setsockopt");
+}
+
+// An MTU probe goes out whole with DF set, even above a path MTU the kernel
+// learned. Fragments would confirm a size the path does not carry
+void send_probe(const utp_callback_arguments *a)
+{
+	set_pmtudisc(IP_PMTUDISC_PROBE);
+	sendto(fd, a->buf, a->len, 0, a->address, a->address_len);
+	set_pmtudisc(pmtudisc);
+}
+#define DF_NOTE "  (DF)"
+#else
+#define DF_NOTE "  (DF bit requested, but not yet implemented)"
+#endif
+
 uint64 callback_sendto(utp_callback_arguments *a)
 {
 	struct sockaddr_in *sin = (struct sockaddr_in *) a->address;
+	int const probe = (a->flags & UTP_UDP_DONTFRAG) != 0;
 
 	debug("sendto: %zd byte packet to %s:%d%s\n", a->len, inet_ntoa(sin->sin_addr), ntohs(sin->sin_port),
-				(a->flags & UTP_UDP_DONTFRAG) ? "  (DF bit requested, but not yet implemented)" : "");
+				probe ? DF_NOTE : "");
 
 	if (o_debug >= 3)
 		hexdump(a->buf, a->len);
 
+	#ifdef __linux__
+	if (probe) {
+		send_probe(a);
+		return 0;
+	}
+	#endif
 	sendto(fd, a->buf, a->len, 0, a->address, a->address_len);
 	return 0;
 }
@@ -305,6 +335,9 @@ void setup(void)
 	int on = 1;
 	if (setsockopt(fd, SOL_IP, IP_RECVERR, &on, sizeof(on)) != 0)
 		pdie("setsockopt");
+	socklen_t pmtudisc_len = sizeof(pmtudisc);
+	if (getsockopt(fd, SOL_IP, IP_MTU_DISCOVER, &pmtudisc, &pmtudisc_len) != 0)
+		pdie("getsockopt");
 	#endif
 
 	memset(&hints, 0, sizeof(hints));
@@ -333,6 +366,10 @@ void setup(void)
 
 	utp_set_callback(ctx, UTP_LOG,				&callback_log);
 	utp_set_callback(ctx, UTP_SENDTO,			&callback_sendto);
+#ifdef __linux__
+	// send_probe() sends probes as UTP_UDP_DONTFRAG asks
+	utp_set_callback(ctx, UTP_GET_UDP_MTU,		&utp_route_udp_mtu);
+#endif
 	utp_set_callback(ctx, UTP_ON_ERROR,			&callback_on_error);
 	utp_set_callback(ctx, UTP_ON_STATE_CHANGE,	&callback_on_state_change);
 	utp_set_callback(ctx, UTP_ON_READ,			&callback_on_read);

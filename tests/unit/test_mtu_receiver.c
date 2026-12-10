@@ -9,7 +9,7 @@
 
 #include <string.h>
 
-enum { ST_DATA = 0, ST_SYN = 4, HEADER = 20, CONN_ID = 0x1234, SYN_SEQ = 500 };
+enum { CONN_ID = 0x1234, SYN_SEQ = 500 };
 
 static byte got[4096];
 static size_t got_len;
@@ -26,7 +26,7 @@ static uint64 on_read(utp_callback_arguments *a)
 
 static void header(byte *pkt, int type, uint16 conn_id, uint16 seq, uint16 ack, byte ext)
 {
-	memset(pkt, 0, HEADER);
+	memset(pkt, 0, TEST_HEADER);
 	pkt[0] = (byte)(type << 4 | 1);
 	pkt[1] = ext;
 	pkt[2] = (byte)(conn_id >> 8); pkt[3] = (byte)conn_id;
@@ -44,8 +44,8 @@ static uint16 accept_syn(utp_context **ctx, const struct test_peer *peer)
 	utp_set_callback(*ctx, UTP_ON_ACCEPT, on_accept);
 	utp_set_callback(*ctx, UTP_ON_READ, on_read);
 	got_len = 0;
-	byte syn[HEADER];
-	header(syn, ST_SYN, CONN_ID, SYN_SEQ, 0, 0);
+	byte syn[TEST_HEADER];
+	header(syn, TEST_ST_SYN, CONN_ID, SYN_SEQ, 0, 0);
 	test_receive(*ctx, peer, syn, sizeof syn);
 	return (uint16)(test_seq_of(test_sent) - 1);
 }
@@ -56,10 +56,10 @@ static void send_data(utp_context *ctx, const struct test_peer *peer, uint16 seq
 	byte ext, const byte *exts, size_t ext_len, size_t payload)
 {
 	static byte pkt[2048];
-	header(pkt, ST_DATA, CONN_ID + 1, seq, ack, ext);
-	if (ext_len) memcpy(pkt + HEADER, exts, ext_len); // exts is NULL when there are none
-	memset(pkt + HEADER + ext_len, 'a' + seq % 26, payload);
-	test_receive(ctx, peer, pkt, HEADER + ext_len + payload);
+	header(pkt, TEST_ST_DATA, CONN_ID + 1, seq, ack, ext);
+	if (ext_len) memcpy(pkt + TEST_HEADER, exts, ext_len); // exts is NULL when there are none
+	memset(pkt + TEST_HEADER + ext_len, 'a' + seq % 26, payload);
+	test_receive(ctx, peer, pkt, TEST_HEADER + ext_len + payload);
 }
 
 static int got_all(size_t len, uint16 seq)
