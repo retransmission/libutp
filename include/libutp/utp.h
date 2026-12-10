@@ -34,6 +34,13 @@ typedef struct UTPSocket					utp_socket;
 typedef struct struct_utp_context			utp_context;
 
 enum {
+	// UTP_SENDTO flag: the datagram is an MTU probe. Send it with the
+	// don't-fragment bit set, and never fragment it locally, even above a
+	// path MTU the system has learned (Linux: IP_PMTUDISC_PROBE). A probe
+	// that arrives in fragments confirms a size the path does not carry, and
+	// every packet after it is fragmented. A host that cannot send probes
+	// this way should answer UTP_GET_UDP_MTU with a size its paths carry,
+	// such as the default, not with utp_route_udp_mtu().
 	UTP_UDP_DONTFRAG = 2	// Used to be a #define as UDP_IP_DONTFRAG
 };
 
@@ -75,6 +82,10 @@ enum {
 	UTP_ON_STATE_CHANGE,
 	UTP_GET_READ_BUFFER_SIZE,
 	UTP_ON_DELAY_SAMPLE,
+	// The largest UDP payload the MTU search may probe, for a peer. The
+	// default is 1402 for IPv4 and 1232 for IPv6. A host that sends
+	// UTP_UDP_DONTFRAG datagrams as that flag asks can set
+	// utp_route_udp_mtu() here.
 	UTP_GET_UDP_MTU,
 	UTP_GET_UDP_OVERHEAD,
 	UTP_GET_MILLISECONDS,
@@ -126,7 +137,7 @@ typedef struct {
 	uint32 _nraw_send[5];	// total packets sent     less than 300/600/1200/MTU bytes for all connections (context-wide)
 } utp_context_stats;
 
-// Returned by utp_get_stats()
+// Returned by utp_get_stats(). New fields are added at the end only.
 typedef struct {
 	uint64 nbytes_recv;	// total bytes received
 	uint64 nbytes_xmit;	// total bytes transmitted
@@ -135,7 +146,24 @@ typedef struct {
 	uint32 nxmit;		// transmit counter
 	uint32 nrecv;		// receive counter (total)
 	uint32 nduprecv;	// duplicate receive counter
-	uint32 mtu_guess;	// Best guess at MTU
+	uint32 mtu_guess;	// the MTU search's floor: the largest UDP payload known to get through,
+				// and the size of every packet but a probe
+	uint32 mtu_ceiling;	// the MTU search's ceiling: the largest UDP payload it may probe
+	uint32 mtu_probes;	// MTU probes sent
+	uint32 mtu_probes_lost;	// MTU probes lost: a timeout, duplicate ACKs or a resend found them missing,
+				// or an ICMP report quoted them
+	uint32 icmp_too_big;	// ICMP "fragmentation needed" or "packet too big" reports for this
+				// connection, passed to utp_process_icmp_fragmentation()
+	// Where the time went since the first utp_write(), in ms, up to the
+	// clock libutp read last:
+	uint32 cwnd_limited_ms;	// data waited for the send window: the congestion window,
+				// UTP_SNDBUF or a full send buffer
+	uint32 rwnd_limited_ms;	// data waited for the receive window the peer advertised
+	uint32 app_limited_ms;	// the window had room: the app had nothing more to send, or nothing
+	uint32 loss_cuts;	// congestion window cuts for a loss: halved, or one packet after a timeout
+	uint64 loss_cut_bytes;	// bytes those cuts took off the congestion window
+	uint64 delay_cut_bytes;	// bytes the delay control (LEDBAT) took off it, with the queuing delay
+				// over UTP_TARGET_DELAY
 } utp_socket_stats;
 
 #define UTP_IOV_MAX 1024
@@ -150,6 +178,12 @@ struct utp_iovec {
 utp_context*	utp_init						(int version);
 void			utp_destroy						(utp_context *ctx);
 void			utp_set_callback				(utp_context *ctx, int callback_name, utp_callback_t *proc);
+// A UTP_GET_UDP_MTU callback: where the system tells it (Linux), the MTU of
+// the local route to the peer, capped at Ethernet's; elsewhere the default.
+// It looks the route up from an unbound socket, which costs one socket per
+// lookup: a host whose socket is bound to an address or a device, or routed
+// by its mark, should answer with its own route's MTU.
+uint64			utp_route_udp_mtu				(utp_callback_arguments *args);
 void*			utp_context_set_userdata		(utp_context *ctx, void *userdata);
 void*			utp_context_get_userdata		(utp_context *ctx);
 int				utp_context_set_option			(utp_context *ctx, int opt, int val);

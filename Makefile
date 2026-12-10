@@ -8,7 +8,7 @@ CXX      = g++
 CXXFLAGS += -Wno-sign-compare
 CXXFLAGS += -fpermissive
 
-# Uncomment to enable utp_get_stats(), and a few extra sanity checks
+# Uncomment to enable a few extra sanity checks
 #CFLAGS += -D_DEBUG
 
 # Uncomment to enable debug logging
