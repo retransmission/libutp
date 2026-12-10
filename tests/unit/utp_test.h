@@ -125,7 +125,7 @@ void test_receive_pkt(utp_context *ctx, const struct test_peer *peer, const stru
 // A STATE packet from `peer` on the connection whose SYN is `syn`: an ACK up
 // to `ack_nr`, a receive window of `window` bytes, and a selective ACK of the
 // packets in `sack` (bit i: seq_nr ack_nr + 2 + i; 0 for none). Its
-// timestamps give our packets a steady 1 ms delay, so libutp's window grows.
+// timestamps come from test_now_ms and test_reply_us.
 void test_receive_state(utp_context *ctx, const struct test_peer *peer, const byte *syn,
 	uint16 ack_nr, uint32 window, uint32 sack);
 
@@ -135,6 +135,8 @@ uint16 test_seq_of(const byte *pkt);
 // The receive window test_receive_ack() and test_receive_sack() advertise;
 // test_context() sets it to 1 MiB.
 extern uint32 test_peer_window;
+// Delay echoed by the peer. test_context() starts it at 1 ms.
+extern uint32 test_reply_us;
 void test_receive_ack(utp_context *ctx, const struct test_peer *peer, const byte *syn, uint16 ack_nr);
 void test_receive_sack(utp_context *ctx, const struct test_peer *peer, const byte *syn,
 	uint16 ack_nr, uint32 sack);
