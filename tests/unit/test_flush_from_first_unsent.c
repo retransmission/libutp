@@ -2,45 +2,48 @@
 
 #include <string.h>
 
-static uint64 start_near_wrap(utp_callback_arguments *a)
-{
-	(void)a;
-	return 65533;
-}
-
 int main(void)
 {
 	enum { HEADER = 20, UDP_MTU = 1452, DATA_SIZE = UDP_MTU - HEADER };
 	utp_context *ctx = test_context(UDP_MTU);
-	utp_set_callback(ctx, UTP_GET_RANDOM, start_near_wrap);
+	test_set_random(ctx, 65529); // conn_seed, then the SYN's seq_nr 65530
 	utp_socket *s = test_connect(ctx, &test_ipv4);
 	byte syn[HEADER];
 	memcpy(syn, test_sent, sizeof syn);
 	test_receive_ack(ctx, &test_ipv4, syn, test_seq_of(syn));
 
 	test_expect(utp_write(s, test_data, DATA_SIZE) == DATA_SIZE &&
-		test_sent_count == 2 && test_seq_of(test_sent) == 65534, "send first DATA");
+		test_sent_count == 2 && test_seq_of(test_sent) == 65531, "send first DATA");
 	test_now_ms += 20;
-	test_receive_ack(ctx, &test_ipv4, syn, 65534);
-	test_expect(utp_write(s, test_data, DATA_SIZE) == DATA_SIZE &&
-		test_sent_count == 3 && test_seq_of(test_sent) == 65535, "send the last DATA before sequence wrap");
-	test_expect(utp_write(s, test_data, DATA_SIZE) == DATA_SIZE &&
-		test_sent_count == 4 && test_seq_of(test_sent) == 0, "leave two packets in flight across the wrap");
+	test_receive_ack(ctx, &test_ipv4, syn, 65531);
+	for (int i = 0; i < 2; i++)
+		(void)utp_write(s, test_data, DATA_SIZE);
+	test_expect(test_sent_count == 4 && test_seq_of(test_sent) == 65533, "send two more DATA");
+	test_now_ms += 20;
+	test_receive_ack(ctx, &test_ipv4, syn, 65533);
+	for (int i = 0; i < 3; i++)
+		(void)utp_write(s, test_data, DATA_SIZE);
+	test_expect(test_sent_count == 7 && test_seq_of(test_sent) == 0,
+		"leave three packets in flight across the wrap, got %zu sends, last %u",
+		test_sent_count, (unsigned)test_seq_of(test_sent));
 	utp_check_timeouts(ctx);
-	test_expect(test_sent_count == 4, "flushing skips both outstanding packets");
+	test_expect(test_sent_count == 7, "flushing skips the outstanding packets");
 
 	test_now_ms += 1000;
 	utp_check_timeouts(ctx);
-	test_expect(test_sent_count == 5 && test_seq_of(test_sent) == 65535,
-		"timeout retransmits the oldest packet across the wrap");
+	test_expect(test_sent_count == 8 && test_seq_of(test_sent) == 65534,
+		"timeout retransmits the oldest packet");
 	test_now_ms += 20;
-	test_receive_ack(ctx, &test_ipv4, syn, 65535);
-	// The fast timeout ACK path does not resend sequence zero: its
-	// resend counter starts at one. The next flush has to find it.
-	test_now_ms += 500;
+	test_receive_ack(ctx, &test_ipv4, syn, 65534);
+	test_expect(test_sent_count == 9 && test_seq_of(test_sent) == 65535,
+		"the fast timeout ACK path resends the next packet");
+	// The fast timeout path resends one packet per ACK. The window has room for
+	// one more: the next flush has to find sequence zero across the wrap.
+	test_now_ms += 500; // utp_check_timeouts() runs at most every 500 ms
 	utp_check_timeouts(ctx);
-	test_expect(test_sent_count == 6 && test_seq_of(test_sent) == 0,
-		"advancing the ACK releases the second marked packet");
+	test_expect(test_sent_count == 10 && test_seq_of(test_sent) == 0,
+		"flushing resends the marked packet after the wrap, got %zu sends, last %u",
+		test_sent_count, (unsigned)test_seq_of(test_sent));
 
 	utp_destroy(ctx);
 	return test_result();
