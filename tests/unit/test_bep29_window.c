@@ -13,27 +13,13 @@
 
 enum { MTU = 576, PAYLOAD = MTU - TEST_HEADER, SYN_SEQ = 0x1001 };
 
-// Fill the window, and `rtt_ms` later ack all of it with a timestamp
-// difference of `delay_us`; returns max_window after the ACK.
-static long round_trip(struct test_conn *c, uint64 rtt_ms, uint32 delay_us)
-{
-	uint16 first;
-	(void)test_conn_fill(c, &first);
-	test_now_ms += rtt_ms;
-	c->peer_ack = test_seq_of(test_sent);
-	struct test_pkt p = test_conn_pkt(c, TEST_ST_STATE, c->peer_seq);
-	p.reply_micro = delay_us;
-	test_receive_pkt(c->ctx, c->peer, &p);
-	return test_max_window;
-}
-
 static void check_below_target(const struct test_peer *peer)
 {
 	struct test_conn c = test_connected(peer, MTU, 0, SYN_SEQ);
-	long prev = round_trip(&c, 10, 1000);
+	long prev = test_conn_round_trip(&c, 10, 1000);
 	int grew = 1;
 	for (int i = 0; i < 6; i++) {
-		long const w = round_trip(&c, 10, 1000);
+		long const w = test_conn_round_trip(&c, 10, 1000);
 		if (w <= prev) grew = 0;
 		prev = w;
 	}
@@ -46,16 +32,16 @@ static void check_below_target(const struct test_peer *peer)
 static void check_above_target(const struct test_peer *peer)
 {
 	struct test_conn c = test_connected(peer, MTU, 0, SYN_SEQ);
-	for (int i = 0; i < 5; i++) (void)round_trip(&c, 10, 1000);
+	for (int i = 0; i < 5; i++) (void)test_conn_round_trip(&c, 10, 1000);
 	// libutp's delay is the lowest of its last 3 samples: the window shrinks
 	// from the third round trip on
 	long w = 0;
-	for (int i = 0; i < 3; i++) w = round_trip(&c, 300, 151000);
+	for (int i = 0; i < 3; i++) w = test_conn_round_trip(&c, 300, 151000);
 	long const before = w;
 	int shrank = 1;
 	for (int i = 0; i < 3; i++) {
 		long const prev = w;
-		w = round_trip(&c, 300, 151000);
+		w = test_conn_round_trip(&c, 300, 151000);
 		if (w >= prev) shrank = 0;
 	}
 	test_expect(shrank, "above target %s: the window shrinks every round trip, %ld to %ld", peer->name, before, w);
@@ -70,9 +56,9 @@ static void check_target_option(const struct test_peer *peer)
 		struct test_conn c = test_connected(peer, MTU, 0, SYN_SEQ);
 		if (lower) utp_setsockopt(c.s, UTP_TARGET_DELAY, 20000);
 		long w = 0;
-		for (int i = 0; i < 5; i++) w = round_trip(&c, 10, 1000);
+		for (int i = 0; i < 5; i++) w = test_conn_round_trip(&c, 10, 1000);
 		long const before = w;
-		for (int i = 0; i < 6; i++) w = round_trip(&c, 100, 51000);
+		for (int i = 0; i < 6; i++) w = test_conn_round_trip(&c, 100, 51000);
 		test_expect(lower ? w < before : w > before, "target %s: 50 ms delay, %s target: window %ld to %ld",
 			peer->name, lower ? "20 ms" : "default", before, w);
 		utp_destroy(c.ctx);
