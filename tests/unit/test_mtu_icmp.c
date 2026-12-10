@@ -27,5 +27,10 @@ int main(void)
 	check(&test_v4_mapped, 576, 576 - 20 - 8);
 	// IPv6's minimum MTU (RFC 8200); test_mtu_basics checks one below it.
 	check(&test_ipv6, 1280, 1280 - 40 - 8);
+
+	// No common link MTU between the floor and the reported size: the search
+	// has probed its ceiling, and must not end before it probes this one.
+	check(&test_ipv4, 900, 900 - 20 - 8);
+	check(&test_ipv6, 1320, 1320 - 40 - 8);
 	return test_result();
 }
