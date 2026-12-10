@@ -553,8 +553,14 @@ struct UTPSocket {
 
 	void *userdata;
 
-	// Round trip time
+	// Round trip time, in ms: rtt_x8 / 8
 	uint rtt;
+	// The smoothed round trip time in 1/8 ms. An average of whole ms would
+	// drop the eighth of each change it adds and stop moving within 8 ms of
+	// the samples.
+	uint rtt_x8;
+	// false until the first sample, which a sub-ms rtt of 0 cannot tell
+	bool got_rtt;
 	// Round trip time variance
 	uint rtt_var;
 	// Round trip timeout
@@ -1495,9 +1501,10 @@ int UTPSocket::ack_packet(uint16 seq)
 	if (pkt->transmissions == 1) {
 		// Estimate the round trip time.
 		const uint32 ertt = (uint32)((utp_call_get_microseconds(this->ctx, this) - pkt->time_sent) / 1000);
-		if (rtt == 0) {
+		if (!got_rtt) {
 			// First round trip time sample
-			rtt = ertt;
+			got_rtt = true;
+			rtt_x8 = ertt * 8;
 			rtt_var = ertt / 2;
 			// sanity check. rtt should never be more than 6 seconds
 //			assert(rtt < 6000);
@@ -1505,11 +1512,12 @@ int UTPSocket::ack_packet(uint16 seq)
 			// Compute new round trip times
 			const int delta = (int)rtt - ertt;
 			rtt_var = rtt_var + (int)(abs(delta) - rtt_var) / 4;
-			rtt = rtt - rtt/8 + ertt/8;
+			rtt_x8 = rtt_x8 - rtt_x8/8 + ertt;
 			// sanity check. rtt should never be more than 6 seconds
 //			assert(rtt < 6000);
 			rtt_hist.add_sample(ertt, ctx->current_ms);
 		}
+		rtt = rtt_x8 / 8;
 		rto = std::max<uint>(rtt + rtt_var * 4U, 1000U);
 
 		#if UTP_DEBUG_LOGGING
@@ -2751,6 +2759,8 @@ utp_socket*	utp_create_socket(utp_context *ctx)
 	conn->got_fin				= false;
 	conn->fast_timeout			= false;
 	conn->rtt					= 0;
+	conn->rtt_x8				= 0;
+	conn->got_rtt			= false;
 	conn->retransmit_timeout	= 0;
 	conn->rto_timeout			= 0;
 	conn->zerowindow_time		= 0;
@@ -2885,6 +2895,7 @@ int utp_getsockopt(UTPSocket* conn, int opt)
 		case UTP_SNDBUF:		return conn->opt_sndbuf;
 		case UTP_RCVBUF:		return conn->opt_rcvbuf;
 		case UTP_TARGET_DELAY:	return conn->target_delay;
+		case UTP_RTT:			return (int)conn->rtt;
 	}
 
 	return -1;
