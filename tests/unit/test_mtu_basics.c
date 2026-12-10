@@ -48,8 +48,9 @@ static void check_icmp_lookup(const struct test_peer *peer)
 	utp_destroy(ctx);
 }
 
-// A next-hop MTU outside 576..0x1fff, or below 1280 for IPv6 (RFC 8200),
-// halves the search range instead.
+// A next-hop MTU below what every link of the family carries (576 for
+// IPv4, 1280 for IPv6, RFC 8200) or above 0x1fff halves the search range
+// instead.
 static void check_icmp_bogus_mtu(const struct test_peer *peer, int floor, uint16 next_hop)
 {
 	utp_context *ctx = test_context(1452);
@@ -72,11 +73,10 @@ int main(void)
 	check_icmp_lookup(&test_ipv6);
 	check_icmp_lookup(&test_v4_mapped);
 	static const uint16 bogus[] = { 0, 575, 0x2000 };
-	for (size_t i = 0; i < sizeof bogus / sizeof bogus[0]; i++) {
-		check_icmp_bogus_mtu(&test_ipv4, 576, bogus[i]);
-		check_icmp_bogus_mtu(&test_v4_mapped, 576, bogus[i]);
-		check_icmp_bogus_mtu(&test_ipv6, 576, bogus[i]);
-	}
-	check_icmp_bogus_mtu(&test_ipv6, 576, 1279);
+	for (int i = 0; i < TEST_FAMILIES; i++)
+		for (size_t j = 0; j < sizeof bogus / sizeof bogus[0]; j++)
+			check_icmp_bogus_mtu(test_families[i].peer, test_families[i].floor, bogus[j]);
+	check_icmp_bogus_mtu(&test_ipv6, 1232, 1000);
+	check_icmp_bogus_mtu(&test_ipv6, 1232, 1279);
 	return test_result();
 }
