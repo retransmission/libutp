@@ -28,6 +28,8 @@ static void check_black_hole(const struct test_peer *peer, int floor)
 	// show this value, not the 1452 of the first search
 	test_udp_mtu = 1400;
 	lose_all(&c, 0, 1);
+	test_expect(test_max_window == 1452 - TEST_HEADER, "black hole %s: the window is one packet of the old size (%ld)",
+		peer->name, test_max_window);
 	test_expect_mtu("black hole at the 3rd timeout", peer, "BLACK-HOLE", 1452, 1452, -1);
 	test_expect_mtu("black hole, search again", peer, "RESET", floor, 1400, 1400);
 	test_expect(test_fragment_count != 0 && test_fragment_len == 1452,
@@ -120,14 +122,11 @@ static void check_reported_ceiling(const struct test_peer *peer, int floor)
 	// first. Lost MTU_PROBE_TRIES times, the ceiling goes below it, and is
 	// not kept as after the host ceiling's first try.
 	(void)test_ack_old_packets(&c);
-	for (int i = 0; i < 2; i++) {
-		uint16 const probe = test_write_until_probe(&c, sizeof test_data, 1);
+	for (int i = 0; i < TEST_MTU_PROBE_TRIES; i++) {
+		(void)test_write_until_probe(&c, sizeof test_data, 1);
 		test_expect(test_dontfrag_len == (size_t)reported, "black hole, reported ceiling probe %d (%zu)", i + 1,
 			test_dontfrag_len);
-		uint16 const last = test_seq_of(test_sent);
-		test_conn_sack_lost(&c, probe);
-		test_now_ms += 10;
-		test_conn_ack(&c, last);
+		test_lose_probe_sack(&c);
 	}
 	test_expect_mtu("black hole, reported ceiling lost twice", peer, "PROBE-RESEND", floor, reported - 1, -1);
 	utp_destroy(c.ctx);
@@ -179,17 +178,49 @@ static void check_held_packet(const struct test_peer *peer)
 	utp_destroy(c.ctx);
 }
 
+// The same packet, held when the host's MTU drops below the floor and the
+// 30-minute search reads it.
+static void check_held_packet_host_mtu(const struct test_peer *peer)
+{
+	struct test_conn c = test_done_at_ceiling(peer);
+	size_t const tail = 1200;
+	// one full packet, and a tail that Nagle holds
+	(void)utp_write(c.s, test_data, (size_t)(1452 - TEST_HEADER) + tail);
+	test_udp_mtu = 1000;
+	test_now_ms += 31 * 60 * 1000;
+	size_t const probes = test_dontfrag_count;
+	(void)test_ack_old_packets(&c);
+	test_expect_mtu("host MTU drop", peer, "RESET", 1000, 1000, 1000);
+	test_expect(test_dontfrag_count == probes && test_fragment_count == 1 && test_fragment_len == TEST_HEADER + tail,
+		"host MTU drop %s: the held packet goes fragment-OK (%zu bytes)", peer->name, test_fragment_len);
+	utp_destroy(c.ctx);
+}
+
+// SYNs that get no answer say nothing about the path's MTU.
+static void check_lost_syns(const struct test_peer *peer)
+{
+	utp_context *ctx = test_context(1452);
+	test_track(ctx);
+	struct test_conn c = { .ctx = ctx, .s = test_connect(ctx, peer), .peer = peer };
+	lose_all(&c, 0, 3);
+	test_expect(test_error == UTP_ETIMEDOUT && !test_last_mtu("BLACK-HOLE").seen,
+		"lost SYNs %s: the connection times out, no black hole (error %d)", peer->name, test_error);
+	utp_destroy(ctx);
+}
+
 static void check_all(const struct test_peer *peer)
 {
 	int const floor = test_family_floor(peer);
 	check_black_hole(peer, floor);
 	check_small_packets(peer, floor);
+	check_lost_syns(peer);
 	check_outage(peer);
 	check_still_times_out(peer);
 	check_below_family_floor(peer);
 	check_reported_ceiling(peer, floor);
 	check_lone_probe(peer);
 	check_held_packet(peer);
+	check_held_packet_host_mtu(peer);
 }
 
 int main(void)

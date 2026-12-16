@@ -92,6 +92,25 @@ static void check_clock_back(void)
 	utp_destroy(c.ctx);
 }
 
+// A timeout marks the whole flight lost but resends only the oldest packet.
+// The ACK that answers that resend also acks the next one, sent once 3 s
+// before: its time includes the outage, so it gives no sample.
+static void check_timed_out_flight(void)
+{
+	// test_conn_grow() acks 10 ms after sending
+	struct test_conn c = test_connected(&test_ipv4, 1452, 10, 0x1001);
+	test_conn_grow(&c, 2);
+	uint16 first;
+	size_t const n = test_conn_fill(&c, &first);
+	test_expect(n >= 2, "2 packets in flight, got %zu", n);
+	test_now_ms += 3000;
+	utp_check_timeouts(c.ctx);
+	test_now_ms += 10;
+	test_conn_ack(&c, (uint16)(first + 1));
+	test_expect(rtt_of(c.s) == 10000, "rtt after a timed-out flight: 10000 us, got %ld", rtt_of(c.s));
+	utp_destroy(c.ctx);
+}
+
 static int max_delay_sample;
 static uint64 on_delay_sample(utp_callback_arguments *a)
 {
@@ -131,5 +150,6 @@ int main(void)
 	check_rtt_at_connect();
 	check_delay_sample_drift();
 	check_clock_back();
+	check_timed_out_flight();
 	return test_result();
 }

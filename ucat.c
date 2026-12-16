@@ -546,14 +546,16 @@ void handle_icmp(void)
 			// "Node that generated the error"
 			icmp_addr = (struct sockaddr *) SO_EE_OFFENDER(e);
 			v6 = icmp_addr->sa_family == AF_INET6;
-
-			if (icmp_addr->sa_family != AF_INET && !v6) {
-				debug("ICMP's address family is %d, not AF_INET or AF_INET6?\n", icmp_addr->sa_family);
-				continue;
-			}
 			icmp_addr_len = v6 ? sizeof(struct sockaddr_in6) : sizeof(struct sockaddr_in);
 
-			if ((v6 ? ((struct sockaddr_in6 *) icmp_addr)->sin6_port : ((struct sockaddr_in *) icmp_addr)->sin_port) != 0) {
+			if (icmp_addr->sa_family == AF_UNSPEC) {
+				// the kernel does not know the sender
+				icmp_addr = NULL;
+				icmp_addr_len = 0;
+			} else if (icmp_addr->sa_family != AF_INET && !v6) {
+				debug("ICMP's address family is %d, not AF_INET or AF_INET6?\n", icmp_addr->sa_family);
+				continue;
+			} else if ((v6 ? ((struct sockaddr_in6 *) icmp_addr)->sin6_port : ((struct sockaddr_in *) icmp_addr)->sin_port) != 0) {
 				debug("ICMP's 'port' is not 0?\n");
 				continue;
 			}
@@ -572,10 +574,10 @@ void handle_icmp(void)
 				hexdump(vec_buf, len);
 
 			debug("ICMP type %d, code %d, info %u\n", e->ee_type, e->ee_code, e->ee_info);
-			debug("ICMP from %s\n", addr_str(icmp_addr));
+			debug("ICMP from %s\n", icmp_addr ? addr_str(icmp_addr) : "an unknown sender");
 			utp_icmp_report const report = { vec_buf, (size_t)len, (struct sockaddr *)&remote, msg.msg_namelen,
 				icmp_addr, icmp_addr_len,
-				UTP_ICMP_OFFENDER | (e->ee_origin == SO_EE_ORIGIN_ICMP6 ? UTP_ICMP_V6 : 0),
+				e->ee_origin == SO_EE_ORIGIN_ICMP6 ? UTP_ICMP_V6 : 0,
 				e->ee_type, e->ee_code, e->ee_info };
 			utp_process_icmp(ctx, &report);
 		}

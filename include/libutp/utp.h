@@ -188,7 +188,8 @@ typedef struct {
 	uint32 mtu_probes_lost;	// MTU probes lost: a timeout, duplicate ACKs or a resend found them missing,
 				// or an ICMP report quoted them
 	uint32 icmp_too_big;	// ICMP "fragmentation needed" or "packet too big" reports for this
-				// connection, passed to utp_process_icmp_fragmentation()
+				// connection: each one passed to utp_process_icmp_fragmentation(), and each
+				// one about a packet in flight passed to utp_process_icmp()
 	// Where the time went since the first utp_write(), in ms, up to the
 	// clock libutp read last:
 	uint32 cwnd_limited_ms;	// data waited for the send window: the congestion window,
@@ -212,7 +213,6 @@ struct utp_iovec {
 // utp_icmp_report.flags
 enum {
 	UTP_ICMP_V6 = 1 << 0,	// type and code are ICMPv6 numbers, else ICMPv4
-	UTP_ICMP_OFFENDER = 1 << 1,	// offender is set
 };
 
 // An ICMP or ICMPv6 error report on the UDP socket, as the host reads it
@@ -222,7 +222,8 @@ typedef struct {
 	size_t len;
 	const struct sockaddr *to;	// our packet's destination
 	socklen_t tolen;
-	const struct sockaddr *offender;	// the report's sender (Linux: SO_EE_OFFENDER), with UTP_ICMP_OFFENDER
+	const struct sockaddr *offender;	// the report's sender (Linux: SO_EE_OFFENDER); NULL or
+									// an address not AF_INET or AF_INET6 if unknown
 	socklen_t offenderlen;
 	uint32 flags;				// UTP_ICMP_*
 	uint8 type, code;

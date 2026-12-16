@@ -1,0 +1,188 @@
+# Cases for mtusim-regress.py.
+#
+# A case is a map of the fields below. Anchors (&name) and merge keys
+# (<<: *name) share parts between cases. `matrix:` makes one case per
+# combination of its lists; the values go into the name.
+#
+#   family:         ipv4 | ipv6                                     (-6)
+#   host_mtu:       UDP payload UTP_GET_UDP_MTU returns             (-u)
+#   host_change:    {at: ms, mtu: N}: the same from `at` on         (-U)
+#   path_mtu:       IP MTU of the path from A to B                  (-p)
+#   path_change:    {at: ms, mtu: N}                                (-P)
+#   icmp:           report a dropped DF datagram by ICMP            (-i)
+#   icmp_loss:      drop each ICMP report with this probability     (-I)
+#   df_all:         A sets DF on every datagram (IP_PMTUDISC_DO)    (-D)
+#   drop_fragments: drop a non-DF datagram over the path MTU        (-F)
+#   drop_data:      drop A's Nth DATA packet once                   (-d)
+#   delay:          one-way delay, ms                               (-r)
+#   jitter:         0 to this many ms more delay; reorders          (-J)
+#   ack_loss:       drop each B -> A packet with this probability   (-A)
+#   traffic:        {start: bytes, run: ms,                         (-b, -t)
+#                    write: {at: ms, bytes: N, every: ms}}          (-w, -W)
+#   loss:           list of {rate: R, burst: B}, one set of seeds   (-L)
+#                   each; a run without loss is always added
+#   seeds:          {fast: N, full: N}: in place of the global ones
+#   expect:         {first: N, last: N}: UDP payload the path carries
+#                   before and after the changes. Default: worked out
+#                   from family, host_mtu and path_mtu.
+#   ignore:         checks not to make (see mtusim-regress.py)
+
+seeds: {fast: 12, full: 300}
+
+limits:
+  # Fraction of a case's runs that may newly end low or never finish, or
+  # newly lose track of a probe, before it counts as a regression. Same
+  # seeds in both builds, so a difference is real, but a wanted change
+  # can move a few seeds either way: 0.09 is 1 run of 12, 27 of 300.
+  count_slack: 0.09
+  # How much less data B may get in all a case's runs, as a fraction of the
+  # base's
+  received: 0.05
+  # How much the probes per MiB B got may grow, as a fraction of the base's
+  probes_per_mib: 0.10
+  # With a base that does not print the bytes B got: how much the median
+  # number of probes per run may grow
+  probes: 1
+  # How much the median time to the first finished search may grow, as a
+  # fraction of the base's
+  done_ms: 0.10
+
+# ---- Parts to share ------------------------------------------------------
+
+traffic:
+  # 4 MB at the start, 1 MB at 150 s
+  bulk: &bulk {start: 4000000, run: 200000, write: {at: 150000, bytes: 1000000}}
+  # 1 MB, then 1 MB just after the path changes at 3 s
+  after_change: &after_change {start: 1000000, run: 60000, write: {at: 3500, bytes: 1000000}}
+  # 50 kB a second: the window stays small, so the probe goes out alone
+  trickle: &trickle {start: 20000, run: 60000, write: {at: 1000, bytes: 50000, every: 1000}}
+  # Less than one probe's worth of data after the handshake
+  tiny: &tiny {start: 2000, run: 20000}
+  # Past the 30-minute search restart
+  long: &long {start: 1000000, run: 1950000, write: {at: 1000, bytes: 50000, every: 1000}}
+
+loss:
+  standard: &standard [{rate: 0.01}, {rate: 0.05}, {rate: 0.05, burst: 3}]
+  light: &light [{rate: 0.02}]
+  heavy: &heavy [{rate: 0.10}, {rate: 0.05, burst: 10}, {rate: 0.20}]
+
+links:
+  v4: &v4 {family: ipv4, host_mtu: 1472, path_mtu: 1500, traffic: *bulk, loss: *standard}
+  v6: &v6 {family: ipv6, host_mtu: 1452, path_mtu: 1500, traffic: *bulk, loss: *standard}
+  # A path that drops packets over 1300 bytes from 3 s on
+  narrows: &narrows {path_change: {at: 3000, mtu: 1300}, traffic: *after_change}
+  # Everything at once on a narrow path
+  chaos: &chaos {path_mtu: 1400, icmp: true, icmp_loss: 0.5, jitter: 20, ack_loss: 0.05,
+                 delay: 40, loss: [{rate: 0.05, burst: 3}, {rate: 0.10}]}
+
+# ---- Cases ---------------------------------------------------------------
+
+cases:
+  # Common link MTUs: Ethernet, PPPoE, GRE, VXLAN, WireGuard, IPsec,
+  # DS-Lite, the IPv6 minimum
+  - name: path
+    <<: *v4
+    loss: *light
+    matrix:
+      family: [ipv4, ipv6]
+      path_mtu: [1500, 1492, 1476, 1450, 1420, 1400, 1380, 1280]
+      icmp: [false, true]
+  # An old 1006-byte link: below 1232, so IPv4 only
+  - {name: path-1006, <<: *v4, path_mtu: 1006, loss: *light, matrix: {icmp: [false, true]}}
+
+  - {name: ethernet, <<: *v4}
+  - {name: ethernet, <<: *v6}
+  - {name: narrow, <<: *v4, path_mtu: 1400}
+  - {name: narrow, <<: *v6, path_mtu: 1400}
+  - {name: narrow-icmp, <<: *v4, path_mtu: 1400, icmp: true}
+  - {name: narrow-icmp, <<: *v6, path_mtu: 1400, icmp: true}
+  - {name: narrow-heavy-loss, <<: *v4, path_mtu: 1400, loss: *heavy}
+  - {name: narrow-heavy-loss-icmp, <<: *v6, path_mtu: 1400, icmp: true, loss: *heavy}
+
+  # A host with a jumbo-frame interface behind a 1500-byte path, and a
+  # jumbo path end to end
+  - {name: jumbo-host, <<: *v4, host_mtu: 8972}
+  - {name: jumbo-host-icmp, <<: *v4, host_mtu: 8972, icmp: true}
+  - {name: jumbo-host-icmp, <<: *v6, host_mtu: 8952, icmp: true}
+  - {name: jumbo-path, <<: *v4, host_mtu: 8972, path_mtu: 9000}
+
+  # Lost ACKs: a probe's ACK can go missing while the probe got through
+  - name: ack-loss
+    <<: *v4
+    path_mtu: 1400
+    matrix: {ack_loss: [0.05, 0.20], icmp: [false, true]}
+
+  # Reordering: a probe overtaken by later packets must not count as lost
+  - name: reorder
+    <<: *v4
+    path_mtu: 1400
+    matrix: {jitter: [10, 50], icmp: [false, true]}
+
+  # Rate-limited ICMP: most reports never come
+  - name: icmp-loss
+    <<: *v6
+    path_mtu: 1400
+    icmp: true
+    matrix: {icmp_loss: [0.5, 0.9, 1.0]}
+
+  # Round-trip time from LAN to satellite
+  - name: rtt
+    <<: *v4
+    path_mtu: 1400
+    matrix: {delay: [1, 40, 150, 300], icmp: [false, true]}
+
+  # The first probe, or a packet after it, is lost once
+  - name: drop-early
+    <<: *v4
+    path_mtu: 1400
+    loss: []
+    matrix: {drop_data: [1, 2, 3, 4]}
+
+  # App-limited senders
+  - {name: trickle, <<: *v4, path_mtu: 1400, traffic: *trickle}
+  - {name: trickle-icmp, <<: *v6, path_mtu: 1400, icmp: true, traffic: *trickle}
+  - {name: tiny, <<: *v4, path_mtu: 1400, traffic: *tiny, ignore: [undone]}
+
+  # The path narrows to 1300 bytes at 3 s. With df_all the host fragments
+  # nothing, so without ICMP libutp must find the black hole. With df_all
+  # mtusim counts every DATA packet as a probe: `lost` means nothing.
+  - {name: black-hole, <<: [*narrows, *v4], df_all: true, ignore: [lost]}
+  - {name: black-hole, <<: [*narrows, *v6], df_all: true, ignore: [lost]}
+  - {name: black-hole-heavy-loss, <<: [*narrows, *v4], df_all: true, loss: *heavy, ignore: [lost]}
+  - {name: path-drop-icmp, <<: [*narrows, *v4], df_all: true, icmp: true, ignore: [lost]}
+  - {name: path-drop-icmp-lossy, <<: [*narrows, *v6], df_all: true, icmp: true, icmp_loss: 0.5,
+     ignore: [lost]}
+
+  # A path that drops fragments: a narrow path from the start must not
+  # stall the connection
+  - {name: no-fragments, <<: *v4, path_mtu: 1400, drop_fragments: true}
+
+  - {name: chaos, <<: [*chaos, *v4]}
+  - {name: chaos, <<: [*chaos, *v6]}
+
+  # Past the 30-minute restart: the path widens at 5 s and the restart
+  # finds it; the path narrows at 25 min and ICMP reports it (df_all: a
+  # fragmented packet reports nothing); the route to B changes at 25 min
+  # and the restart finds it
+  - name: path-widens
+    <<: *v4
+    path_mtu: 1400
+    path_change: {at: 5000, mtu: 1500}
+    traffic: *long
+    loss: [{rate: 0.05}]
+    seeds: {fast: 2, full: 30}
+  - name: path-narrows-late
+    <<: *v4
+    path_change: {at: 1500000, mtu: 1400}
+    icmp: true
+    df_all: true
+    ignore: [lost]
+    traffic: *long
+    loss: [{rate: 0.05}]
+    seeds: {fast: 2, full: 30}
+  - name: route-change
+    <<: *v4
+    host_change: {at: 1500000, mtu: 1400}
+    traffic: *long
+    loss: [{rate: 0.05}]
+    seeds: {fast: 2, full: 30}

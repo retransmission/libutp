@@ -358,44 +358,45 @@ static void check_soft_option(const struct test_peer *peer)
 	utp_destroy(c.ctx);
 }
 
-// The sender of a report: the peer's own address with port 0, or with
-// `other` set, a router on the path.
+// The sender of a report: the peer's own address with port 0, with `other`
+// 1 a router on the path, with 2 none the host knows (AF_UNSPEC).
 static struct sockaddr_storage offender_of(const struct test_peer *peer, int other)
 {
 	struct sockaddr_storage offender = peer->ss;
 	if (offender.ss_family == AF_INET) {
 		struct sockaddr_in *sin = (struct sockaddr_in *)&offender;
 		sin->sin_port = 0;
-		if (other) sin->sin_addr.s_addr ^= htonl(1);
+		if (other == 1) sin->sin_addr.s_addr ^= htonl(1);
 	} else {
 		struct sockaddr_in6 *sin6 = (struct sockaddr_in6 *)&offender;
 		sin6->sin6_port = 0;
-		if (other) sin6->sin6_addr.s6_addr[15] ^= 1;
+		if (other == 1) sin6->sin6_addr.s6_addr[15] ^= 1;
 	}
+	if (other == 2) offender.ss_family = AF_UNSPEC;
 	return offender;
 }
 
-// Port unreachable quoting `pkt`, sent by the peer or, with `other`, a router.
+// Port unreachable quoting `pkt`, sent by offender_of(peer, other).
 static int port_unreachable_from(utp_context *ctx, const struct test_peer *peer, const byte *pkt, int other)
 {
 	struct sockaddr_storage const offender = offender_of(peer, other);
 	utp_icmp_report report = make_report(peer, pkt, TEST_HEADER, port_unreachable(peer), 0);
 	report.offender = (const struct sockaddr *)&offender;
 	report.offenderlen = peer->len;
-	report.flags |= UTP_ICMP_OFFENDER;
 	return utp_process_icmp(ctx, &report);
 }
 
-// Port unreachable on an open connection, from the peer or a router.
+// Port unreachable on an open connection, from the peer, a router or an
+// unknown sender, which may be the peer.
 static void check_offender_is(const struct test_peer *peer, int other)
 {
-	const char *const name = other ? "router" : "peer";
+	const char *const name = other == 1 ? "router" : other == 2 ? "unknown" : "peer";
 	struct test_conn c = test_connected(peer, 1452, 0, 1000);
 	byte pkt[TEST_HEADER];
 	in_flight(&c, pkt);
 	test_expect(port_unreachable_from(c.ctx, peer, pkt, other) == 1, "offender %s %s: recognised", name,
 		peer->name);
-	if (other) {
+	if (other == 1) {
 		test_expect(test_error == -1 && still_reads(&c), "offender %s %s: error %d, want none and still open",
 			name, peer->name, test_error);
 		test_expect(logged(": hard, not from the peer, ignored"), "offender %s %s: logged \"%s\"", name,
@@ -411,6 +412,7 @@ static void check_offender(const struct test_peer *peer)
 {
 	check_offender_is(peer, 0);
 	check_offender_is(peer, 1);
+	check_offender_is(peer, 2);
 }
 
 static struct icmp_report host_unreachable(const struct test_peer *peer)

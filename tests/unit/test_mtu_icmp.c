@@ -40,14 +40,11 @@ static void check_after_ceiling(const struct test_peer *peer, uint16 next_hop_mt
 static void check_one_above_common(const struct test_peer *peer, uint16 next_hop_mtu, int payload)
 {
 	struct test_conn c = report_after_ceiling(peer, next_hop_mtu);
-	for (int i = 0; i < 2; i++) {
-		uint16 const probe = test_write_until_probe(&c, sizeof test_data, 1);
+	for (int i = 0; i < TEST_MTU_PROBE_TRIES; i++) {
+		(void)test_write_until_probe(&c, sizeof test_data, 1);
 		test_expect(test_dontfrag_len == (size_t)payload, "icmp one above %s: probe %d is %d bytes (got %zu)",
 			peer->name, i + 1, payload, test_dontfrag_len);
-		uint16 const last = test_seq_of(test_sent);
-		test_conn_sack_lost(&c, probe);
-		test_now_ms += 10;
-		test_conn_ack(&c, last);
+		test_lose_probe_sack(&c);
 	}
 	(void)test_write_until_probe(&c, sizeof test_data, 1);
 	test_expect(test_dontfrag_len == (size_t)payload - 1, "icmp one above %s: then a %d-byte probe (got %zu)",
