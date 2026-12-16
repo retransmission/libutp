@@ -33,6 +33,11 @@
  *                 (burst, default 1)
  *     -s SEED     seed for -L (default 1)
  *     -W MS       repeat the -w write every MS ms
+ *     -A R        drop each B -> A packet (ACK) with probability R
+ *     -I R        drop each ICMP report with probability R
+ *     -J MS       add 0 to MS ms of delay to each packet: the link reorders
+ * -A, -I and -J each draw from their own stream, seeded by -s, so adding one
+ * does not change which packets -L drops.
  * The last line, "stats:", sums up the MTU search for scripts.
  *
  * Built with the tests, as <build>/tests/mtusim/mtusim; runs.sh repeats it
@@ -74,6 +79,9 @@ static int loss_burst = 1, burst_left;
 static uint64 burst_ms; // a burst drops only packets sent within 1 ms of its first
 static long seed = 1;
 static uint64 write_every; // -W: repeat the -w write every this many ms
+static double ack_loss, icmp_loss; // -A, -I
+static uint64 jitter_ms; // -J
+static unsigned short ack_rng[3], icmp_rng[3], jitter_rng[3];
 static size_t writes2; // -w writes so far
 // DF DATA packets that reached B, MTU [ACK] lines, the first [DONE]
 static size_t probes_delivered, probe_acks;
@@ -154,6 +162,7 @@ static uint64 on_sendto(utp_callback_arguments *a)
 	long const ip_len = (long)a->len + ip_overhead();
 	int const big = from_a && ip_len > cur_path_mtu();
 	int drop = from_a && type == 0 && ++data_a == drop_at;
+	if (!from_a && ack_loss > 0 && erand48(ack_rng) < ack_loss) drop = 1;
 	if (from_a && type == 0 && !drop && loss_rate > 0) {
 		if (burst_left > 0 && now_ms - burst_ms <= 1) { burst_left--; drop = 1; }
 		else if (drand48() < loss_rate) { burst_left = loss_burst - 1; burst_ms = now_ms; drop = 1; }
@@ -196,10 +205,11 @@ static uint64 on_sendto(utp_callback_arguments *a)
 		from_a ? "A -> B" : "B -> A", type_name(type), (unsigned)(a->buf[16] << 8 | a->buf[17]),
 		ack_nr, a->len, ip_len, df ? " DF" : "   ", a->len - hdr, pad, sack, note);
 	if (!drop && from_a && type == 0 && df) probes_delivered++;
+	uint64 const delay = DELAY_MS + (jitter_ms ? (uint64)(erand48(jitter_rng) * (double)(jitter_ms + 1)) : 0);
 	if (!drop)
-		enqueue(from_a, a->buf, a->len, 0, DELAY_MS);
-	else if (big && df && icmp)
-		enqueue(0, a->buf, a->len, (int)cur_path_mtu(), DELAY_MS);
+		enqueue(from_a, a->buf, a->len, 0, delay);
+	else if (big && df && icmp && !(icmp_loss > 0 && erand48(icmp_rng) < icmp_loss))
+		enqueue(0, a->buf, a->len, (int)cur_path_mtu(), delay);
 	return 0;
 }
 
@@ -295,7 +305,7 @@ static void set_addr(struct sockaddr_storage *s, const char *ip)
 int main(int argc, char **argv)
 {
 	int loopback = 0, opt;
-	while ((opt = getopt(argc, argv, "6lu:U:p:P:iFDd:b:w:t:r:qL:s:W:")) != -1) {
+	while ((opt = getopt(argc, argv, "6lu:U:p:P:iFDd:b:w:t:r:qL:s:W:A:I:J:")) != -1) {
 		switch (opt) {
 		case '6': ipv6 = 1; break;
 		case 'l': loopback = 1; break;
@@ -315,6 +325,9 @@ int main(int argc, char **argv)
 		case 'L': { char *e; loss_rate = strtod(optarg, &e); if (*e == ':') loss_burst = atoi(e + 1); break; }
 		case 's': seed = atol(optarg); break;
 		case 'W': write_every = strtoull(optarg, NULL, 0); break;
+		case 'A': ack_loss = strtod(optarg, NULL); break;
+		case 'I': icmp_loss = strtod(optarg, NULL); break;
+		case 'J': jitter_ms = strtoull(optarg, NULL, 0); break;
 		default: return 2;
 		}
 	}
@@ -322,6 +335,12 @@ int main(int argc, char **argv)
 	if (total2 == 0) write2_at = (uint64)-1;
 	memset(payload, 0x5a, sizeof payload);
 	srand48(seed);
+	for (int i = 0; i < 3; i++) {
+		// One stream per option; the constants only keep the three apart.
+		ack_rng[i] = (unsigned short)(seed * 3 + i + 0x1000);
+		icmp_rng[i] = (unsigned short)(seed * 3 + i + 0x2000);
+		jitter_rng[i] = (unsigned short)(seed * 3 + i + 0x3000);
+	}
 	pcap = fopen(argv[optind], "wb");
 	if (pcap == NULL) return 1;
 	uint32 const hdr[6] = { 0xa1b2c3d4, 0x00040002, 0, 0, 65535, 101 };
@@ -349,7 +368,7 @@ int main(int argc, char **argv)
 		}
 		for (int i = 0; i < nq;) {
 			if (queue[i].due > now_ms) { i++; continue; }
-			// Keep send order: the link does not reorder.
+			// Keep send order: without -J the link does not reorder.
 			struct pkt p = queue[i];
 			memmove(&queue[i], &queue[i + 1], (size_t)(--nq - i) * sizeof queue[0]);
 			if (p.icmp_mtu) {
