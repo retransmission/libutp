@@ -575,7 +575,7 @@ void handle_icmp(void)
 			debug("ICMP from %s\n", addr_str(icmp_addr));
 			utp_icmp_report const report = { vec_buf, (size_t)len, (struct sockaddr *)&remote, msg.msg_namelen,
 				icmp_addr, icmp_addr_len,
-				UTP_ICMP_OFFENDER | (e->ee_origin == SO_EE_ORIGIN_ICMP6 ? UTP_ICMP_V6 : 0),
+				e->ee_origin == SO_EE_ORIGIN_ICMP6 ? UTP_ICMP_V6 : 0,
 				e->ee_type, e->ee_code, e->ee_info };
 			utp_process_icmp(ctx, &report);
 		}

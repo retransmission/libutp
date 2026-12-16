@@ -213,7 +213,6 @@ struct utp_iovec {
 // utp_icmp_report.flags
 enum {
 	UTP_ICMP_V6 = 1 << 0,	// type and code are ICMPv6 numbers, else ICMPv4
-	UTP_ICMP_OFFENDER = 1 << 1,	// offender is set
 };
 
 // An ICMP or ICMPv6 error report on the UDP socket, as the host reads it
@@ -223,7 +222,8 @@ typedef struct {
 	size_t len;
 	const struct sockaddr *to;	// our packet's destination
 	socklen_t tolen;
-	const struct sockaddr *offender;	// the report's sender (Linux: SO_EE_OFFENDER), with UTP_ICMP_OFFENDER
+	const struct sockaddr *offender;	// the report's sender (Linux: SO_EE_OFFENDER); NULL or
+									// an address not AF_INET or AF_INET6 if unknown
 	socklen_t offenderlen;
 	uint32 flags;				// UTP_ICMP_*
 	uint8 type, code;

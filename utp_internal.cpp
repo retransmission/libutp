@@ -3986,10 +3986,14 @@ static int icmp_error_code(bool v6, uint8 type, uint8 code, bool refused)
 
 // Port or protocol unreachable comes from the peer's host, or from the NAT
 // in front of it, which has the peer's address. From another node, it is
-// not about the peer.
+// not about the peer. With no AF_INET or AF_INET6 address, the sender is
+// not known.
 static bool icmp_from_peer(const UTPSocket *conn, const utp_icmp_report *r)
 {
-	if (!(r->flags & UTP_ICMP_OFFENDER)) return true;
+	const struct sockaddr *o = r->offender;
+	if (!o || !((o->sa_family == AF_INET && r->offenderlen >= (socklen_t)sizeof(sockaddr_in))
+			|| (o->sa_family == AF_INET6 && r->offenderlen >= (socklen_t)sizeof(sockaddr_in6))))
+		return true;
 	const PackedSockAddr offender((const SOCKADDR_STORAGE*)r->offender, r->offenderlen);
 	return memcmp(&offender._in, &conn->addr._in, sizeof offender._in) == 0;
 }
