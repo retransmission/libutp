@@ -755,6 +755,7 @@ struct UTPSocket {
 	void mtu_search_update();
 	void mtu_probe_lost();
 	void mtu_probe_mark_lost();
+	bool mtu_packet_lost(OutgoingPacket *pkt, const char *tag);
 	bool mtu_timeout();
 	void mtu_reset(uint32 max_ceiling = UINT32_MAX);
 	void mtu_search_from_ceiling(uint32 grid_floor, bool reported);
@@ -1127,12 +1128,9 @@ void UTPSocket::send_packet(OutgoingPacket *pkt)
 		mtu_reset();
 	}
 
-	if (pkt->transmissions > 0 && pkt == mtu_probe) {
-		// The probe is being resent, so it was lost. Its resend is
-		// unpadded, and an ACK of it must not confirm the probe's size
-		mtu_probe_lost();
-		mtu_log("PROBE-RESEND");
-	}
+	// The probe's resend is unpadded, and an ACK of it must not confirm the
+	// probe's size
+	if (pkt->transmissions > 0) mtu_packet_lost(pkt, "PROBE-RESEND");
 	size_t const probe_size = mtu_probe_size_for(pkt);
 	if (probe_size != 0) {
 		// mtu_probe_size_wanted() probes no size above the ceiling
@@ -1782,22 +1780,15 @@ bool UTPSocket::mtu_timeout()
 		if (p == NULL) acked = true;
 		else if (p->transmissions > 0) unacked = true;
 	}
-	OutgoingPacket const *first = (OutgoingPacket*)outbuf.get(oldest);
-	bool const probe_lost = mtu_probe != NULL && first == mtu_probe
-		&& (acked || !unacked);
-	if (probe_lost) {
-		mtu_probe_lost();
-		mtu_log("PROBE-TIMEOUT");
-	}
+	OutgoingPacket *first = (OutgoingPacket*)outbuf.get(oldest);
 	// A probe lost for its size says nothing about congestion (RFC
 	// 8899, section 3). To accelerate the binary search for the MTU,
 	// resend immediately and don't reset the window size. Not when
 	// its unpadded resend is lost too, or when other packets timed
 	// out with it: that loss is congestion's
-	bool const ignore_loss = first != NULL && first->lost_for_size
-		&& first->transmissions == 1 && !unacked;
-	// we dropepd the probe, clear these fields to
-	// allow us to send a new one
+	bool const ignore_loss = first != NULL && (acked || !unacked)
+		&& mtu_packet_lost(first, "PROBE-TIMEOUT") && !unacked;
+	// we dropped the probe: allow a new one
 	mtu_probe = NULL;
 	log(UTP_LOG_MTU, "MTU [TIMEOUT]");
 
@@ -1824,6 +1815,18 @@ bool UTPSocket::mtu_timeout()
 void UTPSocket::mtu_probe_mark_lost()
 {
 	mtu_probe->lost_for_size = true;
+}
+
+// `pkt`, sent before, was lost. If it is the probe, count the loss and log
+// `tag`. Returns whether it was lost for its size, as a probe, and not
+// resent since: no sign of congestion (RFC 8899, section 3).
+bool UTPSocket::mtu_packet_lost(OutgoingPacket *pkt, const char *tag)
+{
+	if (pkt == mtu_probe) {
+		mtu_probe_lost();
+		mtu_log(tag);
+	}
+	return pkt->transmissions == 1 && pkt->lost_for_size;
 }
 
 // The probe was lost: probe its size again, or lower the ceiling below it
@@ -2240,11 +2243,8 @@ void UTPSocket::selective_ack(uint base, const byte *mask, byte len, uint64 now)
 		// used in parse_log.py
 		log(UTP_LOG_NORMAL, "Packet %u lost. Resending", v);
 
-		// On Loss. A probe lost the first time was most likely too big: no
-		// congestion response for it (RFC 8899, section 3)
-		bool const probe_lost_first_time = pkt->transmissions == 1 && v != 0
-			&& (pkt == mtu_probe || pkt->lost_for_size);
-		if (!probe_lost_first_time)
+		// On Loss
+		if (!mtu_packet_lost(pkt, "PROBE-RESEND"))
 			back_off = true;
 
 		++_stats.rexmit;
@@ -2582,11 +2582,9 @@ size_t utp_process_incoming(UTPSocket *conn, const byte *packet, size_t len, boo
 			// It's likely that the probe was rejected due to its size, but we haven't got an
 			// ICMP report back yet. Duplicate ACKs of an older packet say nothing about the
 			// probe: its own ACK, duplicate ACKs or timeout settle it
-			if (conn->duplicate_ack == DUPLICATE_ACKS_BEFORE_RESEND && conn->mtu_probe != NULL
-				&& conn->outbuf.get(pk_ack_nr + 1) == conn->mtu_probe) {
-				conn->mtu_probe_lost();
-				conn->mtu_log("DUPACK");
-			}
+			OutgoingPacket *oldest = (OutgoingPacket*)conn->outbuf.get(pk_ack_nr + 1);
+			if (conn->duplicate_ack == DUPLICATE_ACKS_BEFORE_RESEND && oldest != NULL)
+				conn->mtu_packet_lost(oldest, "DUPACK");
 		} else {
 			conn->duplicate_ack = 0;
 		}
