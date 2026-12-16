@@ -283,6 +283,8 @@ struct OutgoingPacket {
 	// sent as an MTU probe and counted lost for its size: resending it is
 	// not a response to congestion
 	bool lost_for_size:1;
+	// the padded size it went out at as an MTU probe, or 0
+	uint32 probe_size;
 	// Bytes that data can hold.
 	size_t capacity;
 	byte data[1];
@@ -667,10 +669,9 @@ struct UTPSocket {
 	// to get through, and the size of every new packet. last is the size
 	// of the next probe
 	uint32 mtu_ceiling, mtu_floor, mtu_last;
-	// we only ever have a single probe in flight at any given time.
-	// this is the sequence number of that probe, and the size of
-	// that packet
-	uint32 mtu_probe_seq, mtu_probe_size;
+	// we only ever have a single probe in flight at any given time: this
+	// packet, or NULL. ack_packet() clears it before it frees the packet
+	OutgoingPacket *mtu_probe;
 	// probes lost in a row at mtu_probe_losses_size or less
 	uint32 mtu_probe_losses, mtu_probe_losses_size;
 	// the ceiling needs no probe before the search ends (mtu_probe_lost())
@@ -1126,8 +1127,7 @@ void UTPSocket::send_packet(OutgoingPacket *pkt)
 		mtu_reset();
 	}
 
-	uint16 const pkt_seq_nr = p1->seq_nr;
-	if (pkt->transmissions > 0 && mtu_probe_seq != 0 && pkt_seq_nr == mtu_probe_seq) {
+	if (pkt->transmissions > 0 && pkt == mtu_probe) {
 		// The probe is being resent, so it was lost. Its resend is
 		// unpadded, and an ACK of it must not confirm the probe's size
 		mtu_probe_lost();
@@ -1137,11 +1137,11 @@ void UTPSocket::send_packet(OutgoingPacket *pkt)
 	if (probe_size != 0) {
 		// mtu_probe_size_wanted() probes no size above the ceiling
 		assert(probe_size <= mtu_ceiling);
-		mtu_probe_seq = pkt_seq_nr;
-		mtu_probe_size = (uint32)probe_size;
+		mtu_probe = pkt;
+		pkt->probe_size = (uint32)probe_size;
 		++_stats.mtu_probes;
 		log(UTP_LOG_MTU, "MTU [PROBE] floor:%d ceiling:%d current:%d"
-			, mtu_floor, mtu_ceiling, mtu_probe_size);
+			, mtu_floor, mtu_ceiling, pkt->probe_size);
 	}
 
 	pkt->transmissions++;
@@ -1158,17 +1158,17 @@ void UTPSocket::send_packet(OutgoingPacket *pkt)
 	// The padding goes into a copy, so a resend of a lost probe goes out at
 	// the packet's own size and fits where the floor does.
 	size_t const header_size = get_header_size();
-	byte *probe = (byte*)malloc(mtu_probe_size);
+	byte *probe = (byte*)malloc(probe_size);
 	memcpy(probe, pkt->data, header_size);
 	// a data packet carries no extension (write_outgoing_packet()), and only
 	// data packets are probes (mtu_probe_size_for())
 	assert(((PacketFormatV1*)probe)->ext == 0);
 	((PacketFormatV1*)probe)->ext = UTP_EXT_BITS;
-	pkt->padding = mtu_probe_size - pkt->length;
+	pkt->padding = probe_size - pkt->length;
 	cur_window += pkt->padding;
 	byte *p = write_padding(probe + header_size, pkt->padding);
 	memcpy(p, pkt->data + header_size, pkt->length - header_size);
-	send_data(probe, mtu_probe_size, type, UTP_UDP_DONTFRAG);
+	send_data(probe, probe_size, type, UTP_UDP_DONTFRAG);
 	free(probe);
 	// send_data() counts the header as a payload packet's overhead
 	if (type == payload_bandwidth && ctx->callbacks[UTP_ON_OVERHEAD_STATISTICS])
@@ -1208,7 +1208,7 @@ size_t UTPSocket::mtu_probe_size_for(const OutgoingPacket *pkt) const
 // describes the rules.
 size_t UTPSocket::mtu_probe_size_wanted(size_t length, bool oldest) const
 {
-	if (mtu_floor >= mtu_ceiling || mtu_probe_seq != 0) return 0;
+	if (mtu_floor >= mtu_ceiling || mtu_probe != NULL) return 0;
 	// no probe fits: see the last check below
 	if (max_send() < length + PROBE_PADDING_MIN - get_header_size()) return 0;
 
@@ -1403,6 +1403,7 @@ void UTPSocket::write_outgoing_packet(size_t payload, uint flags, struct utp_iov
 			pkt->transmissions = 0;
 			pkt->need_resend = false;
 			pkt->lost_for_size = false;
+			pkt->probe_size = 0;
 		}
 
 		if (added) {
@@ -1708,7 +1709,7 @@ void UTPSocket::mtu_search_update()
 	assert(mtu_floor <= mtu_ceiling);
 
 	// enable a new probe to be sent
-	mtu_probe_seq = mtu_probe_size = 0;
+	mtu_probe = NULL;
 	mtu_probe_losses = 0;
 
 	// Binary search over the common sizes the floor can be padded to
@@ -1781,7 +1782,8 @@ bool UTPSocket::mtu_timeout()
 		if (p == NULL) acked = true;
 		else if (p->transmissions > 0) unacked = true;
 	}
-	bool const probe_lost = mtu_probe_seq != 0 && oldest == mtu_probe_seq
+	OutgoingPacket const *first = (OutgoingPacket*)outbuf.get(oldest);
+	bool const probe_lost = mtu_probe != NULL && first == mtu_probe
 		&& (acked || !unacked);
 	if (probe_lost) {
 		mtu_probe_lost();
@@ -1792,12 +1794,11 @@ bool UTPSocket::mtu_timeout()
 	// resend immediately and don't reset the window size. Not when
 	// its unpadded resend is lost too, or when other packets timed
 	// out with it: that loss is congestion's
-	OutgoingPacket const *first = (OutgoingPacket*)outbuf.get(oldest);
 	bool const ignore_loss = first != NULL && first->lost_for_size
 		&& first->transmissions == 1 && !unacked;
 	// we dropepd the probe, clear these fields to
 	// allow us to send a new one
-	mtu_probe_seq = mtu_probe_size = 0;
+	mtu_probe = NULL;
 	log(UTP_LOG_MTU, "MTU [TIMEOUT]");
 
 	// Packets larger than the family floor, yet no larger than the
@@ -1822,9 +1823,7 @@ bool UTPSocket::mtu_timeout()
 // before the first is resent must not clear the first one's
 void UTPSocket::mtu_probe_mark_lost()
 {
-	// acked and gone, the probe needs no mark
-	if (OutgoingPacket *pkt = (OutgoingPacket*)outbuf.get(mtu_probe_seq))
-		pkt->lost_for_size = true;
+	mtu_probe->lost_for_size = true;
 }
 
 // The probe was lost: probe its size again, or lower the ceiling below it
@@ -1838,12 +1837,12 @@ void UTPSocket::mtu_probe_lost()
 	mtu_probe_mark_lost();
 	// Losses count for the largest size lost in a row: a smaller probe, made
 	// to fit the window, says that size fails too. A larger one starts anew.
-	if (mtu_probe_losses == 0 || mtu_probe_size > mtu_probe_losses_size) {
+	if (mtu_probe_losses == 0 || mtu_probe->probe_size > mtu_probe_losses_size) {
 		mtu_probe_losses = 0;
-		mtu_probe_losses_size = mtu_probe_size;
+		mtu_probe_losses_size = mtu_probe->probe_size;
 	}
 	if (++mtu_probe_losses < MTU_PROBE_TRIES) {
-		mtu_probe_seq = mtu_probe_size = 0;
+		mtu_probe = NULL;
 		return;
 	}
 	bool const lost_ceiling = mtu_probe_losses_size == mtu_ceiling && mtu_ceiling - mtu_floor > MTU_SEARCH_DONE_GAP;
@@ -1998,8 +1997,9 @@ int UTPSocket::ack_packet(uint16 seq, uint64 now)
 
 	// The probe arrived at its padded size: a cumulative or a selective ACK.
 	// A resent probe is no longer the probe (send_packet()).
-	if (mtu_probe_seq && seq == mtu_probe_seq) {
-		mtu_floor = mtu_probe_size;
+	if (pkt == mtu_probe) {
+		mtu_probe = NULL;
+		mtu_floor = pkt->probe_size;
 		mtu_search_update();
 		mtu_log("ACK");
 	}
@@ -2243,7 +2243,7 @@ void UTPSocket::selective_ack(uint base, const byte *mask, byte len, uint64 now)
 		// On Loss. A probe lost the first time was most likely too big: no
 		// congestion response for it (RFC 8899, section 3)
 		bool const probe_lost_first_time = pkt->transmissions == 1 && v != 0
-			&& (v == mtu_probe_seq || pkt->lost_for_size);
+			&& (pkt == mtu_probe || pkt->lost_for_size);
 		if (!probe_lost_first_time)
 			back_off = true;
 
@@ -2582,8 +2582,8 @@ size_t utp_process_incoming(UTPSocket *conn, const byte *packet, size_t len, boo
 			// It's likely that the probe was rejected due to its size, but we haven't got an
 			// ICMP report back yet. Duplicate ACKs of an older packet say nothing about the
 			// probe: its own ACK, duplicate ACKs or timeout settle it
-			if (conn->duplicate_ack == DUPLICATE_ACKS_BEFORE_RESEND && conn->mtu_probe_seq
-				&& pk_ack_nr == ((conn->mtu_probe_seq - 1) & ACK_NR_MASK)) {
+			if (conn->duplicate_ack == DUPLICATE_ACKS_BEFORE_RESEND && conn->mtu_probe != NULL
+				&& conn->outbuf.get(pk_ack_nr + 1) == conn->mtu_probe) {
 				conn->mtu_probe_lost();
 				conn->mtu_log("DUPACK");
 			}
@@ -3297,8 +3297,7 @@ utp_socket*	utp_create_socket(utp_context *ctx)
 	conn->cur_window			= 0;
 	conn->eof_pkt				= 0;
 	conn->last_maxed_out_window	= 0;
-	conn->mtu_probe_seq			= 0;
-	conn->mtu_probe_size		= 0;
+	conn->mtu_probe				= NULL;
 	conn->mtu_probe_losses		= 0;
 	conn->mtu_probe_losses_size	= 0;
 	conn->mtu_ceiling_probed	= false;
@@ -3491,6 +3490,7 @@ int utp_connect(utp_socket *conn, const struct sockaddr *to, socklen_t tolen)
 	p1->seq_nr = conn->seq_nr;
 	pkt->transmissions = 0;
 	pkt->lost_for_size = false;
+	pkt->probe_size = 0;
 	pkt->length = header_size;
 	pkt->payload = 0;
 	pkt->padding = 0;
@@ -3818,7 +3818,9 @@ static int icmp_too_big(UTPSocket *conn, const byte *buffer, uint32 next_hop_mtu
 	// late report can quote an earlier probe, already counted lost.
 	// parse_icmp_payload() checked that `buffer` holds a whole header
 	uint16 const quoted_seq = ((const PacketFormatV1*)buffer)->seq_nr;
-	bool const about_probe = conn->mtu_probe_seq != 0 && quoted_seq == conn->mtu_probe_seq;
+	bool const about_probe = conn->mtu_probe != NULL
+		&& quoted_seq == ((const PacketFormatV1*)conn->mtu_probe->data)->seq_nr;
+	uint32 const probe_size = about_probe ? conn->mtu_probe->probe_size : 0;
 	// Lost for its size, the probe's resend is no response to congestion
 	if (about_probe) conn->mtu_probe_mark_lost();
 
@@ -3834,8 +3836,8 @@ static int icmp_too_big(UTPSocket *conn, const byte *buffer, uint32 next_hop_mtu
 	uint32 const reported = valid ? next_hop_mtu - udp_ip_overhead(ipv6) : 0;
 	// A report quoting the probe means it was lost. mtu_probe_lost() below counts
 	// the one that gives a next hop the probe fits; count the others here
-	if (about_probe && !(valid && conn->mtu_probe_size <= reported)) ++conn->_stats.mtu_probes_lost;
-	if (valid && about_probe && conn->mtu_probe_size <= reported) {
+	if (about_probe && !(valid && probe_size <= reported)) ++conn->_stats.mtu_probes_lost;
+	if (valid && about_probe && probe_size <= reported) {
 		// The probe was too big, yet no bigger than the report says fits: the
 		// report is wrong for this path (a later hop, a tunnel's headers).
 		// Probing the reported size again is lost again, and each report would
@@ -3862,7 +3864,7 @@ static int icmp_too_big(UTPSocket *conn, const byte *buffer, uint32 next_hop_mtu
 		// packet that failed was. It seems reasonably conservative to just
 		// lower the ceiling: below the probe, which was too big, or else
 		// below the ceiling. This should not happen on working networks anyway.
-		uint32 const too_big = about_probe ? conn->mtu_probe_size : conn->mtu_ceiling;
+		uint32 const too_big = about_probe ? probe_size : conn->mtu_ceiling;
 		conn->mtu_ceiling = (conn->mtu_floor + too_big) / 2;
 		// a guess, not a probed size: no cutoff at it
 		conn->mtu_ceiling_probed = conn->mtu_ceiling_reported = false;
