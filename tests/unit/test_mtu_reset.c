@@ -84,7 +84,7 @@ static void check_reset_ceiling_lost(const struct test_peer *peer)
 	int const raised = (int)test_dontfrag_len;
 	test_conn_ack(&c, c.probe);
 	int const ceiling = raised + 20;
-	test_expect(test_common_size(0, raised + TEST_PROBE_PADDING_MIN, ceiling, 0) == 0, "reset ceiling lost %s: no common size in %d-%d",
+	test_expect(test_common_size(0, raised + TEST_PROBE_PADDING_MIN, ceiling) == 0, "reset ceiling lost %s: no common size in %d-%d",
 		peer->name, raised + TEST_PROBE_PADDING_MIN, ceiling);
 	test_udp_mtu = (uint64)ceiling;
 	test_now_ms += 31 * 60 * 1000;

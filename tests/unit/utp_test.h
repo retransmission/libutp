@@ -112,8 +112,8 @@ int test_family_floor(const struct test_peer *peer);
 // The IP and UDP headers of a datagram to `peer`: 28 bytes, 48 for test_ipv6.
 int test_ip_overhead(const struct test_peer *peer);
 
-// MTU_PROBE_TRIES, PROBE_PADDING_MIN and MTU_GRID in utp_internal.cpp
-enum { TEST_MTU_PROBE_TRIES = 2, TEST_PROBE_PADDING_MIN = 12, TEST_MTU_GRID = 20 };
+// MTU_PROBE_TRIES and PROBE_PADDING_MIN in utp_internal.cpp
+enum { TEST_MTU_PROBE_TRIES = 2, TEST_PROBE_PADDING_MIN = 12 };
 
 // MTU search state from the last "MTU [<tag>]" log line.
 struct test_mtu {
@@ -229,18 +229,12 @@ struct test_conn test_done_at_ceiling(const struct test_peer *peer);
 // old floor are gone. A failed check after 50 ACKs. Returns
 // test_fragment_count.
 size_t test_ack_old_packets(struct test_conn *c);
-// The common link MTUs (MTU_COMMON_SIZES in utp_internal.cpp) as UDP
-// payload, in [lo, hi): the upper median of those there if `median`, else
-// the largest; 0 if there is none. A size less than 12 bytes, the smallest
-// padding, below another gives way to it. With lo the floor + 12 and hi the
-// ceiling, the median is the next probe.
-int test_common_size(int ipv6, int lo, int hi, int median);
-// The upper median of the sizes in [lo, hi) whose IP datagram is a multiple
-// of 20 bytes (MTU_GRID in utp_internal.cpp), as UDP payload; 0 if none.
-int test_grid_size(int ipv6, int lo, int hi);
+// The largest common link MTU (MTU_COMMON_SIZES in utp_internal.cpp) as UDP
+// payload in [lo, hi), or 0 if there is none.
+int test_common_size(int ipv6, int lo, int hi);
 // The first probe after the ceiling try at test_context(1452)'s ceiling:
 // 1252 (an IPv6-minimum link, 1280 bytes) for IPv4; for IPv6, whose floor
-// 1232 is that size, the median common size.
+// 1232 is that size, 1412 (1460 bytes, the median common size).
 int test_first_probe(int floor);
 
 // The last "ICMP ..." line logged since test_context(), or "".

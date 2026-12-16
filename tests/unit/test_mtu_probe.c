@@ -316,7 +316,7 @@ static void check_icmp_probe_lost(const struct test_peer *peer, int floor)
 // below it, lost twice: the path is narrower than that hop. The search goes
 // on over the 20-byte IP sizes below it, as below a host MTU, not done at the
 // floor.
-static void check_icmp_grid(const struct test_peer *peer, int floor)
+static void check_icmp_grid(const struct test_peer *peer)
 {
 	struct test_conn c = test_probe_out(peer, 1452, 1000);
 	int const reported = peer == &test_ipv6 ? 1320 - 48 : 900 - 28;
@@ -324,7 +324,7 @@ static void check_icmp_grid(const struct test_peer *peer, int floor)
 	test_conn_ack(&c, test_seq_of(test_sent));
 	lose_tries(&c);
 	(void)test_write_until_probe(&c, sizeof test_data, 1);
-	int const grid = test_grid_size(peer == &test_ipv6, floor + TEST_PROBE_PADDING_MIN, reported - 1);
+	int const grid = peer == &test_ipv6 ? 1252 : 732;
 	test_expect(!test_last_mtu("DONE").seen && (int)test_dontfrag_len == grid,
 		"icmp grid %s: after %d lost twice, probe %zu (want %d)", peer->name, reported, test_dontfrag_len, grid);
 	utp_destroy(c.ctx);
@@ -377,7 +377,7 @@ static void check_icmp_invalid_about_probe(const struct test_peer *peer, int flo
 	int const ceiling = (floor + size) / 2;
 	// no common size below the guess, which is far above the floor: the 20-byte grid
 	test_expect_mtu("icmp invalid about the probe", peer, "ICMP", floor, ceiling,
-		test_grid_size(peer == &test_ipv6, floor + TEST_PROBE_PADDING_MIN, ceiling));
+		peer == &test_ipv6 ? 1292 : 752);
 	utp_destroy(c.ctx);
 }
 
@@ -387,8 +387,7 @@ static void check_icmp_invalid_about_probe(const struct test_peer *peer, int flo
 static void check_small_gap(const struct test_peer *peer, int floor)
 {
 	struct test_conn c = test_probe_out(peer, (uint64)floor + 20, 1000);
-	int const grid = test_grid_size(peer == &test_ipv6, floor + TEST_PROBE_PADDING_MIN, floor + 20);
-	int const size = grid != 0 ? grid : floor + TEST_PROBE_PADDING_MIN;
+	int const size = peer == &test_ipv6 ? 1244 : 592;
 	test_expect(test_dontfrag_len == (size_t)size, "small gap %s: a %d-byte probe (got %zu)",
 		peer->name, size, test_dontfrag_len);
 	test_conn_ack(&c, c.probe);
@@ -447,7 +446,7 @@ static void check_grid(const struct test_peer *peer, int floor)
 {
 	int const ceiling = floor + 90;
 	struct test_conn c = test_probe_out(peer, (uint64)ceiling, 1000);
-	int const size = test_grid_size(peer == &test_ipv6, floor + TEST_PROBE_PADDING_MIN, ceiling);
+	int const size = peer == &test_ipv6 ? 1292 : 632;
 	test_expect((int)test_dontfrag_len == size, "grid %s: a %d-byte probe (got %zu)", peer->name, size,
 		test_dontfrag_len);
 	lose_at_sack(&c, c.probe);
@@ -710,7 +709,7 @@ static void check_lone_probe_grid(const struct test_peer *peer, int floor, int i
 	}
 	test_conn_ack(&c, test_seq_of(test_sent));
 	(void)test_write_until_probe(&c, (size_t)floor - TEST_HEADER, 2);
-	int const grid = test_grid_size(peer == &test_ipv6, floor + TEST_PROBE_PADDING_MIN, lost[1] - 1);
+	int const grid = peer == &test_ipv6 ? 1272 : 612;
 	test_expect(lost[0] < ceiling && lost[1] == lost[0] && !test_last_mtu("DONE").seen
 			&& (int)test_dontfrag_len == grid,
 		"lone probe grid %s%s: %d, then %d lost under a %d ceiling, then probe %zu (want %d)", peer->name,
@@ -759,7 +758,7 @@ int main(void)
 		check_icmp_other_packet(peer, floor, test_first_probe(floor));
 		check_icmp_other_packet(peer, floor, 1452);
 		check_icmp_probe_lost(peer, floor);
-		check_icmp_grid(peer, floor);
+		check_icmp_grid(peer);
 		check_jumbo(peer);
 		check_icmp_invalid_about_probe(peer, floor);
 		check_icmp_then_dupack(peer, floor, 1000);

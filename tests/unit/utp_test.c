@@ -351,30 +351,17 @@ size_t test_ack_old_packets(struct test_conn *c)
 
 int test_ip_overhead(const struct test_peer *peer) { return peer == &test_ipv6 ? 48 : 28; }
 
-int test_common_size(int ipv6, int lo, int hi, int median)
+int test_common_size(int ipv6, int lo, int hi)
 {
 	static const int common[] = { 9000, 1500, 1492, 1480, 1476, 1472, 1460, 1440, 1420, 1412, 1400, 1380, 1280, 1006 };
-	int sizes[sizeof common / sizeof common[0]];
-	size_t n = 0;
 	for (size_t i = 0; i < sizeof common / sizeof common[0]; i++) {
 		int const size = common[i] - test_ip_overhead(ipv6 ? &test_ipv6 : &test_ipv4);
-		if (lo <= size && size < hi) sizes[n++] = size;
+		if (lo <= size && size < hi) return size;
 	}
-	if (n == 0) return 0;
-	size_t i = median ? (n - 1) / 2 : 0;
-	while (i > 0 && sizes[i - 1] - sizes[i] < TEST_PROBE_PADDING_MIN) i--;
-	return sizes[i];
+	return 0;
 }
 
-int test_grid_size(int ipv6, int lo, int hi)
-{
-	int const overhead = test_ip_overhead(ipv6 ? &test_ipv6 : &test_ipv4);
-	int const first = (lo + overhead + TEST_MTU_GRID - 1) / TEST_MTU_GRID;
-	int const last = (hi + overhead - 1) / TEST_MTU_GRID;
-	return first > last ? 0 : (first + (last - first + 1) / 2) * TEST_MTU_GRID - overhead;
-}
-
-int test_first_probe(int floor) { return floor == 1232 ? test_common_size(1, floor + TEST_PROBE_PADDING_MIN, 1452, 1) : 1280 - 28; }
+int test_first_probe(int floor) { return floor == 1232 ? 1412 : 1252; }
 
 struct test_conn test_connected(const struct test_peer *peer, uint64 udp_mtu, uint64 rtt_ms, uint16 syn_seq)
 {

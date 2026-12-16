@@ -145,8 +145,8 @@ static void check(const struct test_peer *peer, int floor, uint64 udp_mtu, size_
 	size_t const want = path < udp_mtu ? path : (size_t)udp_mtu;
 	int const ipv6 = peer == &test_ipv6;
 	int least = (int)want - 16;
-	if (test_common_size(ipv6, floor + TEST_PROBE_PADDING_MIN, (int)udp_mtu, 0) != 0) {
-		int const common = test_common_size(ipv6, floor + TEST_PROBE_PADDING_MIN, (int)want + 1, 0);
+	if (test_common_size(ipv6, floor + TEST_PROBE_PADDING_MIN, (int)udp_mtu) != 0) {
+		int const common = test_common_size(ipv6, floor + TEST_PROBE_PADDING_MIN, (int)want + 1);
 		least = common != 0 ? common : floor;
 	}
 	test_expect(got >= floor && (size_t)got <= want && got >= least,

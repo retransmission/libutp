@@ -60,7 +60,7 @@ static void check_icmp_bogus_mtu(const struct test_peer *peer, int floor, uint16
 	int const ceiling = (floor + 1452) / 2;
 	char what[32];
 	(void)snprintf(what, sizeof what, "icmp next-hop %u", (unsigned)next_hop);
-	test_expect_mtu(what, peer, "ICMP", floor, ceiling, test_common_size(floor == 1232, floor + TEST_PROBE_PADDING_MIN, ceiling, 1));
+	test_expect_mtu(what, peer, "ICMP", floor, ceiling, floor == 1232 ? 1332 : 978);
 	utp_destroy(ctx);
 }
 
