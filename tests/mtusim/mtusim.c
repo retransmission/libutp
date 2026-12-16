@@ -257,10 +257,12 @@ static uint64 on_error(utp_callback_arguments *a)
 	return 0;
 }
 static size_t received;
+static uint64 last_read_ms = START_MS;
 static uint64 on_read(utp_callback_arguments *a)
 {
 	if (a->context == ctx_b) {
 		received += a->len;
+		last_read_ms = now_ms;
 		if (received == total || received == total + total2)
 			printf("%8.3f  B has all %zu bytes\n", t(), received);
 	}
@@ -385,10 +387,10 @@ int main(int argc, char **argv)
 	}
 	printf("%8.3f  end: A wrote %zu bytes, %zu DATA packets, %zu of them 596 bytes or less\n", t(), written, data_pkts, floor_pkts);
 	utp_socket_stats const *st = utp_get_stats(sock_a);
-	printf("stats: probes:%u lost_counted:%u delivered:%zu acked:%zu untracked:%zu done_floor:%ld done_ms:%llu last_floor:%ld\n",
+	printf("stats: probes:%u lost_counted:%u delivered:%zu acked:%zu untracked:%zu done_floor:%ld done_ms:%llu last_floor:%ld received:%zu idle_ms:%llu\n",
 		st ? st->mtu_probes : 0, st ? st->mtu_probes_lost : 0, probes_delivered, probe_acks,
 		probes_delivered > probe_acks ? probes_delivered - probe_acks : 0, done_floor,
-		(unsigned long long)done_ms, last_floor);
+		(unsigned long long)done_ms, last_floor, received, (unsigned long long)(now_ms - last_read_ms));
 	if (fclose(pcap) != 0) { perror("pcap"); return 1; }
 	utp_destroy(ctx_a);
 	utp_destroy(ctx_b);

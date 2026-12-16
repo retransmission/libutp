@@ -7,12 +7,15 @@
 #   low1     more runs whose first finished search is more than 16 bytes
 #            below the path (`expect.first`)
 #   low      more runs whose last finished search is more than 16 bytes
-#            below the path (`expect.last`)
+#            below the path (`expect.last`), not counting a run that was
+#            high with BASE_MTUSIM: the search found the black hole
 #   high     more runs whose last finished search is above the path, which
 #            the path cannot carry
 #   undone   more runs whose search never finishes
 #   error    more runs where A gets UTP_ON_ERROR (UTP_ETIMEDOUT: the
-#            connection died)
+#            connection died), not counting a run that stalled with
+#            BASE_MTUSIM (B read nothing in its last 30 s) and B had no
+#            more bytes than now: the stall now ends in a timeout
 #   lost     more probes the search lost track of (delivered, never acked)
 #   failed   more runs that exit with an error or print no stats line
 #   probes   a median number of probes more than `limits.probes` higher
@@ -35,6 +38,10 @@ import yaml
 # 16 bytes: the MTU search ends once floor and ceiling are this close
 # (MTU_SEARCH_DONE_GAP in utp_internal.cpp)
 DONE_GAP = 16
+# 30 s: about the time 4 timeouts in a row take to end a connection
+# (check_timeouts() in utp_internal.cpp); B reading nothing for this long
+# is a stall
+STALL_MS = 30000
 
 def usage(msg):
     print(f"mtusim-regress.sh: {msg}", file=sys.stderr)
@@ -181,6 +188,17 @@ def summary(rs, e):
         "done_ms": statistics.median(r["done_ms"] for r in done) if done else 0,
     }
 
+def paired(rb, rn, e):
+    """Runs on one seed: (base was high, new is low), and (new is an error
+    where base stalled no further)."""
+    if rb is None or rn is None or rb["done_floor"] < 0 or rn["done_floor"] < 0:
+        found = False
+    else:
+        found = rb["last_floor"] > e["last"] and rn["last_floor"] < e["last"] - DONE_GAP
+    timed_out = (rn is not None and rn["error"] and rb is not None and not rb["error"]
+                 and rb.get("idle_ms", 0) >= STALL_MS and rb["received"] <= rn["received"])
+    return found, timed_out
+
 COLS = ["low1", "low", "high", "undone", "error", "lost", "failed", "probes", "done_ms"]
 w = max(len(label(c)) for c in cases)
 print(f"{'case':{w}} {'loss':7} {'runs':>4}  " + " ".join(f"{k:>11}" for k in COLS))
@@ -196,6 +214,9 @@ for c in cases:
             skipped += 1
             continue
         s = {b: summary(rs[b], e) for b in builds}
+        pairs = [paired(rb, rn, e) for rb, rn in zip(rs["base"], rs["new"])]
+        s["new"]["low"] -= sum(found for found, _ in pairs)
+        s["new"]["error"] -= sum(timed_out for _, timed_out in pairs)
         slack = int(limits["count_slack"] * n)
         bad = [k for k in ("low1", "low", "undone", "lost") if s["new"][k] > s["base"][k] + slack]
         bad += [k for k in ("high", "error", "failed") if s["new"][k] > s["base"][k]]
