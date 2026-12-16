@@ -1563,6 +1563,9 @@ void UTPSocket::check_timeouts()
 		if ((int)(ctx->current_ms - rto_timeout) >= 0
 			&& rto_timeout > 0) {
 
+			// the window cut below is at the size of the lost packets;
+			// mtu_timeout() may lower it
+			int const packet_size = get_packet_size();
 			bool const ignore_loss = mtu_timeout();
 
 			/*
@@ -1601,8 +1604,6 @@ void UTPSocket::check_timeouts()
 				// On Timeout
 				duplicate_ack = 0;
 
-				int packet_size = get_packet_size();
-
 				if ((cur_window_packets == 0) && ((int)max_window > packet_size)) {
 					// we don't have any packets in-flight, even though
 					// we could. This implies that the connection is just
@@ -1623,23 +1624,6 @@ void UTPSocket::check_timeouts()
 					max_window = packet_size;
 					slow_start = true;
 				}
-			}
-
-			// Packets larger than the family floor, yet no larger than the
-			// floor, lost again and again: the path may have narrowed below
-			// the floor. Larger ones, built before an ICMP report lowered it,
-			// go out with UTP_UDP_FRAGMENT and say nothing. A probe counts at
-			// its packet's size: send_packet() pads a copy. Search again from
-			// the family floor, after the window cut above, which is at the
-			// old packet size. mtu_reset() probes the ceiling first: after an
-			// outage, its ACK restores the old floor if the search had ended
-			// at the ceiling. A ceiling an ICMP report gave still holds.
-			OutgoingPacket const *oldest = (OutgoingPacket*)outbuf.get(seq_nr - cur_window_packets);
-			if (retransmit_count == MTU_BLACK_HOLE_TIMEOUTS - 1 && cur_window_packets > 0
-				&& oldest->length > mtu_family_floor() && oldest->length <= mtu_floor) {
-				mtu_log("BLACK-HOLE");
-				mtu_floor = mtu_family_floor();
-				mtu_reset(mtu_ceiling_reported ? mtu_ceiling : UINT32_MAX);
 			}
 
 			// every packet should be considered lost
@@ -1777,7 +1761,8 @@ void UTPSocket::mtu_search_update()
 	mtu_last = common != 0 ? common : grid != 0 ? grid : (mtu_floor + mtu_ceiling) / 2;
 }
 
-// The oldest packet in flight timed out: settle the MTU probe. Returns
+// The oldest packet in flight timed out: settle the MTU probe, and search
+// again after MTU_BLACK_HOLE_TIMEOUTS in a row. Returns
 // whether the loss was the probe's size alone, which needs no congestion
 // response.
 bool UTPSocket::mtu_timeout()
@@ -1814,6 +1799,21 @@ bool UTPSocket::mtu_timeout()
 	// allow us to send a new one
 	mtu_probe_seq = mtu_probe_size = 0;
 	log(UTP_LOG_MTU, "MTU [TIMEOUT]");
+
+	// Packets larger than the family floor, yet no larger than the
+	// floor, lost again and again: the path may have narrowed below
+	// the floor. Larger ones, built before an ICMP report lowered it,
+	// go out with UTP_UDP_FRAGMENT and say nothing. A probe counts at
+	// its packet's size: send_packet() pads a copy. Search again from
+	// the family floor. mtu_reset() probes the ceiling first: after an
+	// outage, its ACK restores the old floor if the search had ended
+	// at the ceiling. A ceiling an ICMP report gave still holds.
+	if (retransmit_count == MTU_BLACK_HOLE_TIMEOUTS - 1 && first != NULL
+		&& first->length > mtu_family_floor() && first->length <= mtu_floor) {
+		mtu_log("BLACK-HOLE");
+		mtu_floor = mtu_family_floor();
+		mtu_reset(mtu_ceiling_reported ? mtu_ceiling : UINT32_MAX);
+	}
 	return ignore_loss;
 }
 

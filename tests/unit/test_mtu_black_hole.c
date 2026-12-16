@@ -28,6 +28,8 @@ static void check_black_hole(const struct test_peer *peer, int floor)
 	// show this value, not the 1452 of the first search
 	test_udp_mtu = 1400;
 	lose_all(&c, 0, 1);
+	test_expect(test_max_window == 1452 - TEST_HEADER, "black hole %s: the window is one packet of the old size (%ld)",
+		peer->name, test_max_window);
 	test_expect_mtu("black hole at the 3rd timeout", peer, "BLACK-HOLE", 1452, 1452, -1);
 	test_expect_mtu("black hole, search again", peer, "RESET", floor, 1400, 1400);
 	test_expect(test_fragment_count != 0 && test_fragment_len == 1452,
@@ -194,11 +196,24 @@ static void check_held_packet_host_mtu(const struct test_peer *peer)
 	utp_destroy(c.ctx);
 }
 
+// SYNs that get no answer say nothing about the path's MTU.
+static void check_lost_syns(const struct test_peer *peer)
+{
+	utp_context *ctx = test_context(1452);
+	test_track(ctx);
+	struct test_conn c = { .ctx = ctx, .s = test_connect(ctx, peer), .peer = peer };
+	lose_all(&c, 0, 3);
+	test_expect(test_error == UTP_ETIMEDOUT && !test_last_mtu("BLACK-HOLE").seen,
+		"lost SYNs %s: the connection times out, no black hole (error %d)", peer->name, test_error);
+	utp_destroy(ctx);
+}
+
 static void check_all(const struct test_peer *peer)
 {
 	int const floor = test_family_floor(peer);
 	check_black_hole(peer, floor);
 	check_small_packets(peer, floor);
+	check_lost_syns(peer);
 	check_outage(peer);
 	check_still_times_out(peer);
 	check_below_family_floor(peer);
