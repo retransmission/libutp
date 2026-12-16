@@ -46,9 +46,26 @@ static void check_stats(const struct test_peer *peer, int floor)
 	utp_destroy(c.ctx);
 }
 
+// An ICMP report quoting the probe counts it lost once, also with an invalid
+// next hop, or with one the probe fits.
+static void check_reported_once(const struct test_peer *peer, uint16 next_hop)
+{
+	struct test_conn c = test_connected(peer, 1452, 0, 1000);
+	(void)test_write_until_probe(&c, sizeof test_data, 1);
+	test_expect(utp_process_icmp_fragmentation(c.ctx, test_dontfrag, test_dontfrag_len,
+		(const struct sockaddr *)&peer->ss, peer->len, next_hop) == 1, "stats %s: the ICMP report is taken", peer->name);
+	utp_socket_stats const *st = utp_get_stats(c.s);
+	test_expect(st != NULL && st->mtu_probes_lost == 1, "stats %s: next hop %u counts the probe once (%u)", peer->name,
+		next_hop, st != NULL ? st->mtu_probes_lost : 0);
+	utp_destroy(c.ctx);
+}
+
 int main(void)
 {
-	for (size_t i = 0; i < TEST_FAMILIES; i++)
+	for (size_t i = 0; i < TEST_FAMILIES; i++) {
 		check_stats(test_families[i].peer, test_families[i].floor);
+		check_reported_once(test_families[i].peer, 0);
+		check_reported_once(test_families[i].peer, 1500);
+	}
 	return test_result();
 }
