@@ -188,7 +188,8 @@ typedef struct {
 	uint32 mtu_probes_lost;	// MTU probes lost: a timeout, duplicate ACKs or a resend found them missing,
 				// or an ICMP report quoted them
 	uint32 icmp_too_big;	// ICMP "fragmentation needed" or "packet too big" reports for this
-				// connection, passed to utp_process_icmp_fragmentation()
+				// connection: each one passed to utp_process_icmp_fragmentation(), and each
+				// one about a packet in flight passed to utp_process_icmp()
 	// Where the time went since the first utp_write(), in ms, up to the
 	// clock libutp read last:
 	uint32 cwnd_limited_ms;	// data waited for the send window: the congestion window,
