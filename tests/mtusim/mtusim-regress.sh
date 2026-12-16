@@ -31,7 +31,9 @@
 # MiB. Else error counts runs, and probes the median, which may be
 # `limits.probes` higher.
 #
-#   -f       fast: `seeds.fast` seeds per loss rate, not `seeds.full`
+#   -f       fast: `seeds.fast` seeds per loss rate, not `seeds.full`; a
+#            row that fails runs again over `seeds.full`, and counts only
+#            if it fails again
 #   -j JOBS  runs at a time (default: the number of CPUs)
 #   -o DIR   keep each run's stats line in DIR/<build>.txt
 #   -k NAME  only the cases whose name contains NAME
@@ -135,9 +137,9 @@ def expect(c):
 cases = [c for case in conf["cases"] for c in expand(case) if opts.get("-k", "") in c["name"]]
 
 # (case, loss) -> list of mtusim argument lists; loss None runs once
-def runs(c):
+def runs(c, m=mode):
     base = mtusim_args(c)
-    n = c.get("seeds", conf["seeds"])[mode]
+    n = c.get("seeds", conf["seeds"])[m]
     yield None, [base]
     for l in c.get("loss", []):
         rate = f"{l['rate']}:{l['burst']}" if "burst" in l else str(l["rate"])
@@ -160,26 +162,22 @@ def run_one(sim, argv):
 def label(c):
     return ("v6 " if c.get("family") == "ipv6" else "v4 ") + c["name"]
 
-work = [(label(c), loss, i, argv) for c in cases for loss, lst in runs(c) for i, argv in enumerate(lst)]
 if len({label(c) for c in cases}) != len(cases):
     usage("two cases have the same name and family")
 results = {}
-with concurrent.futures.ThreadPoolExecutor(jobs) as pool:
-    # The long runs first, so they do not finish last
-    work.sort(key=lambda w: -int(w[3][w[3].index("-t") + 1]))
-    futs = {pool.submit(run_one, sim, argv): (b, name, loss, i)
-            for name, loss, i, argv in work for b, sim in builds.items()}
-    for fut, key in futs.items():
-        results[key] = fut.result()
 
-if "-o" in opts:
-    os.makedirs(opts["-o"], exist_ok=True)
-    for b in builds:
-        with open(os.path.join(opts["-o"], f"{b}.txt"), "w") as f:
-            for (rb, name, loss, i), r in sorted(results.items(), key=lambda kv: (kv[0][1], str(kv[0][2]), kv[0][3])):
-                if rb == b:
-                    stats = " ".join(f"{k}:{int(v)}" for k, v in r.items()) if r else "failed"
-                    f.write(f"{name}|{loss or 0}|{i + 1}|{stats}\n")
+def run_all(work):
+    """Runs each (name, loss, i, argv) not run yet with both builds."""
+    # The long runs first, so they do not finish last
+    work = sorted(work, key=lambda w: -int(w[3][w[3].index("-t") + 1]))
+    with concurrent.futures.ThreadPoolExecutor(jobs) as pool:
+        futs = {pool.submit(run_one, sim, argv): (b, name, loss, i)
+                for name, loss, i, argv in work for b, sim in builds.items()
+                if (b, name, loss, i) not in results}
+        for fut, key in futs.items():
+            results[key] = fut.result()
+
+run_all([(label(c), loss, i, argv) for c in cases for loss, lst in runs(c) for i, argv in enumerate(lst)])
 
 def summary(rs, e):
     ok = [r for r in rs if r is not None]
@@ -212,47 +210,72 @@ def paired(rb, rn, e):
 COLS = ["low1", "low", "high", "undone", "error", "MiB", "lost", "failed", "probes", "done_ms"]
 w = max(len(label(c)) for c in cases)
 print(f"{'case':{w}} {'loss':7} {'runs':>4}  " + " ".join(f"{k:>11}" for k in COLS))
+def judge(c, loss, n):
+    """The row's cells and failed checks over its first n seeds; None if
+    the base cannot run it."""
+    e, ignore = expect(c), set(c.get("ignore", []))
+    rs = {b: [results[(b, label(c), loss, i)] for i in range(n)] for b in builds}
+    if all(r is None for r in rs["base"]):
+        return None, None
+    s = {b: summary(rs[b], e) for b in builds}
+    pairs = [paired(rb, rn, e) for rb, rn in zip(rs["base"], rs["new"])]
+    s["new"]["low"] -= sum(found for found, _ in pairs)
+    s["new"]["error"] -= sum(timed_out for _, timed_out in pairs)
+    per_byte = s["base"]["mib"] and s["new"]["mib"]
+    if per_byte:
+        for b in builds:
+            s[b]["probes"] = round(s[b]["probe_sum"] / s[b]["mib"], 2)
+            s[b]["error"] = round(s[b]["error"] / s[b]["mib"] * 1024, 1)
+    for b in builds:
+        s[b]["MiB"] = round(s[b]["mib"], 1)
+    slack = int(limits["count_slack"] * n)
+    bad = [k for k in ("low1", "low", "undone", "lost") if s["new"][k] > s["base"][k] + slack]
+    bad += [k for k in ("high", "failed") if s["new"][k] > s["base"][k]]
+    if per_byte:
+        if s["new"]["mib"] < s["base"]["mib"] * (1 - limits["received"]):
+            bad.append("MiB")
+        if s["new"]["probes"] > s["base"]["probes"] * (1 + limits["probes_per_mib"]):
+            bad.append("probes")
+    else:
+        if s["new"]["error"] > s["base"]["error"]:
+            bad.append("error")
+        if s["new"]["probes"] > s["base"]["probes"] + limits["probes"]:
+            bad.append("probes")
+    if s["base"]["done_ms"] and s["new"]["done_ms"] > s["base"]["done_ms"] * (1 + limits["done_ms"]):
+        bad.append("done_ms")
+    bad = [k for k in bad if k not in ignore]
+    cell = lambda k: "-" if k in ignore else f"{s['base'][k]:g}>{s['new'][k]:g}"
+    return " ".join(f"{cell(k):>11}" for k in COLS), bad
+
 regressions, skipped = [], 0
 for c in cases:
-    e, ignore = expect(c), set(c.get("ignore", []))
     for loss, lst in runs(c):
         n = len(lst)
-        rs = {b: [results[(b, label(c), loss, i)] for i in range(n)] for b in builds}
         head = f"{label(c):{w}} {loss or '0':7} {n:4}  "
-        if all(r is None for r in rs["base"]):
+        cells, bad = judge(c, loss, n)
+        if cells is None:
             print(head + "skipped: the base cannot run it")
             skipped += 1
             continue
-        s = {b: summary(rs[b], e) for b in builds}
-        pairs = [paired(rb, rn, e) for rb, rn in zip(rs["base"], rs["new"])]
-        s["new"]["low"] -= sum(found for found, _ in pairs)
-        s["new"]["error"] -= sum(timed_out for _, timed_out in pairs)
-        per_byte = s["base"]["mib"] and s["new"]["mib"]
-        if per_byte:
-            for b in builds:
-                s[b]["probes"] = round(s[b]["probe_sum"] / s[b]["mib"], 2)
-                s[b]["error"] = round(s[b]["error"] / s[b]["mib"] * 1024, 1)
-        for b in builds:
-            s[b]["MiB"] = round(s[b]["mib"], 1)
-        slack = int(limits["count_slack"] * n)
-        bad = [k for k in ("low1", "low", "undone", "lost") if s["new"][k] > s["base"][k] + slack]
-        bad += [k for k in ("high", "failed") if s["new"][k] > s["base"][k]]
-        if per_byte:
-            if s["new"]["mib"] < s["base"]["mib"] * (1 - limits["received"]):
-                bad.append("MiB")
-            if s["new"]["probes"] > s["base"]["probes"] * (1 + limits["probes_per_mib"]):
-                bad.append("probes")
-        else:
-            if s["new"]["error"] > s["base"]["error"]:
-                bad.append("error")
-            if s["new"]["probes"] > s["base"]["probes"] + limits["probes"]:
-                bad.append("probes")
-        if s["base"]["done_ms"] and s["new"]["done_ms"] > s["base"]["done_ms"] * (1 + limits["done_ms"]):
-            bad.append("done_ms")
-        bad = [k for k in bad if k not in ignore]
-        cell = lambda k: "-" if k in ignore else f"{s['base'][k]:g}>{s['new'][k]:g}"
-        print(head + " ".join(f"{cell(k):>11}" for k in COLS) + ("  REGRESSION: " + " ".join(bad) if bad else ""))
+        print(head + cells + ("  REGRESSION: " + " ".join(bad) if bad else ""))
+        # A fast run has few seeds: a failed row counts only if it fails
+        # again over the full seeds
+        full = dict(runs(c, "full"))[loss]
+        if bad and len(full) > n:
+            run_all([(label(c), loss, i, argv) for i, argv in enumerate(full)])
+            cells, bad = judge(c, loss, len(full))
+            print(f"{'':{w}} {'':7} {len(full):4}  " + cells
+                  + ("  REGRESSION: " + " ".join(bad) if bad else "  not confirmed"))
         regressions += [f"{label(c)} loss {loss or 0}: {k}" for k in bad]
+
+if "-o" in opts:
+    os.makedirs(opts["-o"], exist_ok=True)
+    for b in builds:
+        with open(os.path.join(opts["-o"], f"{b}.txt"), "w") as f:
+            for (rb, name, loss, i), r in sorted(results.items(), key=lambda kv: (kv[0][1], str(kv[0][2]), kv[0][3])):
+                if rb == b:
+                    stats = " ".join(f"{k}:{int(v)}" for k, v in r.items()) if r else "failed"
+                    f.write(f"{name}|{loss or 0}|{i + 1}|{stats}\n")
 
 print(f"\n{len(regressions)} regression(s), {skipped} skipped" + "".join(f"\n  {r}" for r in regressions))
 sys.exit(1 if regressions else 0)
