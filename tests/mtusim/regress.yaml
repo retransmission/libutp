@@ -1,4 +1,4 @@
-# Cases for mtusim-regress.sh.
+# Cases for mtusim-regress.py.
 #
 # A case is a map of the fields below. Anchors (&name) and merge keys
 # (<<: *name) share parts between cases. `matrix:` makes one case per
@@ -25,7 +25,7 @@
 #   expect:         {first: N, last: N}: UDP payload the path carries
 #                   before and after the changes. Default: worked out
 #                   from family, host_mtu and path_mtu.
-#   ignore:         checks not to make (see mtusim-regress.sh)
+#   ignore:         checks not to make (see mtusim-regress.py)
 
 seeds: {fast: 12, full: 300}
 

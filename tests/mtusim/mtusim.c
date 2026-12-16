@@ -41,7 +41,7 @@
  * The last line, "stats:", sums up the MTU search for scripts.
  *
  * Built with the tests, as <build>/tests/mtusim/mtusim; runs.sh repeats it
- * over seeds, and mtusim-regress.sh compares two builds over regress.yaml.
+ * over seeds, and mtusim-regress.py compares two builds over regress.yaml.
  * Read the capture: tshark -r - -d udp.port==6881,bt-utp < out.pcap
  */
 #include <libutp/utp.h>
