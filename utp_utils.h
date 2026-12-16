@@ -32,6 +32,8 @@
 
 // Every IPv6 link carries at least this many bytes (RFC 8200)
 #define IPV6_MIN_MTU 1280
+// The datagram every IPv4 host accepts (RFC 791)
+#define IPV4_MIN_MTU 576
 // Ethernet's MTU
 #define ETHERNET_MTU 1500
 

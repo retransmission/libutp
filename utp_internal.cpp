@@ -756,7 +756,10 @@ struct UTPSocket {
 	void mtu_probe_mark_lost();
 	bool mtu_timeout();
 	void mtu_reset(uint32 max_ceiling = UINT32_MAX);
+	void mtu_search_from_ceiling(uint32 grid_floor, bool reported);
+	void mtu_log(const char *tag);
 	uint32 mtu_family_floor() const;
+	bool mtu_no_common_size_above(uint32 floor) const;
 	uint32 mtu_common_size(uint32 lo, uint32 hi, bool median) const;
 	uint32 mtu_grid_size(uint32 lo, uint32 hi) const;
 	size_t mtu_probe_size_wanted(size_t length, bool oldest) const;
@@ -808,6 +811,10 @@ struct UTPSocket {
 	{
 		return utp_call_get_udp_mtu(this->ctx, this, &peer_sockaddr.sa, peer_sockaddr_len);
 	}
+
+	// Not get_udp_overhead(): libutp's default adds Teredo's outer headers for
+	// IPv6, and those are not part of a link's MTU
+	uint32 ip_overhead() const { return udp_ip_overhead(addr.get_family() == AF_INET6); }
 
 	size_t get_udp_overhead()
 	{
@@ -1124,8 +1131,7 @@ void UTPSocket::send_packet(OutgoingPacket *pkt)
 		// The probe is being resent, so it was lost. Its resend is
 		// unpadded, and an ACK of it must not confirm the probe's size
 		mtu_probe_lost();
-		log(UTP_LOG_MTU, "MTU [PROBE-RESEND] floor:%d ceiling:%d current:%d"
-			, mtu_floor, mtu_ceiling, mtu_last);
+		mtu_log("PROBE-RESEND");
 	}
 	size_t const probe_size = mtu_probe_size_for(pkt);
 	if (probe_size != 0) {
@@ -1225,7 +1231,7 @@ size_t UTPSocket::mtu_probe_size_wanted(size_t length, bool oldest) const
 	// the probe, its padding, and enough packets after it to raise
 	// duplicate ACKs
 	size_t const probe_window = (DUPLICATE_ACKS_BEFORE_RESEND + 1) * get_packet_size() + padding;
-	bool const window_stays_small = !slow_start || std::min(opt_sndbuf, max_window_user) < probe_window;
+	bool const window_stays_small = !slow_start || room < probe_window;
 	if (max_send() < probe_window && !(window_stays_small && oldest)) return 0;
 	// A lone probe must fit once the window drains: otherwise is_full()
 	// holds every new packet for a probe mtu_probe_size_for() never sends
@@ -1631,8 +1637,7 @@ void UTPSocket::check_timeouts()
 			OutgoingPacket const *oldest = (OutgoingPacket*)outbuf.get(seq_nr - cur_window_packets);
 			if (retransmit_count == MTU_BLACK_HOLE_TIMEOUTS - 1 && cur_window_packets > 0
 				&& oldest->length > mtu_family_floor() && oldest->length <= mtu_floor) {
-				log(UTP_LOG_MTU, "MTU [BLACK-HOLE] floor:%d ceiling:%d current:%d"
-					, mtu_floor, mtu_ceiling, mtu_last);
+				mtu_log("BLACK-HOLE");
 				mtu_floor = mtu_family_floor();
 				mtu_reset(mtu_ceiling_reported ? mtu_ceiling : UINT32_MAX);
 			}
@@ -1761,8 +1766,7 @@ void UTPSocket::mtu_search_update()
 		// know can go through, and the ceiling to floor to terminate the
 		// searching
 		mtu_last = mtu_floor;
-		log(UTP_LOG_MTU, "MTU [DONE] floor:%d ceiling:%d current:%d"
-			, mtu_floor, mtu_ceiling, mtu_last);
+		mtu_log("DONE");
 		mtu_ceiling = mtu_floor;
 		assert(mtu_floor <= mtu_ceiling);
 		// Do another search in 30 minutes
@@ -1773,9 +1777,6 @@ void UTPSocket::mtu_search_update()
 	mtu_last = common != 0 ? common : grid != 0 ? grid : (mtu_floor + mtu_ceiling) / 2;
 }
 
-// Mark the probe in flight lost for its size, so its resend gets no
-// congestion response. Each packet keeps its own mark: a second probe lost
-// before the first is resent must not clear the first one's
 // The oldest packet in flight timed out: settle the MTU probe. Returns
 // whether the loss was the probe's size alone, which needs no congestion
 // response.
@@ -1799,8 +1800,7 @@ bool UTPSocket::mtu_timeout()
 		&& (acked || !unacked);
 	if (probe_lost) {
 		mtu_probe_lost();
-		log(UTP_LOG_MTU, "MTU [PROBE-TIMEOUT] floor:%d ceiling:%d current:%d"
-			, mtu_floor, mtu_ceiling, mtu_last);
+		mtu_log("PROBE-TIMEOUT");
 	}
 	// A probe lost for its size says nothing about congestion (RFC
 	// 8899, section 3). To accelerate the binary search for the MTU,
@@ -1817,6 +1817,9 @@ bool UTPSocket::mtu_timeout()
 	return ignore_loss;
 }
 
+// Mark the probe in flight lost for its size, so its resend gets no
+// congestion response. Each packet keeps its own mark: a second probe lost
+// before the first is resent must not clear the first one's
 void UTPSocket::mtu_probe_mark_lost()
 {
 	// acked and gone, the probe needs no mark
@@ -1843,20 +1846,20 @@ void UTPSocket::mtu_probe_lost()
 		mtu_probe_seq = mtu_probe_size = 0;
 		return;
 	}
-	if (mtu_probe_losses_size == mtu_ceiling && mtu_ceiling - mtu_floor > MTU_SEARCH_DONE_GAP && !mtu_ceiling_reported) {
+	bool const lost_ceiling = mtu_probe_losses_size == mtu_ceiling && mtu_ceiling - mtu_floor > MTU_SEARCH_DONE_GAP;
+	if (lost_ceiling && !mtu_ceiling_reported) {
 		// With no common size below, binary search, and try the ceiling
 		// again at the end (mtu_search_update()). Not from a floor an earlier
 		// search found: that search ended there.
-		if (mtu_common_size(mtu_family_floor() + PROBE_PADDING_MIN, mtu_ceiling, false) == 0)
+		if (mtu_no_common_size_above(mtu_family_floor()))
 			mtu_grid_search = true;
 		else
 			mtu_ceiling_probed = true;
 		mtu_search_update();
 		// Tunnels often use the IPv6 minimum MTU: probe it next. For IPv6
 		// it is the floor. Below a jumbo ceiling, probe Ethernet first.
-		bool const ipv6 = addr.get_family() == AF_INET6;
-		uint32 const ipv6_min = IPV6_MIN_MTU - udp_ip_overhead(ipv6);
-		uint32 const ethernet = ETHERNET_MTU - udp_ip_overhead(ipv6);
+		uint32 const ipv6_min = IPV6_MIN_MTU - ip_overhead();
+		uint32 const ethernet = ETHERNET_MTU - ip_overhead();
 		if (mtu_floor + PROBE_PADDING_MIN <= ethernet && ethernet < mtu_ceiling)
 			mtu_last = ethernet;
 		else if (mtu_floor + PROBE_PADDING_MIN <= ipv6_min && ipv6_min < mtu_ceiling)
@@ -1865,8 +1868,7 @@ void UTPSocket::mtu_probe_lost()
 	}
 	// A reported ceiling lost with no common size below: search the grid,
 	// as below a host ceiling lost at its first try
-	if (mtu_probe_losses_size == mtu_ceiling && mtu_ceiling - mtu_floor > MTU_SEARCH_DONE_GAP
-		&& mtu_common_size(mtu_floor + PROBE_PADDING_MIN, mtu_ceiling, false) == 0)
+	if (lost_ceiling && mtu_no_common_size_above(mtu_floor))
 		mtu_grid_search = true;
 	mtu_ceiling = mtu_probe_losses_size - 1;
 	mtu_ceiling_reported = false;
@@ -1875,11 +1877,16 @@ void UTPSocket::mtu_probe_lost()
 	mtu_search_update();
 }
 
+bool UTPSocket::mtu_no_common_size_above(uint32 floor) const
+{
+	return mtu_common_size(floor + PROBE_PADDING_MIN, mtu_ceiling, false) == 0;
+}
+
 // The size the family is sure to carry. Less would not pass TCP... IPv6
 // guarantees a 1280-byte MTU (RFC 8200): 1232 bytes of UDP payload.
 uint32 UTPSocket::mtu_family_floor() const
 {
-	return addr.get_family() == AF_INET6 ? IPV6_MIN_MTU - udp_ip_overhead(true) : 576;
+	return addr.get_family() == AF_INET6 ? IPV6_MIN_MTU - ip_overhead() : IPV4_MIN_MTU;
 }
 
 // The common size (MTU_COMMON_SIZES as UDP payload) in [lo, hi): the upper
@@ -1889,11 +1896,11 @@ uint32 UTPSocket::mtu_family_floor() const
 // padded to the upper one, and the search would end short of it.
 uint32 UTPSocket::mtu_common_size(uint32 lo, uint32 hi, bool median) const
 {
-	uint32 const overhead = udp_ip_overhead(addr.get_family() == AF_INET6);
-	uint32 sizes[sizeof(MTU_COMMON_SIZES) / sizeof(MTU_COMMON_SIZES[0])];
+	uint32 const overhead = ip_overhead();
+	uint32 sizes[std::size(MTU_COMMON_SIZES)];
 	size_t n = 0;
-	for (size_t i = 0; i < sizeof(MTU_COMMON_SIZES) / sizeof(MTU_COMMON_SIZES[0]); ++i) {
-		uint32 const size = MTU_COMMON_SIZES[i] - overhead;
+	for (uint16 const mtu : MTU_COMMON_SIZES) {
+		uint32 const size = mtu - overhead;
 		if (lo <= size && size < hi) sizes[n++] = size;
 	}
 	if (n == 0) return 0;
@@ -1907,11 +1914,29 @@ uint32 UTPSocket::mtu_common_size(uint32 lo, uint32 hi, bool median) const
 // of MTU_GRID bytes, as UDP payload; 0 if there is none.
 uint32 UTPSocket::mtu_grid_size(uint32 lo, uint32 hi) const
 {
-	uint32 const overhead = udp_ip_overhead(addr.get_family() == AF_INET6);
+	uint32 const overhead = ip_overhead();
 	uint32 const first = (lo + overhead + MTU_GRID - 1) / MTU_GRID;
 	uint32 const last = (hi + overhead - 1) / MTU_GRID;
 	if (first > last) return 0;
 	return (first + (last - first + 1) / 2) * MTU_GRID - overhead;
+}
+
+// Probe the ceiling first; lost, the search goes on below it
+// (mtu_probe_lost()). With no common size above `grid_floor` it goes over the
+// grid, also when a probe made smaller to fit the window is lost in place of
+// the ceiling's. `reported`: the ceiling is an ICMP report's.
+void UTPSocket::mtu_search_from_ceiling(uint32 grid_floor, bool reported)
+{
+	mtu_ceiling_reported = reported;
+	mtu_ceiling_probed = false;
+	mtu_grid_search = mtu_no_common_size_above(grid_floor);
+	mtu_search_update();
+	mtu_last = mtu_ceiling;
+}
+
+void UTPSocket::mtu_log(const char *tag)
+{
+	log(UTP_LOG_MTU, "MTU [%s] floor:%d ceiling:%d current:%d", tag, mtu_floor, mtu_ceiling, mtu_last);
 }
 
 // `max_ceiling`: a ceiling an earlier ICMP report gave
@@ -1926,24 +1951,11 @@ void UTPSocket::mtu_reset(uint32 max_ceiling)
 	// the search probes only above it, unless the host's MTU for this route
 	// is now smaller.
 	mtu_floor = std::min<uint32>(mtu_floor ? mtu_floor : mtu_family_floor(), mtu_ceiling);
-	// a reported ceiling the host's MTU does not lower is still the report's:
-	// lost, it goes below its probe's size (mtu_probe_lost())
-	mtu_ceiling_reported = mtu_ceiling == max_ceiling;
-	mtu_ceiling_probed = false;
-	// With no common size above the family's floor, search the grid below
-	// the ceiling (mtu_probe_lost()), also when a probe made smaller to fit
-	// the window is lost in place of the ceiling's
-	mtu_grid_search = mtu_common_size(mtu_family_floor() + PROBE_PADDING_MIN, mtu_ceiling, false) == 0;
-	mtu_search_update();
 	// The ceiling is the host's or the route's MTU, which is often the
-	// path's: probe it first, and the search may end at the first ACK
-	// (mtu_probe_lost() goes on below it if it is lost). A gap of
-	// MTU_SEARCH_DONE_GAP or less is a search already done, or probing its
-	// ceiling at the end (mtu_search_update()).
-	if (mtu_ceiling - mtu_floor > MTU_SEARCH_DONE_GAP)
-		mtu_last = mtu_ceiling;
-	log(UTP_LOG_MTU, "MTU [RESET] floor:%d ceiling:%d current:%d"
-		, mtu_floor, mtu_ceiling, mtu_last);
+	// path's: probe it first, and the search may end at the first ACK. A
+	// reported ceiling the host's MTU does not lower is still the report's.
+	mtu_search_from_ceiling(mtu_family_floor(), mtu_ceiling == max_ceiling);
+	mtu_log("RESET");
 	assert(mtu_floor <= mtu_ceiling);
 	mtu_discover_time = utp_socket_milliseconds(ctx, this) + 30 * 60 * 1000;
 }
@@ -1989,8 +2001,7 @@ int UTPSocket::ack_packet(uint16 seq, uint64 now)
 	if (mtu_probe_seq && seq == mtu_probe_seq) {
 		mtu_floor = mtu_probe_size;
 		mtu_search_update();
-		log(UTP_LOG_MTU, "MTU [ACK] floor:%d ceiling:%d current:%d"
-			, mtu_floor, mtu_ceiling, mtu_last);
+		mtu_log("ACK");
 	}
 
 	// if we never re-sent the packet, update the RTT estimate; a packet a
@@ -2574,8 +2585,7 @@ size_t utp_process_incoming(UTPSocket *conn, const byte *packet, size_t len, boo
 			if (conn->duplicate_ack == DUPLICATE_ACKS_BEFORE_RESEND && conn->mtu_probe_seq
 				&& pk_ack_nr == ((conn->mtu_probe_seq - 1) & ACK_NR_MASK)) {
 				conn->mtu_probe_lost();
-				conn->log(UTP_LOG_MTU, "MTU [DUPACK] floor:%d ceiling:%d current:%d"
-					, conn->mtu_floor, conn->mtu_ceiling, conn->mtu_last);
+				conn->mtu_log("DUPACK");
 			}
 		} else {
 			conn->duplicate_ack = 0;
@@ -3819,7 +3829,8 @@ static int icmp_too_big(UTPSocket *conn, const byte *buffer, uint32 next_hop_mtu
 	// next_hop_mtu is an IP datagram size; mtu_ceiling is a UDP payload size. Not
 	// get_udp_overhead(): libutp's default adds Teredo's outer headers for IPv6, and
 	// those are not part of an ICMPv6 MTU
-	bool const valid = next_hop_mtu >= (ipv6 ? IPV6_MIN_MTU : 576u);
+	uint32 const min_mtu = ipv6 ? IPV6_MIN_MTU : IPV4_MIN_MTU;
+	bool const valid = next_hop_mtu >= min_mtu;
 	uint32 const reported = valid ? next_hop_mtu - udp_ip_overhead(ipv6) : 0;
 	// A report quoting the probe means it was lost. mtu_probe_lost() below counts
 	// the one that gives a next hop the probe fits; count the others here
@@ -3841,19 +3852,10 @@ static int icmp_too_big(UTPSocket *conn, const byte *buffer, uint32 next_hop_mtu
 		conn->mtu_ceiling = std::min<uint32>(reported, conn->mtu_ceiling);
 		// every packet is mtu_floor bytes: a route narrower than it must lower it
 		conn->mtu_floor = std::min(conn->mtu_floor, conn->mtu_ceiling);
-		// The reported size is probed next. With no common size below it,
-		// the search goes on over the grid when that probe, or a smaller one
-		// made to fit the window, is lost MTU_PROBE_TRIES times
-		conn->mtu_ceiling_probed = false;
-		conn->mtu_ceiling_reported = true;
-		conn->mtu_grid_search = conn->mtu_common_size(conn->mtu_floor + PROBE_PADDING_MIN, conn->mtu_ceiling, false) == 0;
-		conn->mtu_search_update();
-		// this is something of a speecial case, where we don't set mtu_last
-		// to the value in between the floor and the ceiling. We can update the
-		// floor, because there might be more network segments after the one
-		// that sent this ICMP with smaller MTUs. But we want to test this
-		// MTU size first. If the next probe gets through, mtu_floor is updated
-		conn->mtu_last = conn->mtu_ceiling;
+		// The floor may be lower than the report: there might be more
+		// segments with smaller MTUs after the one that sent it. But test
+		// the reported size first.
+		conn->mtu_search_from_ceiling(conn->mtu_floor, true);
 	} else {
 		// Otherwise, binary search. We can't trust the next hop mtu, and
 		// unless the report quotes the probe we don't know what size the
@@ -3868,7 +3870,7 @@ static int icmp_too_big(UTPSocket *conn, const byte *buffer, uint32 next_hop_mtu
 		conn->mtu_search_update();
 	}
 
-	conn->log(UTP_LOG_MTU, "MTU [ICMP] floor:%d ceiling:%d current:%d", conn->mtu_floor, conn->mtu_ceiling, conn->mtu_last);
+	conn->mtu_log("ICMP");
 	return 1;
 }
 
