@@ -109,6 +109,12 @@ extern const struct test_family test_families[TEST_FAMILIES];
 // The floor test_families gives `peer`.
 int test_family_floor(const struct test_peer *peer);
 
+// The IP and UDP headers of a datagram to `peer`: 28 bytes, 48 for test_ipv6.
+int test_ip_overhead(const struct test_peer *peer);
+
+// MTU_PROBE_TRIES, PROBE_PADDING_MIN and MTU_GRID in utp_internal.cpp
+enum { TEST_MTU_PROBE_TRIES = 2, TEST_PROBE_PADDING_MIN = 12, TEST_MTU_GRID = 20 };
+
 // MTU search state from the last "MTU [<tag>]" log line.
 struct test_mtu {
 	int seen;
@@ -198,6 +204,11 @@ long test_conn_round_trip(struct test_conn *c, uint64 rtt_ms, uint32 delay_us);
 // Lose `lost`: ACK up to the packet before it and selectively ACK the three
 // after it, which makes libutp resend it.
 void test_conn_sack_lost(struct test_conn *c, uint16 lost);
+// Lose c->probe with test_conn_sack_lost(), and ACK everything sent before
+// that 10 ms later.
+void test_lose_probe_sack(struct test_conn *c);
+// Lose c->probe: an ACK of the packet before it, then 3 duplicates.
+void test_lose_probe_dupack(struct test_conn *c);
 
 // Write `len` bytes of test_data and ACK everything sent, `acks` times 10 ms
 // apart (a second ACK lets a tail Nagle held go out and be acked), until a

@@ -145,8 +145,8 @@ static void check(const struct test_peer *peer, int floor, uint64 udp_mtu, size_
 	size_t const want = path < udp_mtu ? path : (size_t)udp_mtu;
 	int const ipv6 = peer == &test_ipv6;
 	int least = (int)want - 16;
-	if (test_common_size(ipv6, floor + 12, (int)udp_mtu, 0) != 0) {
-		int const common = test_common_size(ipv6, floor + 12, (int)want + 1, 0);
+	if (test_common_size(ipv6, floor + TEST_PROBE_PADDING_MIN, (int)udp_mtu, 0) != 0) {
+		int const common = test_common_size(ipv6, floor + TEST_PROBE_PADDING_MIN, (int)want + 1, 0);
 		least = common != 0 ? common : floor;
 	}
 	test_expect(got >= floor && (size_t)got <= want && got >= least,
@@ -169,7 +169,7 @@ static void sweep(const struct test_peer *peer, int floor)
 	check(peer, floor, (uint64)floor + 525, (size_t)floor + 525);
 	// a 1472-byte IP path (6in4 over PPPoE) below an Ethernet host: the
 	// search ends 12 bytes under it, and probes it then
-	int const overhead = peer == &test_ipv6 ? 48 : 28;
+	int const overhead = test_ip_overhead(peer);
 	check(peer, floor, (uint64)(1500 - overhead), (size_t)(1472 - overhead));
 	// the first probe, at the ceiling, lost for another reason than its size:
 	// the search goes on below it, and still ends at the largest common size,

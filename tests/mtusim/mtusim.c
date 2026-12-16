@@ -66,8 +66,6 @@ static int ipv6;
 // to fast_resend_seq_nr = 1 that SACK resends work without PR #15
 static uint32 random_a = 99, random_b = 20000;
 static int data_a, drop_at, icmp, frag_drop, all_df, quiet;
-// UTP_UDP_FRAGMENT; libutp before it has no such name
-enum { FRAGMENT_FLAG = 4 };
 static size_t floor_pkts, data_pkts; // A's DATA packets, and those no bigger than 576 + 20
 static long udp_mtu = -1, udp_mtu2 = -1, path_mtu = 65535, path_mtu2 = -1;
 static uint64 udp_mtu_at, path_mtu_at, write2_at, end_ms = 5000;
@@ -158,7 +156,7 @@ static uint64 on_sendto(utp_callback_arguments *a)
 {
 	int const from_a = a->context == ctx_a;
 	int const type = a->buf[0] >> 4;
-	int const df = (a->flags & UTP_UDP_DONTFRAG) != 0 || (all_df && from_a && !(a->flags & FRAGMENT_FLAG));
+	int const df = (a->flags & UTP_UDP_DONTFRAG) != 0 || (all_df && from_a && !(a->flags & UTP_UDP_FRAGMENT));
 	long const ip_len = (long)a->len + ip_overhead();
 	int const big = from_a && ip_len > cur_path_mtu();
 	int drop = from_a && type == 0 && ++data_a == drop_at;

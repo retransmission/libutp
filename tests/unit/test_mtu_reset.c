@@ -84,21 +84,19 @@ static void check_reset_ceiling_lost(const struct test_peer *peer)
 	int const raised = (int)test_dontfrag_len;
 	test_conn_ack(&c, c.probe);
 	int const ceiling = raised + 20;
-	test_expect(test_common_size(0, raised + 12, ceiling, 0) == 0, "reset ceiling lost %s: no common size in %d-%d",
-		peer->name, raised + 12, ceiling);
+	test_expect(test_common_size(0, raised + TEST_PROBE_PADDING_MIN, ceiling, 0) == 0, "reset ceiling lost %s: no common size in %d-%d",
+		peer->name, raised + TEST_PROBE_PADDING_MIN, ceiling);
 	test_udp_mtu = (uint64)ceiling;
 	test_now_ms += 31 * 60 * 1000;
-	// MTU_PROBE_TRIES losses
-	for (int i = 0; i < 2; i++) {
+	for (int i = 0; i < TEST_MTU_PROBE_TRIES; i++) {
 		if (i > 0) {
 			test_now_ms += 10;
 			test_conn_ack(&c, test_seq_of(test_sent));
 		}
-		uint16 const probe = test_write_until_probe(&c, sizeof test_data, 1);
+		(void)test_write_until_probe(&c, sizeof test_data, 1);
 		test_expect(test_dontfrag_len == (size_t)ceiling, "reset ceiling lost %s: probe %d bytes (got %zu)",
 			peer->name, ceiling, test_dontfrag_len);
-		// an ACK of the packet before the probe, then 3 duplicates: it was lost
-		for (int j = 0; j < 4; j++) test_conn_ack(&c, (uint16)(probe - 1));
+		test_lose_probe_dupack(&c);
 	}
 	test_expect_mtu("reset ceiling lost", peer, "DUPACK", raised, raised, raised);
 	utp_destroy(c.ctx);
@@ -115,13 +113,11 @@ static void check_reset_below_family_floor(void)
 	struct test_conn c = test_connected(peer, 900, 0, 1000);
 	test_udp_mtu = 968;
 	test_now_ms += 31 * 60 * 1000;
-	// MTU_PROBE_TRIES losses
-	for (int i = 0; i < 2; i++) {
-		uint16 const probe = test_write_until_probe(&c, sizeof test_data, 1);
+	for (int i = 0; i < TEST_MTU_PROBE_TRIES; i++) {
+		(void)test_write_until_probe(&c, sizeof test_data, 1);
 		test_expect(test_dontfrag_len == 968, "reset below the family floor: probe %d at 968 bytes (got %zu)", i + 1,
 			test_dontfrag_len);
-		// an ACK of the packet before the probe, then 3 duplicates: it was lost
-		for (int j = 0; j < 4; j++) test_conn_ack(&c, (uint16)(probe - 1));
+		test_lose_probe_dupack(&c);
 		test_now_ms += 10;
 		test_conn_ack(&c, test_seq_of(test_sent));
 	}
