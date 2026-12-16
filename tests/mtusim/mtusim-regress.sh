@@ -16,12 +16,20 @@
 #            connection died), not counting a run that stalled with
 #            BASE_MTUSIM (B read nothing in its last 30 s) and B had no
 #            more bytes than now: the stall now ends in a timeout
+#   MiB      less data B got in all runs than `limits.received` allows
 #   lost     more probes the search lost track of (delivered, never acked)
 #   failed   more runs that exit with an error or print no stats line
-#   probes   a median number of probes more than `limits.probes` higher
+#   probes   more probes per MiB B got than `limits.probes_per_mib` allows
+#            (see below)
 #   done_ms  a median time to the first finished search more than
 #            `limits.done_ms` higher
 # low1, low, undone and lost allow `limits.count_slack` of a case's runs.
+# A build that gets more data through meets more loss, so more timeouts and
+# searches. When both builds print the bytes B got (`received`), MiB is the
+# check, error shows the runs per GiB and is no check (on a lossy link some
+# connections die; what a death costs shows in MiB), and probes count per
+# MiB. Else error counts runs, and probes the median, which may be
+# `limits.probes` higher.
 #
 #   -f       fast: `seeds.fast` seeds per loss rate, not `seeds.full`
 #   -j JOBS  runs at a time (default: the number of CPUs)
@@ -185,6 +193,8 @@ def summary(rs, e):
         "error": sum(1 for r in ok if r["error"]),
         "lost": sum(r["untracked"] for r in ok),
         "probes": statistics.median(r["probes"] for r in ok) if ok else 0,
+        "probe_sum": sum(r["probes"] for r in ok),
+        "mib": sum(r["received"] for r in ok) / 2**20 if ok and all("received" in r for r in ok) else 0,
         "done_ms": statistics.median(r["done_ms"] for r in done) if done else 0,
     }
 
@@ -199,7 +209,7 @@ def paired(rb, rn, e):
                  and rb.get("idle_ms", 0) >= STALL_MS and rb["received"] <= rn["received"])
     return found, timed_out
 
-COLS = ["low1", "low", "high", "undone", "error", "lost", "failed", "probes", "done_ms"]
+COLS = ["low1", "low", "high", "undone", "error", "MiB", "lost", "failed", "probes", "done_ms"]
 w = max(len(label(c)) for c in cases)
 print(f"{'case':{w}} {'loss':7} {'runs':>4}  " + " ".join(f"{k:>11}" for k in COLS))
 regressions, skipped = [], 0
@@ -217,11 +227,26 @@ for c in cases:
         pairs = [paired(rb, rn, e) for rb, rn in zip(rs["base"], rs["new"])]
         s["new"]["low"] -= sum(found for found, _ in pairs)
         s["new"]["error"] -= sum(timed_out for _, timed_out in pairs)
+        per_byte = s["base"]["mib"] and s["new"]["mib"]
+        if per_byte:
+            for b in builds:
+                s[b]["probes"] = round(s[b]["probe_sum"] / s[b]["mib"], 2)
+                s[b]["error"] = round(s[b]["error"] / s[b]["mib"] * 1024, 1)
+        for b in builds:
+            s[b]["MiB"] = round(s[b]["mib"], 1)
         slack = int(limits["count_slack"] * n)
         bad = [k for k in ("low1", "low", "undone", "lost") if s["new"][k] > s["base"][k] + slack]
-        bad += [k for k in ("high", "error", "failed") if s["new"][k] > s["base"][k]]
-        if s["new"]["probes"] > s["base"]["probes"] + limits["probes"]:
-            bad.append("probes")
+        bad += [k for k in ("high", "failed") if s["new"][k] > s["base"][k]]
+        if per_byte:
+            if s["new"]["mib"] < s["base"]["mib"] * (1 - limits["received"]):
+                bad.append("MiB")
+            if s["new"]["probes"] > s["base"]["probes"] * (1 + limits["probes_per_mib"]):
+                bad.append("probes")
+        else:
+            if s["new"]["error"] > s["base"]["error"]:
+                bad.append("error")
+            if s["new"]["probes"] > s["base"]["probes"] + limits["probes"]:
+                bad.append("probes")
         if s["base"]["done_ms"] and s["new"]["done_ms"] > s["base"]["done_ms"] * (1 + limits["done_ms"]):
             bad.append("done_ms")
         bad = [k for k in bad if k not in ignore]

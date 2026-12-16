@@ -35,7 +35,13 @@ limits:
   # seeds in both builds, so a difference is real, but a wanted change
   # can move a few seeds either way: 0.09 is 1 run of 12, 27 of 300.
   count_slack: 0.09
-  # How much the median number of probes per run may grow
+  # How much less data B may get in all a case's runs, as a fraction of the
+  # base's
+  received: 0.05
+  # How much the probes per MiB B got may grow, as a fraction of the base's
+  probes_per_mib: 0.10
+  # With a base that does not print the bytes B got: how much the median
+  # number of probes per run may grow
   probes: 1
   # How much the median time to the first finished search may grow, as a
   # fraction of the base's
