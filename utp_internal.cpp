@@ -1993,8 +1993,9 @@ int UTPSocket::ack_packet(uint16 seq, uint64 now)
 			, mtu_floor, mtu_ceiling, mtu_last);
 	}
 
-	// if we never re-sent the packet, update the RTT estimate
-	if (pkt->transmissions == 1) {
+	// if we never re-sent the packet, update the RTT estimate; a packet a
+	// timeout marked lost waited out the timeout, so its ACK gives no sample
+	if (pkt->transmissions == 1 && !pkt->need_resend) {
 		// Estimate the round trip time. A UTP_GET_MICROSECONDS that steps back
 		// (or an earlier arrival time) gives no sample.
 		if (now >= pkt->time_sent) {
