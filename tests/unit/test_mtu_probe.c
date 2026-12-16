@@ -593,11 +593,12 @@ static void check_lone_probe_steady(const struct test_peer *peer, int floor)
 	struct test_conn c = connect_acked(peer, 3 * (uint32)(floor - TEST_HEADER));
 	int const overhead = test_ip_overhead(peer);
 	uint16 next = (uint16)(c.peer_ack + 1);
-	int wait = 0, longest = 0;
+	int wait = 0, longest = 0, not_oldest = 0;
 	for (int round = 0; round < 50; round++) {
 		size_t const probes = test_dontfrag_count;
 		(void)utp_write(c.s, test_data, sizeof test_data);
 		if (test_dontfrag_count != probes) {
+			if (round >= 3 && test_seq_of(test_dontfrag) != next) not_oldest++;
 			(void)utp_process_icmp_fragmentation(c.ctx, test_dontfrag, test_dontfrag_len,
 				(const struct sockaddr *)&peer->ss, peer->len, (uint16)(test_dontfrag_len + overhead - 20));
 			wait = 0;
@@ -615,6 +616,8 @@ static void check_lone_probe_steady(const struct test_peer *peer, int floor)
 	}
 	test_expect(longest <= 3, "lone probe in a steady stream %s: at most 3 rounds without a probe (%d)", peer->name,
 		longest);
+	test_expect(not_oldest == 0, "lone probe in a steady stream %s: each probe the oldest in flight (%d not)",
+		peer->name, not_oldest);
 	utp_destroy(c.ctx);
 }
 

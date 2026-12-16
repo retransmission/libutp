@@ -765,7 +765,7 @@ struct UTPSocket {
 	bool mtu_no_common_size_above(uint32 floor) const;
 	uint32 mtu_common_size(uint32 lo, uint32 hi, bool median) const;
 	uint32 mtu_grid_size(uint32 lo, uint32 hi) const;
-	size_t mtu_probe_size_wanted(size_t length, bool oldest) const;
+	size_t mtu_probe_size_wanted(size_t length, bool &lone) const;
 	size_t mtu_probe_size_for(const OutgoingPacket *pkt) const;
 
 	// Calculates the current receive window
@@ -1193,7 +1193,9 @@ size_t UTPSocket::mtu_probe_size_for(const OutgoingPacket *pkt) const
 	if (pkt->transmissions > 0 || p1->type() != ST_DATA || pkt->length > mtu_floor)
 		return 0;
 	bool const oldest = pkt_seq_nr == ((seq_nr - cur_window_packets) & ACK_NR_MASK);
-	size_t const probe_size = mtu_probe_size_wanted(pkt->length, oldest);
+	bool lone;
+	size_t const probe_size = mtu_probe_size_wanted(pkt->length, lone);
+	if (lone && !oldest) return 0;
 	// the padding counts against the window too (pkt->padding); is_full()
 	// keeps room for it
 	if (probe_size == 0 || cur_window + (probe_size - pkt->length) > max_send()) return 0;
@@ -1202,10 +1204,11 @@ size_t UTPSocket::mtu_probe_size_for(const OutgoingPacket *pkt) const
 
 // The size a new data packet of `length` bytes, header included, is to be
 // probed at, once the window has room for its padding; 0 if it is not to be a
-// probe. `oldest`: no packet before it is in flight. mtu_probe_size_for()
-// describes the rules.
-size_t UTPSocket::mtu_probe_size_wanted(size_t length, bool oldest) const
+// probe. `lone`: only with no packet before it in flight.
+// mtu_probe_size_for() describes the rules.
+size_t UTPSocket::mtu_probe_size_wanted(size_t length, bool &lone) const
 {
+	lone = false;
 	if (mtu_floor >= mtu_ceiling || mtu_probe != NULL) return 0;
 	// no probe fits: see the last check below
 	if (max_send() < length + PROBE_PADDING_MIN - get_header_size()) return 0;
@@ -1230,10 +1233,11 @@ size_t UTPSocket::mtu_probe_size_wanted(size_t length, bool oldest) const
 	// duplicate ACKs
 	size_t const probe_window = (DUPLICATE_ACKS_BEFORE_RESEND + 1) * get_packet_size() + padding;
 	bool const window_stays_small = !slow_start || room < probe_window;
-	if (max_send() < probe_window && !(window_stays_small && oldest)) return 0;
+	if (max_send() < probe_window && !window_stays_small) return 0;
 	// A lone probe must fit once the window drains: otherwise is_full()
 	// holds every new packet for a probe mtu_probe_size_for() never sends
 	if (max_send() < probe_size - get_header_size()) return 0;
+	lone = max_send() < probe_window;
 	return probe_size;
 }
 
@@ -1269,8 +1273,9 @@ bool UTPSocket::is_full(int bytes)
 	// stall. The window holds at least four packets and the padding
 	// (mtu_probe_size_wanted()), so the room comes as it drains.
 	size_t const length = bytes + get_header_size();
-	size_t const probe_size = mtu_probe_size_wanted(length, false);
-	size_t const reserve = probe_size != 0 ? probe_size - length : 0;
+	bool lone;
+	size_t const probe_size = mtu_probe_size_wanted(length, lone);
+	size_t const reserve = probe_size != 0 && !lone ? probe_size - length : 0;
 
 	// A lone probe is due instead: it goes out only as the oldest packet,
 	// with nothing else in flight. In a full window that stays small, each
@@ -1278,8 +1283,7 @@ bool UTPSocket::is_full(int bytes)
 	// so no new packet would ever be the oldest. Hold new packets until the
 	// window drains, once per probe. A resend after a timeout still goes out:
 	// the timeout empties cur_window.
-	bool const lone_probe_waits = probe_size == 0 && cur_window > 0
-		&& mtu_probe_size_wanted(length, true) != 0;
+	bool const lone_probe_waits = lone && cur_window > 0;
 
 	if (lone_probe_waits || cur_window + bytes + reserve > max_send) {
 		last_maxed_out_window = ctx->current_ms;
