@@ -23,18 +23,21 @@ static int read_is(const char *want)
 	return test_read_len == strlen(want) && memcmp(test_read, want, test_read_len) == 0;
 }
 
-// FIN after the data: EOF, and an ACK of the FIN at once.
-static void check_fin(const struct test_peer *peer)
+// FIN after the data: EOF, and an ACK of the FIN at once. An extension on the
+// FIN changes nothing: libtorrent puts its reason for closing in one of type 3.
+static void check_fin(const struct test_peer *peer, int ext)
 {
 	struct test_conn c = test_accept(peer, ID, 1000);
 	send_seq(&c, TEST_ST_DATA, 1001, "abc");
 	size_t const before = test_sent_count;
-	send_seq(&c, TEST_ST_FIN, 1002, NULL);
-	test_expect(read_is("abc") && test_on_eof == 1, "fin %s: data read, then EOF", peer->name);
+	struct test_pkt fin = test_conn_pkt(&c, TEST_ST_FIN, 1002);
+	fin.ext = ext;
+	test_receive_pkt(c.ctx, c.peer, &fin);
+	test_expect(read_is("abc") && test_on_eof == 1, "fin %s, extension %d: data read, then EOF", peer->name, ext);
 	test_expect(test_sent_count == before + 1 && test_type_of(test_sent) == TEST_ST_STATE
-		&& test_ack_of(test_sent) == 1002, "fin %s: the FIN is acked at once", peer->name);
+		&& test_ack_of(test_sent) == 1002, "fin %s, extension %d: the FIN is acked at once", peer->name, ext);
 	send_seq(&c, TEST_ST_DATA, 1003, "late");
-	test_expect(read_is("abc"), "fin %s: DATA after EOF is dropped", peer->name);
+	test_expect(read_is("abc"), "fin %s, extension %d: DATA after EOF is dropped", peer->name, ext);
 	utp_destroy(c.ctx);
 }
 
@@ -155,7 +158,8 @@ static void check_reset_after_close(const struct test_peer *peer)
 
 static void check_all(const struct test_peer *peer)
 {
-	check_fin(peer);
+	check_fin(peer, 0);
+	check_fin(peer, 3);
 	check_fin_out_of_order(peer);
 	check_close_after_fin(peer);
 	check_close(peer);

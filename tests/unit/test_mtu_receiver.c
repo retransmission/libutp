@@ -122,8 +122,7 @@ int main(void)
 		check_broken(peer, "short extension bits", 2, short_bits, sizeof short_bits, 10);
 		check_broken(peer, "chain without its next extension", 2, no_next, sizeof no_next, 0);
 		check_broken(peer, "chain that does not end", 2, exact, sizeof exact, 0);
-		// a first extension of type 3 or more is an unknown packet version
-		check_broken(peer, "padding first", 255, past_end + 10, 2, 10);
+		check_broken(peer, "padding first, past the end", 255, past_end + 10, 2, 10);
 	}
 	return test_result();
 }

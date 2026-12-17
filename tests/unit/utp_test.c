@@ -255,11 +255,11 @@ struct test_pkt test_pkt(int type, uint16 conn_id, uint16 seq_nr, uint16 ack_nr)
 
 void test_receive_pkt(utp_context *ctx, const struct test_peer *peer, const struct test_pkt *p)
 {
-	// a header, an 8-byte selective ACK and its 2-byte extension header, and
-	// up to all of test_data
-	static byte pkt[TEST_HEADER + 10 + sizeof test_data];
+	// a header, an 8-byte selective ACK and a 4-byte extension, each with its
+	// 2-byte extension header, and up to all of test_data
+	static byte pkt[TEST_HEADER + 10 + 6 + sizeof test_data];
 	pkt[0] = (byte)(p->type << 4 | 1);
-	pkt[1] = p->sack_len ? 1 : 0;
+	pkt[1] = p->sack_len ? 1 : (byte)p->ext;
 	put16(pkt + 2, p->conn_id);
 	put32(pkt + 4, p->tv_usec);
 	put32(pkt + 8, p->reply_micro);
@@ -268,9 +268,15 @@ void test_receive_pkt(utp_context *ctx, const struct test_peer *peer, const stru
 	put16(pkt + 18, p->ack_nr);
 	size_t len = TEST_HEADER;
 	if (p->sack_len) {
-		pkt[len++] = 0; // no further extension
+		pkt[len++] = (byte)p->ext;
 		pkt[len++] = (byte)p->sack_len;
 		for (int i = 0; i < p->sack_len; i++) pkt[len++] = (byte)(p->sack >> (8 * i));
+	}
+	if (p->ext) {
+		pkt[len++] = 0; // no further extension
+		pkt[len++] = 4;
+		put32(pkt + len, 0xffffffff);
+		len += 4;
 	}
 	if (p->len) memcpy(pkt + len, p->data, p->len); // data is NULL when there is none
 	test_receive(ctx, peer, pkt, len + p->len);

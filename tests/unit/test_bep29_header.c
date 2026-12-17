@@ -94,7 +94,6 @@ static void check_malformed(const struct test_peer *peer)
 		{ "version 0", 0, TEST_ST_SYN << 4, TEST_HEADER },
 		{ "version 2", 0, TEST_ST_SYN << 4 | 2, TEST_HEADER },
 		{ "type 5", 0, 5 << 4 | 1, TEST_HEADER },
-		{ "extension type 3", 1, 3, TEST_HEADER },
 	};
 	for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
 		utp_context *ctx = test_context(1452);
@@ -108,6 +107,52 @@ static void check_malformed(const struct test_peer *peer)
 			"malformed %s: %s: taken %d, accepted %d, sent %zu", peer->name, cases[i].what, taken,
 			test_accept_count, test_sent_count);
 		utp_destroy(ctx);
+	}
+}
+
+// An extension libutp does not know is skipped, whether it comes first in the
+// packet or after a selective ACK.
+static void check_unknown_extension(const struct test_peer *peer)
+{
+	static const int exts[] = { 3, 255 };
+	for (size_t i = 0; i < sizeof exts / sizeof exts[0]; i++) {
+		int const ext = exts[i];
+		struct test_conn c = test_accept(peer, 0x2000, 1000);
+		struct test_pkt p = test_pkt(TEST_ST_SYN, 0x3000, 1, 0);
+		p.ext = ext;
+		test_receive_pkt(c.ctx, c.peer, &p);
+		test_expect(test_accept_count == 2, "unknown extension %s: SYN with type %d opens a connection",
+			peer->name, ext);
+
+		p = test_conn_pkt(&c, TEST_ST_DATA, 1001);
+		p.ext = ext;
+		p.sack_len = 4;
+		p.data = (const byte *)"ab";
+		p.len = 2;
+		test_receive_pkt(c.ctx, c.peer, &p);
+		test_expect(test_read_len == 2 && memcmp(test_read, "ab", 2) == 0,
+			"unknown extension %s: DATA with type %d after a selective ACK is read (%zu bytes)", peer->name,
+			ext, test_read_len);
+
+		p.seq_nr = 1002;
+		p.sack_len = 0;
+		p.data = (const byte *)"cd";
+		test_receive_pkt(c.ctx, c.peer, &p);
+		test_expect(test_read_len == 4 && memcmp(test_read, "abcd", 4) == 0,
+			"unknown extension %s: DATA with type %d first is read (%zu bytes)", peer->name, ext,
+			test_read_len);
+
+		(void)utp_write(c.s, test_data, 100);
+		p = test_conn_pkt(&c, TEST_ST_STATE, 1003);
+		p.ack_nr = test_seq_of(test_sent);
+		p.ext = ext;
+		test_receive_pkt(c.ctx, c.peer, &p);
+		size_t const before = test_sent_count;
+		test_now_ms += 5000;
+		utp_check_timeouts(c.ctx);
+		test_expect(test_sent_count == before, "unknown extension %s: STATE with type %d acks (%zu resent)",
+			peer->name, ext, test_sent_count - before);
+		utp_destroy(c.ctx);
 	}
 }
 
@@ -155,6 +200,7 @@ static void check_all(const struct test_peer *peer)
 	check_data(peer);
 	check_window(peer);
 	check_malformed(peer);
+	check_unknown_extension(peer);
 	check_reset_unknown(peer);
 }
 

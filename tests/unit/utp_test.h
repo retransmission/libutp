@@ -127,8 +127,8 @@ utp_socket *test_connect(utp_context *ctx, const struct test_peer *peer);
 void test_receive(utp_context *ctx, const struct test_peer *peer, const byte *buf, size_t len);
 
 // A packet the peer sends: test_pkt() fills in the peer's clock for the
-// timestamp, a 1 ms timestamp difference, test_peer_window and no selective
-// ACK; the test may change any field before test_receive_pkt().
+// timestamp, a 1 ms timestamp difference, test_peer_window and no extensions;
+// the test may change any field before test_receive_pkt().
 struct test_pkt {
 	int type;
 	uint16 conn_id;
@@ -136,6 +136,7 @@ struct test_pkt {
 	uint16 seq_nr, ack_nr;
 	uint64 sack; // selective ACK bits (bit i: seq_nr ack_nr + 2 + i)
 	int sack_len; // bytes of selective ACK: 0 (none), 4 or 8
+	int ext; // type of one more extension, after any selective ACK; 0 for none
 	const byte *data;
 	size_t len;
 };

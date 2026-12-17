@@ -1122,8 +1122,8 @@ void UTPSocket::send_rst(utp_context *ctx,
 // returns the end. Each extension is a 2-byte header (the next extension's
 // type, the length) and up to 255 zero bytes.
 //
-// libutp drops a packet whose first extension type is 3 or more (see
-// UTP_Version()). So the chain starts with an extension-bits header of zeros,
+// Many deployed copies of libutp drop a packet whose first extension type is
+// 3 or more. So the chain starts with an extension-bits header of zeros,
 // which libutp stores and never reads, and at least one padding extension
 // follows it: PROBE_PADDING_MIN is both headers, with the padding one empty.
 static const uint32 PROBE_PADDING_MIN = (2 + 8) + 2;
@@ -3648,7 +3648,8 @@ size_t utp_process_incoming(UTPSocket *conn, const byte *packet, size_t len, boo
 
 inline byte UTP_Version(PacketFormatV1 const* pf)
 {
-	return (pf->type() < ST_NUM_STATES && pf->ext < 3 ? pf->version() : 0);
+	// Any extension type is valid: BEP 29 lets receivers skip the ones they do not know.
+	return (pf->type() < ST_NUM_STATES ? pf->version() : 0);
 }
 
 UTPSocket::~UTPSocket()
