@@ -94,6 +94,8 @@ static void check_malformed(const struct test_peer *peer)
 		{ "version 0", 0, TEST_ST_SYN << 4, TEST_HEADER },
 		{ "version 2", 0, TEST_ST_SYN << 4 | 2, TEST_HEADER },
 		{ "type 5", 0, 5 << 4 | 1, TEST_HEADER },
+		{ "selective ACK missing", 1, 1, TEST_HEADER },
+		{ "unknown extension missing", 1, 3, TEST_HEADER },
 	};
 	for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
 		utp_context *ctx = test_context(1452);
@@ -191,6 +193,20 @@ static void check_reset_unknown(const struct test_peer *peer)
 	p.seq_nr = 777;
 	test_receive_pkt(ctx, peer, &p);
 	test_expect(test_sent_count == 3, "unknown %s: answered again once 10 s have passed", peer->name);
+
+	byte truncated[TEST_HEADER] = { TEST_ST_DATA << 4 | 1, 3, 0x43, 0x21 };
+	truncated[17] = 1;
+	int const taken = utp_process_udp(ctx, truncated, sizeof truncated,
+		(const struct sockaddr *)&peer->ss, peer->len);
+	test_expect(taken == 0 && test_sent_count == 3,
+		"unknown %s: broken extension chain is not taken (%d) or answered (%zu sent)", peer->name, taken,
+		test_sent_count - 3);
+
+	p.seq_nr = 780;
+	p.ext = 3;
+	test_receive_pkt(ctx, peer, &p);
+	test_expect(test_sent_count == 4 && test_type_of(test_sent) == TEST_ST_RESET && test_ack_of(test_sent) == 780,
+		"unknown %s: DATA with unknown extension is answered with RESET", peer->name);
 	utp_destroy(ctx);
 }
 

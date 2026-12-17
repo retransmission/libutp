@@ -118,24 +118,33 @@ static void check_fin_resent(const struct test_peer *peer)
 }
 
 // RESET on the receive id ends the connection with UTP_ECONNRESET; from
-// another port, or on another id, it is ignored.
-static void check_reset(const struct test_peer *peer)
+// another port, on another id, or with a broken extension chain, it is
+// ignored.
+static void check_reset(const struct test_peer *peer, int ext)
 {
 	struct test_conn c = test_connected(peer, MTU, 0, SYN_SEQ);
 	struct test_pkt rst = test_conn_pkt(&c, TEST_ST_RESET, c.peer_seq);
+	rst.ext = ext;
 	struct test_peer const elsewhere = test_other_port(peer);
 	test_receive_pkt(c.ctx, &elsewhere, &rst);
 	rst.conn_id = (uint16)(c.conn_id + 7);
 	test_receive_pkt(c.ctx, c.peer, &rst);
-	test_expect(test_error < 0 && utp_write(c.s, test_data, 10) == 10, "reset %s: a stray RESET is ignored",
-		peer->name);
+	byte truncated[TEST_HEADER] = {
+		TEST_ST_RESET << 4 | 1, 3, (byte)(c.conn_id >> 8), (byte)c.conn_id,
+	};
+	int const taken = utp_process_udp(c.ctx, truncated, sizeof truncated,
+		(const struct sockaddr *)&peer->ss, peer->len);
+	test_expect(taken == 0 && test_error < 0 && utp_write(c.s, test_data, 10) == 10,
+		"reset %s, extension %d: stray or broken RESET is ignored (taken %d)", peer->name, ext, taken);
 	rst.conn_id = c.conn_id;
 	test_receive_pkt(c.ctx, c.peer, &rst);
-	test_expect(test_error == UTP_ECONNRESET, "reset %s: UTP_ECONNRESET (%d)", peer->name, test_error);
-	test_expect(utp_write(c.s, test_data, 10) == 0, "reset %s: no more writes", peer->name);
+	test_expect(test_error == UTP_ECONNRESET, "reset %s, extension %d: UTP_ECONNRESET (%d)",
+		peer->name, ext, test_error);
+	test_expect(utp_write(c.s, test_data, 10) == 0, "reset %s, extension %d: no more writes", peer->name, ext);
 	test_error = -1;
 	test_receive_pkt(c.ctx, c.peer, &rst);
-	test_expect(test_error < 0, "reset %s: a second RESET reports no error (%d)", peer->name, test_error);
+	test_expect(test_error < 0, "reset %s, extension %d: a second RESET reports no error (%d)",
+		peer->name, ext, test_error);
 	utp_destroy(c.ctx);
 }
 
@@ -164,7 +173,8 @@ static void check_all(const struct test_peer *peer)
 	check_close_after_fin(peer);
 	check_close(peer);
 	check_fin_resent(peer);
-	check_reset(peer);
+	check_reset(peer, 0);
+	check_reset(peer, 3);
 	check_reset_after_close(peer);
 }
 

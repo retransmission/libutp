@@ -7,6 +7,7 @@
  */
 #include "utp_test.h"
 
+#include <stdlib.h>
 #include <string.h>
 
 enum { CONN_ID = 0x1234, SYN_SEQ = 500 };
@@ -52,14 +53,18 @@ static uint16 accept_syn(utp_context **ctx, const struct test_peer *peer)
 
 // A DATA packet: header, `ext_len` bytes of extensions starting with type
 // `ext`, then `payload` bytes of 'a' + seq_nr.
-static void send_data(utp_context *ctx, const struct test_peer *peer, uint16 seq, uint16 ack,
+static int send_data(utp_context *ctx, const struct test_peer *peer, uint16 seq, uint16 ack,
 	byte ext, const byte *exts, size_t ext_len, size_t payload)
 {
-	static byte pkt[2048];
+	size_t const len = TEST_HEADER + ext_len + payload;
+	byte *pkt = (byte *)malloc(len);
 	header(pkt, TEST_ST_DATA, CONN_ID + 1, seq, ack, ext);
 	if (ext_len) memcpy(pkt + TEST_HEADER, exts, ext_len); // exts is NULL when there are none
-	memset(pkt + TEST_HEADER + ext_len, 'a' + seq % 26, payload);
-	test_receive(ctx, peer, pkt, TEST_HEADER + ext_len + payload);
+	if (payload) memset(pkt + TEST_HEADER + ext_len, 'a' + seq % 26, payload);
+	int const taken = utp_process_udp_received(ctx, pkt, len, (const struct sockaddr *)&peer->ss, peer->len,
+		test_received_us);
+	free(pkt);
+	return taken;
 }
 
 static int got_all(size_t len, uint16 seq)
@@ -84,22 +89,24 @@ static void check_padded(const struct test_peer *peer)
 	uint16 const their = accept_syn(&ctx, peer);
 	byte exts[300];
 	size_t const n = padding(exts, 250);
-	send_data(ctx, peer, SYN_SEQ + 1, their, 2, exts, n, 100);
-	test_expect(got_all(100, SYN_SEQ + 1), "padded probe %s: its 100 bytes of data delivered (got %zu)",
-		peer->name, got_len);
+	int const taken = send_data(ctx, peer, SYN_SEQ + 1, their, 2, exts, n, 100);
+	test_expect(taken == 1 && got_all(100, SYN_SEQ + 1),
+		"padded probe %s: taken (%d) and its 100 bytes of data delivered (got %zu)", peer->name, taken,
+		got_len);
 	utp_destroy(ctx);
 }
 
-// A broken chain, followed by `payload` bytes, is dropped; the same seq_nr
-// sent intact afterwards arrives.
+// A broken chain, followed by `payload` bytes, is not taken for uTP; the same
+// seq_nr sent intact afterwards arrives.
 static void check_broken(const struct test_peer *peer, const char *what, byte ext, const byte *exts, size_t n,
 	size_t payload)
 {
 	utp_context *ctx;
 	uint16 const their = accept_syn(&ctx, peer);
-	send_data(ctx, peer, SYN_SEQ + 1, their, ext, exts, n, payload);
-	test_expect(got_len == 0, "%s %s: dropped (got %zu bytes)", what, peer->name, got_len);
-	send_data(ctx, peer, SYN_SEQ + 1, their, 0, NULL, 0, 100);
+	int const taken = send_data(ctx, peer, SYN_SEQ + 1, their, ext, exts, n, payload);
+	test_expect(taken == 0 && got_len == 0, "%s %s: dropped (taken %d, got %zu bytes)", what, peer->name,
+		taken, got_len);
+	(void)send_data(ctx, peer, SYN_SEQ + 1, their, 0, NULL, 0, 100);
 	test_expect(got_all(100, SYN_SEQ + 1), "%s %s: the connection still delivers (got %zu)", what, peer->name, got_len);
 	utp_destroy(ctx);
 }
@@ -115,6 +122,7 @@ int main(void)
 	// a padding extension of the packet's whole remaining length, then data
 	// that is not there
 	static const byte exact[] = { 255, 8, 0, 0, 0, 0, 0, 0, 0, 0, 255, 0 };
+	static const byte one_byte[] = { 0 };
 	for (int i = 0; i < TEST_FAMILIES; i++) {
 		const struct test_peer *peer = test_families[i].peer;
 		check_padded(peer);
@@ -122,6 +130,8 @@ int main(void)
 		check_broken(peer, "short extension bits", 2, short_bits, sizeof short_bits, 10);
 		check_broken(peer, "chain without its next extension", 2, no_next, sizeof no_next, 0);
 		check_broken(peer, "chain that does not end", 2, exact, sizeof exact, 0);
+		check_broken(peer, "padding first, missing", 255, NULL, 0, 0);
+		check_broken(peer, "padding first, 1-byte header", 255, one_byte, sizeof one_byte, 0);
 		check_broken(peer, "padding first, past the end", 255, past_end + 10, 2, 10);
 	}
 	return test_result();
