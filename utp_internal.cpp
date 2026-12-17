@@ -669,11 +669,13 @@ struct UTPSocket {
 	// When the window size is set to zero, start this timer. It will send a new packet every 30secs.
 	uint64 zerowindow_time;
 
-	uint32 conn_seed;
+	// Connection IDs are 16 bits, as on the wire. The two IDs of a
+	// connection are one apart, so they can be 0xffff and 0.
+	uint16 conn_seed;
 	// Connection ID for packets I receive
-	uint32 conn_id_recv;
+	uint16 conn_id_recv;
 	// Connection ID for packets I send
-	uint32 conn_id_send;
+	uint16 conn_id_send;
 	// Last rcv window we advertised, in bytes
 	size_t last_rcv_win;
 
@@ -3686,17 +3688,15 @@ void utp_initialize_socket(	utp_socket *conn,
 							const struct sockaddr *addr,
 							socklen_t addrlen,
 							bool need_seed_gen,
-							uint32 conn_seed,
-							uint32 conn_id_recv,
-							uint32 conn_id_send)
+							uint16 conn_seed,
+							uint16 conn_id_recv,
+							uint16 conn_id_send)
 {
 	const auto psaddr = PackedSockAddr((const SOCKADDR_STORAGE*)addr, addrlen);
 
 	if (need_seed_gen) {
 		do {
 			conn_seed = utp_call_get_random(conn->ctx, conn);
-			// we identify v1 and higher by setting the first two bytes to 0x0001
-			conn_seed &= 0xffff;
 		} while (conn->ctx->utp_sockets.contains(UTPSocketKey{ psaddr, conn_seed }));
 
 		conn_id_recv += conn_seed;

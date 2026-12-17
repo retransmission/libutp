@@ -80,11 +80,12 @@ struct PACKED_ATTRIBUTE RST_Info {
 
 struct UTPSocketKey {
 	PackedSockAddr addr;
-	uint32 recv_id;		 // "conn_seed", "conn_id"
+	// 16 bits, as on the wire: a key made from id + 1 or id - 1 wraps
+	uint16 recv_id;		 // "conn_seed", "conn_id"
 
 	UTPSocketKey(const PackedSockAddr& _addr, uint32 _recv_id) {
 		addr = _addr;
-		recv_id = _recv_id;
+		recv_id = uint16(_recv_id);
 	}
 
 	bool operator == (const UTPSocketKey &other) const {
