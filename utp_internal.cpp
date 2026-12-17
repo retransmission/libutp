@@ -824,6 +824,9 @@ struct UTPSocket {
 	}
 
 	void schedule_ack();
+	// Whether an ACK sent now has a selective ACK: packets are held past a hole. Reaching
+	// eof_pkt clears reorder_count before any EOF callback or ACK runs.
+	[[nodiscard]] bool sends_selective_ack() const noexcept { return reorder_count != 0; }
 
 	// called every time mtu_floor or mtu_ceiling are adjusted
 	void mtu_search_update();
@@ -1062,7 +1065,12 @@ void UTPSocket::send_data(byte* b, size_t length, bandwidth_type_t type, uint32 
 	} else {
 		send_to_sockaddr(ctx, b, length, peer_sockaddr, peer_sockaddr_len, flags);
 	}
-	removeSocketFromAckList(this);
+	// The packet carries ack_nr, so an ACK scheduled before it need not follow. Not while
+	// packets are held past a hole: only an ST_STATE carries the selective ACK that tells the
+	// peer which, so the ACK stays scheduled for that alone (utp_issue_deferred_acks()).
+	// send_ack() takes the socket off the list itself.
+	if (!sends_selective_ack())
+		removeSocketFromAckList(this);
 }
 
 void UTPSocket::send_ack(bool synack)
@@ -1081,9 +1089,7 @@ void UTPSocket::send_ack(bool synack)
 	pfa.pf.windowsize = (uint32)last_rcv_win;
 	len = sizeof(PacketFormatV1);
 
-	// we never need to send EACK for connections
-	// that are shutting down
-	if (reorder_count != 0 && state < CS_GOT_FIN) {
+	if (sends_selective_ack()) {
 		// if reorder count > 0, send an EACK.
 		// reorder count should always be 0
 		// for synacks, so this should not be
@@ -3553,8 +3559,8 @@ size_t utp_process_incoming(UTPSocket *conn, const byte *packet, size_t len, boo
 
 	// The ACK reports on the packet after pk_ack_nr, and a selective ACK on as many more as
 	// its mask has bits for (sack_reported_bits()). The peer adds a selective ACK to an ST_STATE
-	// whenever it holds packets out of order, until it has sent its FIN (send_ack() adds one
-	// only while state < CS_GOT_FIN). So an ST_STATE without one, before the peer's FIN, reports
+	// whenever it holds packets out of order; an older libutp stops once it has sent its FIN
+	// (its send_ack() tests state < CS_GOT_FIN). So an ST_STATE without one, before the peer's FIN, reports
 	// on every packet sent: none past pk_ack_nr has arrived. Other packets say nothing past
 	// pk_ack_nr + 1. A FIN still on its way is missed: until it arrives, which takes the peer's
 	// timeout if it was lost, RACK may resend the packets the peer holds, up to the halved window
@@ -3663,6 +3669,15 @@ size_t utp_process_incoming(UTPSocket *conn, const byte *packet, size_t len, boo
 		for (;;) {
 
 			if (conn->got_fin && conn->eof_pkt == conn->ack_nr) {
+				// reorder_count is not necessarily 0 at this point.
+				// even though it is most of the time, the other end
+				// may have sent packets with higher sequence numbers
+				// than what later end up being eof_pkt
+				// since we have received all packets up to eof_pkt
+				// just ignore the ones after it. Clear before any
+				// EOF callback or send_ack() sees stale held packets.
+				conn->reorder_count = 0;
+
 				if (conn->state != CS_FIN_SENT) {
 					conn->state = CS_GOT_FIN;
 					conn->rto_timeout = conn->ctx->current_ms + std::min<uint>(conn->rto * 3, 60);
@@ -3679,14 +3694,6 @@ size_t utp_process_incoming(UTPSocket *conn, const byte *packet, size_t len, boo
 				// the callbacks above (delay sample, read, EOF)
 				utp_update_clock(conn->ctx, conn);
 				conn->send_ack();
-
-				// reorder_count is not necessarily 0 at this point.
-				// even though it is most of the time, the other end
-				// may have sent packets with higher sequence numbers
-				// than what later end up being eof_pkt
-				// since we have received all packets up to eof_pkt
-				// just ignore the ones after it.
-				conn->reorder_count = 0;
 			}
 
 			// Quick get-out in case there is nothing to reorder
@@ -3712,13 +3719,11 @@ size_t utp_process_incoming(UTPSocket *conn, const byte *packet, size_t len, boo
 			conn->reorder_count--;
 		}
 
-		// A packet flush_packets() sends carries the ACK. Not the selective ACK of the
-		// packets held past ack_nr: send_ack() adds that to an ST_STATE only.
+		// a packet flush_packets() sends carries the ACK (send_data())
 		conn->schedule_ack();
 		// on_read and on_state_change above may have closed the socket
 		if (conn->state != CS_DESTROY) conn->flush_packets();
 		conn->notify_writable();
-		if (conn->reorder_count != 0 && conn->state < CS_GOT_FIN) conn->schedule_ack();
 	} else {
 		// Getting an out of order packet.
 		// The packet needs to be remembered and rearranged later.

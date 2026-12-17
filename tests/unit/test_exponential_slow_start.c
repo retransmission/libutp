@@ -697,6 +697,51 @@ static void check_probe_keeps_ack(void)
 	utp_destroy(c.ctx);
 }
 
+// A probe re-schedules any scheduled ACK, and while packets are held past a hole, send_data()
+// leaves the ACK scheduled for its selective ACK: an ST_STATE with it follows. With `closing`
+// too, while utp_close()'s FIN waits behind the DATA in flight.
+static void check_probe_leaves_carried_ack(int closing)
+{
+	// a probe of the binary search in flight, all before it acked: each probe below is acked
+	// in turn, so the next full packet is as long as the probe was
+	struct test_conn c = test_probe_out(&test_ipv4, 1452, 1000);
+	size_t full = test_dontfrag_len - TEST_HEADER;
+	(void)test_ack_old_packets(&c);
+	size_t probes = test_dontfrag_count;
+	test_expect(utp_write(c.s, test_data, full) == (ssize_t)full && test_dontfrag_count == probes + 1,
+		"probe leaves ACK: a probe is in flight");
+	uint16 const probe = test_seq_of(test_sent);
+
+	// The peer's DATA past a hole is held and schedules an ACK.
+	struct test_pkt p = test_conn_pkt(&c, TEST_ST_DATA, (uint16)(c.peer_seq + 1));
+	p.data = (const byte *)"held";
+	p.len = 4;
+	test_receive_pkt(c.ctx, c.peer, &p);
+	size_t before = test_sent_count;
+	test_expect(utp_write(c.s, test_data, full) == (ssize_t)full && test_sent_count == before + 1
+		&& test_dontfrag_count == probes + 1 && test_type_of(test_sent) == TEST_ST_DATA && test_sent[1] == 0,
+		"probe leaves ACK: DATA behind the probe is no probe, and has no selective ACK");
+
+	// The peer's STATE acks the probe, so the next DATA is the next probe.
+	full = test_dontfrag_len - TEST_HEADER;
+	test_now_ms += 10;
+	test_conn_ack(&c, probe);
+	probes = test_dontfrag_count;
+	before = test_sent_count;
+	test_expect(utp_write(c.s, test_data, full) == (ssize_t)full && test_sent_count == before + 1
+		&& test_dontfrag_count == probes + 1, "probe leaves ACK: the next DATA is a probe");
+
+	before = test_sent_count;
+	if (closing) {
+		utp_close(c.s);
+		test_expect(test_sent_count == before, "probe leaves ACK: the FIN waits behind the DATA in flight");
+	}
+	utp_issue_deferred_acks(c.ctx);
+	test_expect(test_sent_count == before + 1 && test_type_of(test_sent) == TEST_ST_STATE && test_sent[1] == 1,
+		"probe leaves ACK: an ST_STATE with the selective ACK (%zu sent)", test_sent_count - before);
+	utp_destroy(c.ctx);
+}
+
 // A 100-byte write, lost, then 6 round trips of full writes; returns the packets they send. With
 // `held`, the peer's window holds less than a packet: the write waits, and an RTO sends it first.
 static size_t flights_after_lost_write(int held)
@@ -837,5 +882,7 @@ int main(void)
 	check_logged_cur_window();
 	check_small_writes_send_no_probe();
 	check_probe_keeps_ack();
+	check_probe_leaves_carried_ack(0);
+	check_probe_leaves_carried_ack(1);
 	return test_result();
 }

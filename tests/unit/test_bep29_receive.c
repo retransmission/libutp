@@ -171,6 +171,98 @@ static void check_keepalive_sack(const struct test_peer *peer)
 	}
 }
 
+// libutp's own DATA carries ack_nr, so it replaces a scheduled ACK. Not while
+// packets are held past a hole: DATA has no selective ACK, and without the
+// STATE the peer would not learn which packets to resend.
+static void check_sack_after_data(const struct test_peer *peer)
+{
+	struct test_conn c = test_accept(peer, ID, 1000);
+	send_seq(&c, 1001, 10);
+	size_t before = test_sent_count;
+	test_expect(utp_write(c.s, test_data, 100) == 100 && test_sent_count == before + 1
+		&& test_type_of(test_sent) == TEST_ST_DATA && test_ack_of(test_sent) == 1001,
+		"sack after data %s: libutp's DATA acks 1001", peer->name);
+	test_expect(!flush_ack(&c) && test_sent_count == before + 1,
+		"sack after data %s: nothing held, so no STATE follows the DATA", peer->name);
+
+	// 1003 arrives before 1002, and acks libutp's DATA
+	c.peer_ack = test_seq_of(test_sent);
+	send_seq(&c, 1003, 10);
+	before = test_sent_count;
+	test_expect(utp_write(c.s, test_data, 100) == 100 && test_sent_count == before + 1
+		&& test_type_of(test_sent) == TEST_ST_DATA && test_ack_of(test_sent) == 1001 && test_sent[1] == 0,
+		"sack after data %s: DATA with 1003 held has ack_nr 1001 and no selective ACK", peer->name);
+	test_expect(flush_ack(&c) && test_sent_count == before + 2 && test_ack_of(test_sent) == 1001 && sack_has(4, 0, 1),
+		"sack after data %s: the STATE with the selective ACK of 1003 still goes out", peer->name);
+
+	// The same when a STATE from the peer makes libutp send: it acks the DATA
+	// in flight, which lets out the one Nagle held behind it.
+	uint16 const in_flight = test_seq_of(test_sent_nth(before)->head);
+	test_expect(utp_write(c.s, test_data, 100) == 100 && test_sent_count == before + 2,
+		"sack after data %s: a second small DATA waits for the first's ACK", peer->name);
+	send_seq(&c, 1004, 10);
+	c.peer_seq = 1005;
+	before = test_sent_count;
+	test_conn_ack(&c, in_flight);
+	test_expect(test_sent_count == before + 1 && test_type_of(test_sent) == TEST_ST_DATA,
+		"sack after data %s: the peer's STATE lets the held DATA out", peer->name);
+	test_expect(flush_ack(&c) && test_sent_count == before + 2 && sack_has(4, 0, 2) && sack_has(4, 1, 2),
+		"sack after data %s: the STATE with 1003 and 1004 follows it", peer->name);
+
+	// The same after libutp's FIN: the peer still sends, and must learn what
+	// arrived. 1005 acks the DATA in flight, or the FIN would wait behind it.
+	c.peer_ack = test_seq_of(test_sent_nth(before)->head);
+	send_seq(&c, 1005, 10);
+	before = test_sent_count;
+	utp_close(c.s);
+	test_expect(test_sent_count == before + 1 && test_type_of(test_sent) == TEST_ST_FIN,
+		"sack after data %s: libutp's FIN goes out", peer->name);
+	test_expect(flush_ack(&c) && test_sent_count == before + 2 && sack_has(4, 2, 3),
+		"sack after data %s: after libutp's FIN, the STATE with 1003 to 1005 (%zu sent)", peer->name,
+		test_sent_count - before);
+	utp_destroy(c.ctx);
+
+	// And when the FIN waits behind DATA in flight.
+	c = test_accept(peer, ID, 1000);
+	send_seq(&c, 1001, 10);
+	(void)flush_ack(&c);
+	send_seq(&c, 1003, 10);
+	before = test_sent_count;
+	test_expect(utp_write(c.s, test_data, 100) == 100 && test_sent_count == before + 1
+		&& test_type_of(test_sent) == TEST_ST_DATA,
+		"sack after data %s: DATA with 1003 held, before the close", peer->name);
+	utp_close(c.s);
+	test_expect(flush_ack(&c) && test_sent_count == before + 2 && test_ack_of(test_sent) == 1001 && sack_has(4, 0, 1),
+		"sack after data %s: a FIN waiting behind DATA, and the STATE with 1003 (%zu sent)", peer->name,
+		test_sent_count - before);
+	utp_destroy(c.ctx);
+}
+
+// Packets numbered past eof_pkt may arrive before the FIN does. Once ack_nr
+// reaches eof_pkt, those packets are ignored and the ACK sent for the FIN
+// carries no selective ACK, both before and after libutp's own utp_close().
+static void check_data_past_eof_before_fin(const struct test_peer *peer)
+{
+	for (int closing = 0; closing < 2; closing++) {
+		struct test_conn c = test_accept(peer, ID, 1000);
+		send_seq(&c, 1001, 10);
+		if (closing) {
+			utp_close(c.s);
+			test_expect(test_type_of(test_sent) == TEST_ST_FIN,
+				"past eof %s (closing=1): libutp's FIN goes out", peer->name);
+		}
+		send_seq(&c, 1003, 10);
+		size_t const before = test_sent_count;
+		struct test_pkt fin = test_conn_pkt(&c, TEST_ST_FIN, 1002);
+		test_receive_pkt(c.ctx, c.peer, &fin);
+		test_expect(test_sent_count == before + 1 && test_type_of(test_sent) == TEST_ST_STATE
+			&& test_ack_of(test_sent) == 1002 && test_sent[1] == 0,
+			"past eof %s (closing=%d): FIN ACK has no selective ACK (sent %zu, ext %u)",
+			peer->name, closing, test_sent_count - before, (unsigned)test_sent[1]);
+		utp_destroy(c.ctx);
+	}
+}
+
 static void check_duplicates(const struct test_peer *peer)
 {
 	struct test_conn c = test_accept(peer, ID, 1000);
@@ -241,6 +333,8 @@ static void check_all(const struct test_peer *peer)
 	check_out_of_order(peer);
 	check_sack_length(peer);
 	check_keepalive_sack(peer);
+	check_sack_after_data(peer);
+	check_data_past_eof_before_fin(peer);
 	check_duplicates(peer);
 	check_far_ahead(peer);
 	check_wrap(peer);
