@@ -3581,7 +3581,7 @@ size_t utp_process_incoming(UTPSocket *conn, const byte *packet, size_t len, boo
 		// if we have received a FIN packet, and the EOF-sequence number
 		// is lower than the sequence number of the packet we just received
 		// something is wrong.
-		if (conn->got_fin && pk_seq_nr > conn->eof_pkt) {
+		if (conn->got_fin && wrapping_compare_less(conn->eof_pkt, pk_seq_nr, SEQ_NR_MASK)) {
 
 			#if UTP_DEBUG_LOGGING
 			conn->log(UTP_LOG_DEBUG, "Got an invalid packet sequence number, past EOF "

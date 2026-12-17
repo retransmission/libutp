@@ -57,6 +57,32 @@ static void check_fin_out_of_order(const struct test_peer *peer)
 	utp_destroy(c.ctx);
 }
 
+// As above, across the seq_nr wrap: 0xffff is before a FIN at 0, and 0 is past a FIN at 0xffff.
+static void check_fin_wrap(const struct test_peer *peer)
+{
+	struct test_conn c = test_accept(peer, ID, 0xfffc);
+	send_seq(&c, TEST_ST_DATA, 0xfffd, "ab");
+	send_seq(&c, TEST_ST_FIN, 0x0000, NULL);
+	send_seq(&c, TEST_ST_DATA, 0xffff, "ef");
+	utp_issue_deferred_acks(c.ctx);
+	test_expect(test_ack_of(test_sent) == 0xfffd && test_sent[1] == 1 && test_be32(test_sent + TEST_HEADER + 2) == 0x03000000,
+		"fin wrap %s: 0xffff, before the FIN at 0, is held", peer->name);
+	send_seq(&c, TEST_ST_DATA, 0xfffe, "cd");
+	test_expect(read_is("abcdef") && test_on_eof == 1, "fin wrap %s: 0xfffe read, then 0xffff, then EOF", peer->name);
+	utp_destroy(c.ctx);
+
+	c = test_accept(peer, ID, 0xfffc);
+	send_seq(&c, TEST_ST_DATA, 0xfffd, "ab");
+	send_seq(&c, TEST_ST_FIN, 0xffff, NULL);
+	send_seq(&c, TEST_ST_DATA, 0x0000, "past");
+	utp_issue_deferred_acks(c.ctx);
+	test_expect(test_ack_of(test_sent) == 0xfffd && test_sent[1] == 1 && test_be32(test_sent + TEST_HEADER + 2) == 0x01000000,
+		"fin wrap %s: 0, past the FIN at 0xffff, is not held", peer->name);
+	send_seq(&c, TEST_ST_DATA, 0xfffe, "cd");
+	test_expect(read_is("abcd") && test_on_eof == 1, "fin wrap %s: 0xfffe read, then EOF", peer->name);
+	utp_destroy(c.ctx);
+}
+
 // Closing after EOF destroys the socket without a FIN of libutp's own.
 static void check_close_after_fin(const struct test_peer *peer)
 {
@@ -157,6 +183,7 @@ static void check_all(const struct test_peer *peer)
 {
 	check_fin(peer);
 	check_fin_out_of_order(peer);
+	check_fin_wrap(peer);
 	check_close_after_fin(peer);
 	check_close(peer);
 	check_fin_resent(peer);
