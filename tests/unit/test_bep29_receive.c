@@ -2,7 +2,8 @@
  * libutp as the receiver of BEP 29 DATA: packets are read in seq_nr order,
  * held while one before them is missing, read once however often they
  * arrive, and acked with STATE packets whose ack_nr is the last packet read
- * and whose selective ACK marks the ones held. seq_nr wraps at 16 bits.
+ * and whose selective ACK marks the ones held, all of them: its mask is as
+ * long as they need. seq_nr wraps at 16 bits.
  */
 #include "utp_test.h"
 
@@ -51,6 +52,19 @@ static uint32 sack_of_sent(size_t *len)
 	return (uint32)m[0] | (uint32)m[1] << 8 | (uint32)m[2] << 16 | (uint32)m[3] << 24;
 }
 
+// Whether the last packet sent has a selective ACK of `len` bytes and nothing
+// after it, in which bit `bit` is one of `count` set.
+static int sack_has(size_t len, size_t bit, size_t count)
+{
+	size_t sent_len;
+	(void)sack_of_sent(&sent_len);
+	if (sent_len != len || test_sent_len != TEST_HEADER + 2 + len || bit >= len * 8) return 0;
+	const byte *m = test_sent + TEST_HEADER + 2;
+	size_t set = 0;
+	for (size_t i = 0; i < len * 8; i++) set += m[i / 8] >> (i % 8) & 1;
+	return set == count && (m[bit / 8] >> (bit % 8) & 1);
+}
+
 static void check_in_order(const struct test_peer *peer)
 {
 	struct test_conn c = test_accept(peer, ID, 1000);
@@ -91,6 +105,72 @@ static void check_out_of_order(const struct test_peer *peer)
 	test_expect(test_ack_of(test_sent) == 1004 && test_sent[1] == 0, "out of order %s: ack_nr 1004, no selective ACK",
 		peer->name);
 	utp_destroy(c.ctx);
+}
+
+// The selective ACK's mask has a bit for every packet held, and is the
+// multiple of 4 bytes (BEP 29) that reaches the furthest: 128 bytes for the
+// furthest libutp holds, 1023 past the next one it expects.
+static void check_sack_length(const struct test_peer *peer)
+{
+	static const struct { size_t bit, len; } cases[] = {
+		{ 0, 4 }, { 29, 4 }, { 31, 4 }, { 32, 8 }, { 63, 8 }, { 64, 12 }, { 1022, 128 },
+	};
+	for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+		struct test_conn c = test_accept(peer, ID, 1000);
+		send_seq(&c, (uint16)(1002 + cases[i].bit), 10);
+		test_expect(flush_ack(&c) && test_ack_of(test_sent) == 1000 && sack_has(cases[i].len, cases[i].bit, 1),
+			"sack length %s: a packet held at bit %zu makes a mask of %zu bytes, got %u", peer->name,
+			cases[i].bit, cases[i].len, (unsigned)test_sent[TEST_HEADER + 1]);
+		utp_destroy(c.ctx);
+	}
+
+	// Packets held near and far: one mask marks them all, and gets shorter
+	// as the packets before them arrive.
+	struct test_conn c = test_accept(peer, ID, 1000);
+	send_seq(&c, 1003, 10);
+	send_seq(&c, 1002 + 40, 10);
+	send_seq(&c, 1002 + 500, 10);
+	test_expect(flush_ack(&c) && sack_has(64, 1, 3) && sack_has(64, 40, 3) && sack_has(64, 500, 3),
+		"sack length %s: bits 1, 40 and 500 in one mask of 64 bytes, got %u", peer->name,
+		(unsigned)test_sent[TEST_HEADER + 1]);
+	send_seq(&c, 1001, 10);
+	send_seq(&c, 1002, 10);
+	// 1003 is read: ack_nr 1003, and 1042 and 1502 are 3 bits lower
+	test_expect(flush_ack(&c) && test_ack_of(test_sent) == 1003 && sack_has(64, 37, 2) && sack_has(64, 497, 2),
+		"sack length %s: the bits follow ack_nr %u", peer->name, test_ack_of(test_sent));
+	for (uint16 seq = 1004; seq < 1002 + 40; seq++) send_seq(&c, seq, 10);
+	// 1042 is read: only 1502 is held, 458 past ack_nr 1042 + 2
+	test_expect(flush_ack(&c) && test_ack_of(test_sent) == 1042 && sack_has(60, 458, 1),
+		"sack length %s: one packet left, a mask of 60 bytes, got %u", peer->name,
+		(unsigned)test_sent[TEST_HEADER + 1]);
+	utp_destroy(c.ctx);
+}
+
+// A keepalive acks one packet less than libutp has read, so its mask starts
+// one packet earlier: a packet held at the far end of the reorder buffer is
+// one bit further along, and still in it. The buffer has 16 slots at first,
+// and the furthest packet libutp holds is the last bit of the longest mask.
+static void check_keepalive_sack(const struct test_peer *peer)
+{
+	// `past` the next packet expected, 1002
+	static const struct { size_t past, len; } cases[] = { { 14, 4 }, { 1023, 128 } };
+	for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+		size_t const past = cases[i].past, len = cases[i].len;
+		struct test_conn c = test_accept(peer, ID, 1000);
+		send_seq(&c, 1001, 10);
+		send_seq(&c, (uint16)(1002 + past), 10);
+		test_expect(flush_ack(&c) && test_ack_of(test_sent) == 1001 && sack_has(len, past - 1, 1),
+			"keepalive %s: %zu is bit %zu past ack_nr 1001", peer->name, 1002 + past, past - 1);
+		size_t const before = test_sent_count;
+		test_now_ms += 29000;
+		utp_check_timeouts(c.ctx);
+		test_expect(test_sent_count == before + 1 && test_type_of(test_sent) == TEST_ST_STATE
+			&& test_ack_of(test_sent) == 1000 && sack_has(len, past, 1),
+			"keepalive %s: ack_nr 1000, and %zu is bit %zu of %zu bytes (%zu sent, ack_nr %u, %u bytes)", peer->name,
+			1002 + past, past, len, test_sent_count - before, test_ack_of(test_sent),
+			(unsigned)test_sent[TEST_HEADER + 1]);
+		utp_destroy(c.ctx);
+	}
 }
 
 static void check_duplicates(const struct test_peer *peer)
@@ -161,6 +241,8 @@ static void check_all(const struct test_peer *peer)
 {
 	check_in_order(peer);
 	check_out_of_order(peer);
+	check_sack_length(peer);
+	check_keepalive_sack(peer);
 	check_duplicates(peer);
 	check_far_ahead(peer);
 	check_wrap(peer);

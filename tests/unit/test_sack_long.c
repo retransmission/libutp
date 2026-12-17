@@ -3,6 +3,10 @@
  * bytes, but libutp takes any length up to 255 and resends the packet the
  * mask leaves out. A build with UTP_DEBUG_LOGGING logs the mask as one digit
  * per bit; the test checks that line has all of them, then its "]".
+ *
+ * Every bit of a mask longer than 4 bytes reports on a packet: one the mask
+ * leaves out is lost if a packet sent well after it is acked, also past the
+ * 30 packets a 4-byte mask from an older libutp reports on.
  */
 #include "utp_test.h"
 
@@ -78,8 +82,48 @@ static void check_length(int sack_len)
 	utp_destroy(c.ctx);
 }
 
+// 37 packets, then two more 8 ms later. The peer has all but the first and
+// the 37th. The first has three acked after it and is resent for that. The
+// 37th has only two, but they were sent well after it, so it is lost too:
+// its bit is the 36th of an 8-byte mask.
+static void check_reports_past_30_bits(void)
+{
+	enum { PAYLOAD = MTU - TEST_HEADER, EARLY = 37, LATE = 2 };
+	struct test_conn c = test_done_at_ceiling(&test_ipv4);
+	// grow the window until it takes all of test_data, more than the 39 packets
+	size_t sent = 0;
+	for (int round = 0; round < 50 && sent * PAYLOAD + PAYLOAD <= sizeof test_data; round++) {
+		uint16 first;
+		sent = test_conn_fill(&c, &first);
+		(void)test_ack_old_packets(&c);
+	}
+
+	size_t before = test_sent_count;
+	(void)utp_write(c.s, test_data, EARLY * PAYLOAD);
+	uint16 const first = test_seq_of(test_sent_nth(before)->head);
+	test_now_ms += 8;
+	(void)utp_write(c.s, test_data, LATE * PAYLOAD);
+	test_expect(test_sent_count == before + EARLY + LATE && test_seq_of(test_sent) == (uint16)(first + EARLY + LATE - 1),
+		"reported bits: %d packets, then %d more, got %zu", EARLY, LATE, test_sent_count - before);
+
+	test_now_ms += 10;
+	c.peer_ack = (uint16)(first - 1);
+	struct test_pkt p = test_conn_pkt(&c, TEST_ST_STATE, c.peer_seq);
+	// bit i is for packet first + 1 + i: all 38 after the first, but not first + 36
+	p.sack = (((uint64)1 << (EARLY + LATE - 1)) - 1) & ~((uint64)1 << (EARLY - 2));
+	p.sack_len = 8;
+	before = test_sent_count;
+	test_receive_pkt(c.ctx, c.peer, &p);
+	test_expect(test_sent_count == before + 2 && test_seq_of(test_sent_nth(before)->head) == first
+		&& test_seq_of(test_sent) == (uint16)(first + EARLY - 1),
+		"reported bits: %u and %u are resent, got %zu sends, the last %u", (unsigned)first,
+		(unsigned)(uint16)(first + EARLY - 1), test_sent_count - before, (unsigned)test_seq_of(test_sent));
+	utp_destroy(c.ctx);
+}
+
 int main(void)
 {
+	check_reports_past_30_bits();
 	check_length(4);
 	check_length(128); // 1024 digits
 	check_length(255);
