@@ -2799,6 +2799,30 @@ size_t UTPSocket::get_packet_size() const
 	return mtu_floor - get_header_size();
 }
 
+// Walks the extension chain of a packet of `len` bytes, at least a header. Returns where the
+// payload starts, or nullptr if an extension runs past the end of the packet or extension bits
+// are not 8 bytes long. Points `*sack` and `*bits`, if given, at the selective ACK and the
+// extension bits the chain has.
+[[nodiscard]] static const byte *parse_extensions(const byte *const packet, size_t const len,
+	const byte **const sack = nullptr, const byte **const bits = nullptr) noexcept
+{
+	const byte *const end = packet + len;
+	const byte *p = packet + sizeof(PacketFormatV1);
+	uint type = ((const PacketFormatV1*)packet)->ext;
+	while (type != 0) {
+		// an extension: the next one's type, its length, then its bytes
+		if (end - p < 2 || end - p - 2 < p[1]) return nullptr;
+		if (type == 1 && sack != nullptr) *sack = p + 2; // selective ACK
+		if (type == UTP_EXT_BITS) {
+			if (p[1] != 8) return nullptr;
+			if (bits != nullptr) *bits = p + 2;
+		}
+		type = p[0];
+		p += 2 + p[1];
+	}
+	return p;
+}
+
 // Process an incoming packet
 // syn is true if this is the first packet received. It will cut off parsing
 // as soon as the header is done
@@ -2859,10 +2883,9 @@ size_t utp_process_incoming(UTPSocket *conn, const byte *packet, size_t len, boo
 	// TODO: maybe send a ST_RESET if we're in CS_RESET?
 
 	const byte *selack_ptr = NULL;
+	const byte *ext_bits = NULL;
 
 	// Unpack UTP packet options
-	// Data pointer
-	const byte *data = (const byte*)pf1 + conn->get_header_size();
 	if (conn->get_header_size() > len) {
 
 		#if UTP_DEBUG_LOGGING
@@ -2871,46 +2894,24 @@ size_t utp_process_incoming(UTPSocket *conn, const byte *packet, size_t len, boo
 
 		return 0;
 	}
-	// Skip the extension headers
-	uint extension = pf1->ext;
-	if (extension != 0) {
-		do {
-			// Verify that the packet is valid.
-			data += 2;
+	// Data pointer, past the extension headers
+	const byte *const data = parse_extensions(packet, len, &selack_ptr, &ext_bits);
+	if (data == NULL) {
 
-			if ((int)(packet_end - data) < 0 || (int)(packet_end - data) < data[-1]) {
+		#if UTP_DEBUG_LOGGING
+		conn->log(UTP_LOG_DEBUG, "Invalid extension chain");
+		#endif
 
-				#if UTP_DEBUG_LOGGING
-				conn->log(UTP_LOG_DEBUG, "Invalid len of extensions");
-				#endif
+		return 0;
+	}
+	if (ext_bits != NULL) {
+		memcpy(conn->extensions, ext_bits, 8);
 
-				return 0;
-			}
-
-			switch(extension) {
-			case 1: // Selective Acknowledgment
-				selack_ptr = data;
-				break;
-			case UTP_EXT_BITS:
-				if (data[-1] != 8) {
-
-					#if UTP_DEBUG_LOGGING
-					conn->log(UTP_LOG_DEBUG, "Invalid len of extension bits header");
-					#endif
-
-					return 0;
-				}
-				memcpy(conn->extensions, data, 8);
-
-				#if UTP_DEBUG_LOGGING
-				conn->log(UTP_LOG_DEBUG, "got extension bits:%02x%02x%02x%02x%02x%02x%02x%02x",
-					conn->extensions[0], conn->extensions[1], conn->extensions[2], conn->extensions[3],
-					conn->extensions[4], conn->extensions[5], conn->extensions[6], conn->extensions[7]);
-				#endif
-			}
-			extension = data[-2];
-			data += data[-1];
-		} while (extension);
+		#if UTP_DEBUG_LOGGING
+		conn->log(UTP_LOG_DEBUG, "got extension bits:%02x%02x%02x%02x%02x%02x%02x%02x",
+			conn->extensions[0], conn->extensions[1], conn->extensions[2], conn->extensions[3],
+			conn->extensions[4], conn->extensions[5], conn->extensions[6], conn->extensions[7]);
+		#endif
 	}
 
 	if (conn->state == CS_SYN_SENT) {
@@ -4149,6 +4150,15 @@ int utp_process_udp_received(utp_context *ctx, const byte *buffer, size_t len, c
 
 		UTPSocket::send_rst(ctx, addr, id, seq_nr, utp_call_get_random(ctx, NULL));
 		return 1;
+	}
+
+	// Like a SYN of another version or type, one whose extension chain is broken is not uTP:
+	// it opens no connection and gets no answer.
+	if (parse_extensions(buffer, len) == nullptr) {
+		#if UTP_DEBUG_LOGGING
+		ctx->log(UTP_LOG_DEBUG, NULL, "recv %s SYN with an invalid extension chain", addrfmt(addr, addrbuf));
+		#endif
+		return 0;
 	}
 
 	if (auto* const conn = ctx->utp_sockets.lookup(UTPSocketKey{ addr, id + 1 }); conn != nullptr) {

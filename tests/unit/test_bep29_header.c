@@ -85,6 +85,48 @@ static void check_window(const struct test_peer *peer)
 	}
 }
 
+// A SYN whose extension chain is broken is not taken for uTP either: it opens
+// nothing, and as a resend of a SYN that opened a connection, it is not
+// answered. A SYN whose chain is whole opens a connection.
+static void check_syn_extensions(const struct test_peer *peer)
+{
+	static const struct { const char *what; byte ext; byte chain[16]; size_t len; } cases[] = {
+		{ "extension bits", 2, { 0, 8 }, 10 },
+		{ "extension bits, then an unknown extension", 2, { 255, 8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2 }, 14 },
+		{ "a selective ACK that is not there", 1, { 0 }, 0 },
+		{ "extension bits that are not there", 2, { 0 }, 0 },
+		{ "an unknown extension that is not there", 255, { 0 }, 0 },
+		{ "extension bits past the end", 2, { 0, 8, 0, 0, 0, 0 }, 6 },
+		{ "extension bits of 4 bytes", 2, { 0, 4 }, 6 },
+		{ "a next extension that is not there", 2, { 1, 8 }, 10 },
+	};
+	const struct sockaddr *const to = (const struct sockaddr *)&peer->ss;
+	for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+		utp_context *ctx = test_context(1452);
+		test_track(ctx);
+		byte pkt[TEST_HEADER + sizeof cases[0].chain] = { TEST_ST_SYN << 4 | 1, 0, 0x20, 0x00 };
+		pkt[17] = 1; // seq_nr 1
+		pkt[1] = cases[i].ext;
+		memcpy(pkt + TEST_HEADER, cases[i].chain, cases[i].len);
+		int const valid = i < 2;
+		int taken = utp_process_udp(ctx, pkt, TEST_HEADER + cases[i].len, to, peer->len);
+		test_expect(taken == valid && test_accept_count == valid && (test_sent_count != 0) == valid,
+			"syn extensions %s: %s: taken %d, accepted %d, sent %zu", peer->name, cases[i].what, taken,
+			test_accept_count, test_sent_count);
+		if (!valid) {
+			pkt[1] = 0;
+			(void)utp_process_udp(ctx, pkt, TEST_HEADER, to, peer->len);
+			size_t const sent = test_sent_count;
+			pkt[1] = cases[i].ext;
+			taken = utp_process_udp(ctx, pkt, TEST_HEADER + cases[i].len, to, peer->len);
+			test_expect(taken == 0 && test_accept_count == 1 && test_sent_count == sent,
+				"syn extensions %s: %s, resent: taken %d, accepted %d, %zu sent", peer->name, cases[i].what,
+				taken, test_accept_count, test_sent_count - sent);
+		}
+		utp_destroy(ctx);
+	}
+}
+
 // A SYN that is malformed in one way is not taken for uTP and opens nothing.
 static void check_malformed(const struct test_peer *peer)
 {
@@ -154,6 +196,7 @@ static void check_all(const struct test_peer *peer)
 	check_syn(peer);
 	check_data(peer);
 	check_window(peer);
+	check_syn_extensions(peer);
 	check_malformed(peer);
 	check_reset_unknown(peer);
 }
