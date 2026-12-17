@@ -303,6 +303,13 @@ static void check_not_utp(const struct test_peer *peer)
 	utp_icmp_report const short_report = make_report(peer, pkt, TEST_HEADER - 1, port_unreachable(peer), 0);
 	test_expect(utp_process_icmp(ctx, &short_report) == 0,
 		"not uTP %s: a 19-byte payload is ignored", peer->name);
+	pkt[1] = 3;
+	test_expect(new_api(ctx, peer, pkt) == 0
+		&& utp_process_icmp_fragmentation(ctx, pkt, TEST_HEADER,
+			(const struct sockaddr *)&peer->ss, peer->len, 576) == 0
+		&& !test_last_mtu("ICMP").seen,
+		"not uTP %s: an extension libutp never sends is ignored", peer->name);
+	pkt[1] = 0;
 	pkt[2] ^= 0x55;
 	test_expect(new_api(ctx, peer, pkt) == 0, "not uTP %s: an unknown connection id is ignored",
 		peer->name);

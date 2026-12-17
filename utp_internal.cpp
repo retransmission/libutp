@@ -4273,7 +4273,8 @@ static UTPSocket* parse_icmp_payload(utp_context *ctx, const byte *buffer, size_
 	const byte version = UTP_Version(pf);
 	const uint32 id = uint32(pf->connid);
 
-	if (version != 1) {
+	// ICMP quotes a packet we sent, and libutp never sends an extension type above UTP_EXT_BITS.
+	if (version != 1 || pf->ext > UTP_EXT_BITS) {
 		#if UTP_DEBUG_LOGGING
 		ctx->log(UTP_LOG_DEBUG, NULL, "Ignoring ICMP from %s: not UTP version 1", addrfmt(addr, addrbuf));
 		#endif
