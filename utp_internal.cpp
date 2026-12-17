@@ -611,6 +611,9 @@ struct UTPSocket {
 	bool timeout_undo_pending:1;
 	// The peer has sent a selective ACK: it adds one whenever it holds packets past a hole
 	bool peer_sent_sack:1;
+	// While an ACK is scheduled: a packet that is no MTU probe has carried ack_nr since
+	// (send_data(), send_packet())
+	bool ack_nr_carried:1;
 	// The UTP_ON_ERROR code of the last ICMP report that left the connection
 	// open, given when a timeout ends it; -1: none since the peer's last packet
 	int8 icmp_error;
@@ -807,6 +810,9 @@ struct UTPSocket {
 	}
 
 	void schedule_ack();
+	// Whether an ACK sent now has a selective ACK: packets are held past a hole, and the
+	// connection is not shutting down.
+	[[nodiscard]] bool sends_selective_ack() const noexcept { return reorder_count != 0 && state < CS_GOT_FIN; }
 
 	// called every time mtu_floor or mtu_ceiling are adjusted
 	void mtu_search_update();
@@ -981,6 +987,7 @@ void send_to_addr(utp_context *ctx, const byte *p, size_t len, const PackedSockA
 
 void UTPSocket::schedule_ack()
 {
+	ack_nr_carried = false;
 	if (ida == -1){
 		#if UTP_DEBUG_LOGGING
 		log(UTP_LOG_DEBUG, "schedule_ack");
@@ -1031,7 +1038,14 @@ void UTPSocket::send_data(byte* b, size_t length, bandwidth_type_t type, uint32 
 		seq_nr, ack_nr);
 #endif
 	send_to_sockaddr(ctx, b, length, peer_sockaddr, peer_sockaddr_len, flags);
-	removeSocketFromAckList(this);
+	// The packet carries ack_nr, so an ACK scheduled before it need not follow. Not while
+	// packets are held past a hole: only an ST_STATE carries the selective ACK that tells the
+	// peer which, so the ACK stays scheduled for that alone (utp_issue_deferred_acks()).
+	// send_ack() takes the socket off the list itself.
+	if (sends_selective_ack())
+		ack_nr_carried = true;
+	else
+		removeSocketFromAckList(this);
 }
 
 void UTPSocket::send_ack(bool synack)
@@ -1053,7 +1067,7 @@ void UTPSocket::send_ack(bool synack)
 
 	// we never need to send EACK for connections
 	// that are shutting down
-	if (reorder_count != 0 && state < CS_GOT_FIN) {
+	if (sends_selective_ack()) {
 		// if reorder count > 0, send an EACK.
 		// reorder count should always be 0
 		// for synacks, so this should not be
@@ -1259,11 +1273,11 @@ void UTPSocket::send_packet(OutgoingPacket *pkt)
 	inflight_peak = std::max(inflight_peak, cur_window);
 	byte *p = write_padding(probe + header_size, pkt->padding);
 	memcpy(p, pkt->data + header_size, pkt->length - header_size);
-	// send_data() takes the socket off the ACK list: the probe carries the ACK. The path may drop
-	// the probe for its size, so a scheduled ACK still goes out on its own.
-	bool const ack_scheduled = ida != -1;
+	// send_data() takes the probe as carrying the scheduled ACK. The path may drop the probe for
+	// its size, so an ACK that no earlier packet carried still goes out on its own.
+	bool const ack_owed = ida != -1 && !ack_nr_carried;
 	send_data(probe, mtu_probe_size, type, UTP_UDP_DONTFRAG);
-	if (ack_scheduled) schedule_ack();
+	if (ack_owed) schedule_ack();
 	free(probe);
 	// send_data() counts the header as a payload packet's overhead
 	if (type == payload_bandwidth && ctx->callbacks[UTP_ON_OVERHEAD_STATISTICS])
@@ -3599,13 +3613,11 @@ size_t utp_process_incoming(UTPSocket *conn, const byte *packet, size_t len, boo
 			conn->reorder_count--;
 		}
 
-		// A packet flush_packets() sends carries the ACK. Not the selective ACK of the
-		// packets held past ack_nr: send_ack() adds that to an ST_STATE only.
+		// a packet flush_packets() sends carries the ACK (send_data())
 		conn->schedule_ack();
 		// on_read and on_state_change above may have closed the socket
 		if (conn->state != CS_DESTROY) conn->flush_packets();
 		conn->notify_writable();
-		if (conn->reorder_count != 0 && conn->state < CS_GOT_FIN) conn->schedule_ack();
 	} else {
 		// Getting an out of order packet.
 		// The packet needs to be remembered and rearranged later.
@@ -3800,6 +3812,7 @@ utp_socket*	utp_create_socket(utp_context *ctx)
 	conn->timeout_resent		= false;
 	conn->timeout_undo_pending	= false;
 	conn->peer_sent_sack		= false;
+	conn->ack_nr_carried		= false;
 	conn->last_acked			= 0;
 	conn->latest_acked_send_time	= 0;
 	conn->undo_max_window		= 0;
@@ -4705,7 +4718,12 @@ void utp_issue_deferred_acks(utp_context *ctx)
 		utp_update_clock(ctx, NULL);
 	for (size_t i = 0; i < ctx->ack_sockets.size(); i++) {
 		UTPSocket *conn = ctx->ack_sockets[i];
-		conn->send_ack();
+		// ack_nr went out on a packet and there is no selective ACK to add, as when the
+		// connection is shutting down: nothing is left to send
+		if (conn->ack_nr_carried && !conn->sends_selective_ack())
+			removeSocketFromAckList(conn);
+		else
+			conn->send_ack();
 		i--;
 	}
 }
