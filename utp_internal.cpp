@@ -2462,7 +2462,8 @@ void UTPSocket::selective_ack(uint base, const byte *mask, byte len, uint64 now,
 	int nr = 0;
 
 #if UTP_DEBUG_LOGGING
-	char bitmask[1024] = {0};
+	// a digit per bit, and the NUL: len is a byte, so up to 255 * 8 digits
+	char bitmask[255 * 8 + 1] = {0};
 	int counter = bits;
 	for (int i = 0; i <= bits; ++i) {
 		bool bit_set = counter >= 0 && mask[counter>>3] & (1 << (counter & 7));
