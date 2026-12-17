@@ -109,9 +109,8 @@ static int transfer(const struct test_peer *peer, uint64 udp_mtu, size_t path)
 	utp_set_callback(receiver, UTP_ON_READ, on_read);
 	sender = test_context(udp_mtu);
 	utp_set_callback(sender, UTP_SENDTO, on_sendto);
-	// utp_connect() leaves fast_resend_seq_nr at 1, and selective_ack()
-	// resends nothing when seq_nr starts more than half the space away from
-	// it: each lost probe would cost a timeout. Start near it: the SYN at 1000.
+	// A fixed seq_nr, the SYN at 1000, keeps the test away from the wrap: a
+	// packet with seq_nr 0 is never an MTU probe.
 	test_set_random(sender, 999);
 	queue_head = queue_len = 0;
 	path_mtu = path;

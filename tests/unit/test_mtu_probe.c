@@ -162,9 +162,8 @@ static void check_burst_with_probe(const struct test_peer *peer)
 // ceiling: the size gets MTU_PROBE_TRIES.
 static void check_probe_resent(const struct test_peer *peer, int floor)
 {
-	// utp_connect() leaves fast_resend_seq_nr at 1, and selective_ack()
-	// resends nothing when seq_nr starts more than half the space away from
-	// it. Start near it: the SYN at 1000.
+	// A fixed seq_nr, the SYN at 1000, keeps the test away from the wrap: a
+	// packet with seq_nr 0 is never an MTU probe.
 	struct test_conn c = test_probe_out(peer, 1452, 1000);
 	uint16 const probe = c.probe;
 	int const size = test_first_probe(floor);

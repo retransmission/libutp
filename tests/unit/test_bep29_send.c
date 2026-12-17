@@ -13,10 +13,8 @@
 
 enum { MTU = 576, PAYLOAD = MTU - TEST_HEADER };
 
-// libutp resends on a selective ACK only once its fast_resend_seq_nr has
-// caught up with the acks. utp_connect() leaves it at 1 and draws seq_nr at
-// random; from a seq_nr of 0x8001 it never catches up before seq_nr wraps.
-// BEP 29 starts seq_nr at 1.
+// BEP 29 starts seq_nr at 1, but utp_connect() draws it at random. A fixed one
+// keeps the test deterministic.
 enum { SYN_SEQ = 0x1001 };
 
 // Step the clock in 500 ms ticks of utp_check_timeouts() until a packet is

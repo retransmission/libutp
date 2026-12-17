@@ -73,6 +73,8 @@ const struct test_sent_packet *test_sent_nth(size_t n);
 extern long test_max_window;
 // "Packet timeout" lines logged since test_context()
 extern size_t test_timeouts;
+// How many times "Tail loss probe repaired" was logged.
+extern size_t test_tlp_repairs;
 
 // What test_track() records; test_context() resets it.
 extern utp_socket *test_accepted; // the last socket UTP_ON_ACCEPT got

@@ -245,10 +245,12 @@ static void check_no_undo_single_send(void)
 
 // After utp_close() no tail loss probe goes. Five packets lost, three after them arrive: the
 // selective ACK resends four of the lost packets and cuts the window. The timeout comes and cuts to
-// one packet, then the same selective ACK again resends the fifth lost packet: with no second cut,
-// unless an ICMP report cut the packet size to less than half in between. An ACK echoing the
-// original of the oldest packet shows the timeout was spurious: the undo restores the pre-timeout
-// window and cuts.
+// one packet, then the same selective ACK again resends the fifth lost packet. That cuts nothing: the
+// packet was sent before the first cut, and the timeout has already queued it. Only drop_mtu can
+// show a wrong cut here, as an ICMP report lowers mtu_floor in between: without it, the window is
+// one packet, which no loss cuts. With drop_mtu, a second timeout cuts to the smaller packet size.
+// An ACK echoing the original of the oldest packet shows the timeout was spurious: the undo
+// restores the pre-timeout window and cuts.
 static void check_undo_restores_cuts(int drop_mtu)
 {
 	struct test_conn c = drop_mtu ? test_done_at_ceiling(&test_ipv4) : connect_with_rtt();
@@ -277,13 +279,21 @@ static void check_undo_restores_cuts(int drop_mtu)
 			"ICMP report lowers mtu_floor below the timeout's one-packet window");
 	}
 	size_t const after_timeout = test_sent_count;
-	unsigned const want_cuts = cuts + (drop_mtu ? 2u : 1u);
 	test_now_ms += 1;
 	test_conn_sack(&c, before, sack);
 	test_expect(test_sent_count == after_timeout + 1 && test_seq_of(test_sent) == (uint16)(first + 4)
-		&& utp_get_stats(c.s)->loss_cuts == want_cuts,
-		"repeated selective ACK (drop_mtu=%d) resends fifth packet: %u cuts, want %u (%u before)",
-		drop_mtu, utp_get_stats(c.s)->loss_cuts, want_cuts, cuts);
+		&& utp_get_stats(c.s)->loss_cuts == cuts + 1,
+		"repeated selective ACK (drop_mtu=%d) resends fifth packet without cutting: %u cuts, want %u (%u before)",
+		drop_mtu, utp_get_stats(c.s)->loss_cuts, cuts + 1, cuts);
+	if (drop_mtu) {
+		size_t const before_second = test_sent_count;
+		test_now_ms += 600;
+		utp_check_timeouts(c.ctx);
+		test_expect(test_sent_count == before_second + 1 && test_seq_of(test_sent) == first
+			&& utp_get_stats(c.s)->loss_cuts == cuts + 2,
+			"second timeout after ICMP MTU drop cuts again: %u cuts, want %u (%u before)",
+			utp_get_stats(c.s)->loss_cuts, cuts + 2, cuts);
+	}
 
 	test_now_ms += 1;
 	ack_echoing(&c, first, sent_ms);
