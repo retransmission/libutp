@@ -65,6 +65,9 @@
 // An idle connection's window decays at a timeout only after this many ms without an ACK: the old
 // 1 s RTO floor, so a sender that pauses between bursts keeps its window as before MIN_RTO fell.
 #define MIN_IDLE_DECAY 1000
+// An accepted connection is half open until the peer shows that it got the SYN-ACK. It ends with
+// UTP_ETIMEDOUT this many ms after the SYN, or after the last repeated SYN answered.
+#define SYN_RECV_TIMEOUT 30000
 
 // number of bytes to increase max window size by, per RTT. This is
 // scaled down linearly proportional to off_target. i.e. if all packets
@@ -1692,6 +1695,13 @@ void UTPSocket::check_timeouts()
 		if ((int)(ctx->current_ms - rto_timeout) >= 0
 			&& rto_timeout > 0) {
 
+			// Half open for SYN_RECV_TIMEOUT. The application holds the socket since
+			// UTP_ON_ACCEPT: tell it, and leave the socket for it to close.
+			if (state == CS_SYN_RECV) {
+				abort_connection(UTP_ETIMEDOUT);
+				return;
+			}
+
 			bool const ignore_loss = mtu_timeout();
 
 			/*
@@ -1704,15 +1714,6 @@ void UTPSocket::check_timeouts()
 
 			// Increase RTO
 			const uint new_timeout = ignore_loss ? retransmit_timeout : retransmit_timeout * 2;
-
-			// They initiated the connection but failed to respond before the rto. 
-			// A malicious client can also spoof the destination address of a ST_SYN bringing us to this state.
-			// Kill the connection and do not notify the upper layer
-			if (state == CS_SYN_RECV) {
-				state = CS_DESTROY;
-				utp_call_on_error(ctx, this, UTP_ETIMEDOUT);
-				return;
-			}
 
 			// We initiated the connection but the other side failed to respond before the rto
 			if ((retransmit_count >= 4 && retransmit_timeout >= MIN_GIVE_UP_TIMEOUT)
@@ -3265,6 +3266,8 @@ size_t utp_process_incoming(UTPSocket *conn, const byte *packet, size_t len, boo
 			// it counted the SYN-ACKs resent
 			conn->retransmit_count = 0;
 			conn->timeout_resent = false;
+			// clear the half-open timeout: the first packet written starts the retransmit timeout
+			conn->rto_timeout = 0;
 		}
 
 		// Outgoing connection completion
@@ -4165,6 +4168,7 @@ int utp_process_udp_received(utp_context *ctx, const byte *buffer, size_t len, c
 			const size_t read = utp_process_incoming(conn, buffer, len, true, received_us);
 			utp_call_on_overhead_statistics(conn->ctx, conn, false, (len - read) + conn->get_udp_overhead(), header_overhead);
 			++conn->retransmit_count;
+			conn->rto_timeout = ctx->current_ms + SYN_RECV_TIMEOUT;
 			conn->send_ack(true);
 			return 1;
 		}
@@ -4210,6 +4214,7 @@ int utp_process_udp_received(utp_context *ctx, const byte *buffer, size_t len, c
 		conn->state = CS_SYN_RECV;
 
 		const size_t read = utp_process_incoming(conn, buffer, len, true, received_us);
+		conn->rto_timeout = ctx->current_ms + SYN_RECV_TIMEOUT;
 
 		#if UTP_DEBUG_LOGGING
 		ctx->log(UTP_LOG_DEBUG, NULL, "recv send connect ACK");
