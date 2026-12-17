@@ -136,7 +136,7 @@ struct test_pkt {
 	uint16 seq_nr, ack_nr;
 	uint64 sack; // selective ACK bits (bit i: seq_nr ack_nr + 2 + i)
 	int sack_len; // bytes of selective ACK: 0 (none), 4 or 8
-	int ext; // type of one more extension, after any selective ACK; 0 for none
+	int ext; // type of one more extension, 3 or more (unknown); 0 for none
 	const byte *data;
 	size_t len;
 };
