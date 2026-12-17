@@ -3259,8 +3259,11 @@ size_t utp_process_incoming(UTPSocket *conn, const byte *packet, size_t len, boo
 		// If this is an ack and we're in still handshaking
 		// transition over to the connected state.
 
-		// Incoming connection completion
-		if (pk_flags == ST_DATA && conn->state == CS_SYN_RECV) {
+		// Incoming connection completion: the peer's first DATA, or its FIN if it
+		// closes before sending any. The SYN's source address may be spoofed, so the
+		// FIN must ack our SYN-ACK; the check above lets through a few older ack_nr.
+		if (conn->state == CS_SYN_RECV && (pk_flags == ST_DATA
+			|| (pk_flags == ST_FIN && pk_ack_nr == ((conn->seq_nr - 1) & ACK_NR_MASK)))) {
 			conn->state = CS_CONNECTED;
 			// it counted the SYN-ACKs resent
 			conn->retransmit_count = 0;
@@ -4153,7 +4156,7 @@ int utp_process_udp_received(utp_context *ctx, const byte *buffer, size_t len, c
 
 	if (auto* const conn = ctx->utp_sockets.lookup(UTPSocketKey{ addr, id + 1 }); conn != nullptr) {
 		// The SYN we accepted, resent: our SYN-ACK was lost. The accept below
-		// set ack_nr to its seq_nr, and only the peer's DATA, which moves us
+		// set ack_nr to its seq_nr, and only the peer's DATA or FIN, which moves us
 		// to CS_CONNECTED, advances it. Answer it at most 4 times, the limit
 		// check_timeouts() puts on consecutive sends of a packet.
 		if (conn->state == CS_SYN_RECV && conn->ack_nr == seq_nr && conn->retransmit_count < 4) {
