@@ -55,8 +55,9 @@ extern size_t test_fragment_count, test_fragment_len;
 // own calls it.
 uint64 test_on_sendto(utp_callback_arguments *a);
 
-// The start of every packet sent since test_context(): its header and a
-// selective ACK, if there is one. Only the last TEST_HISTORY are kept.
+// The start of every packet sent since test_context(): its header and the
+// first 10 bytes of a selective ACK, if there is one. Only the last
+// TEST_HISTORY are kept.
 enum { TEST_HISTORY = 256 };
 struct test_sent_packet {
 	byte head[32];

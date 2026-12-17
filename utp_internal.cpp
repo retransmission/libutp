@@ -239,11 +239,18 @@ struct PACKED_ATTRIBUTE PacketFormatV1 {
 static const byte UTP_EXT_BITS = 2;
 static const byte UTP_EXT_PADDING = 255;
 
+// A selective ACK has one bit per packet, the first for ack_nr + 2. Its mask is as long as the
+// packets held need, in multiples of 4 bytes (BEP 29), up to 124: upstream libutp built with
+// UTP_DEBUG_LOGGING writes one character per bit into a 1024-byte log buffer, and a 128-byte
+// mask leaves no room for its NUL. Packets held further along are reported once ack_nr moves.
+static constexpr size_t SACK_MAX_BYTES = 124;
+static_assert(SACK_MAX_BYTES % 4 == 0 && SACK_MAX_BYTES <= 255, "a multiple of 4 that fits the length byte");
+
 struct PACKED_ATTRIBUTE PacketFormatAckV1 {
 	PacketFormatV1 pf;
 	byte ext_next;
 	byte ext_len;
-	byte acks[4];
+	byte acks[SACK_MAX_BYTES];
 };
 
 #if (defined(__SVR4) && defined(__sun))
@@ -1063,7 +1070,6 @@ void UTPSocket::send_ack(bool synack)
 	(void)synack;
 
 	PacketFormatAckV1 pfa;
-	zeromem(&pfa);
 
 	size_t len;
 	last_rcv_win = get_rcv_window();
@@ -1085,32 +1091,38 @@ void UTPSocket::send_ack(bool synack)
 		assert(!synack);
 		pfa.pf.ext = 1;
 		pfa.ext_next = 0;
-		pfa.ext_len = 4;
-		uint m = 0;
 
 		// reorder count should only be non-zero
 		// if the packet ack_nr + 1 has not yet
 		// been received
 		assert(inbuf.get(ack_nr + 1) == NULL);
-		size_t window = std::min(size_t{ 14U + 16U }, inbuf.size());
-		// Generate bit mask of segments received.
-		for (size_t i = 0; i < window; i++) {
+		// Generate bit mask of segments received: every packet held that the mask has a bit for
+		// (SACK_MAX_BYTES), so the peer need not resend any of them, and sees each hole in one
+		// round trip. A packet held is less than inbuf.size() - 1 past the next one expected
+		// (utp_process_incoming() grows inbuf to hold it). A keepalive has lowered ack_nr by one
+		// (send_keep_alive()), which puts that packet a bit further along: scan every slot of
+		// inbuf the mask has a bit for. The slots of the packets up to the next one expected are
+		// empty. No more than reorder_count packets are held: stop once that many are marked.
+		const size_t window = std::min(inbuf.size(), SACK_MAX_BYTES * 8);
+		memset(pfa.acks, 0, ((window + 31) / 32) * 4);
+		size_t last = 0;
+		for (size_t i = 0, held = 0; i < window && held < reorder_count; i++) {
 			if (inbuf.get(ack_nr + i + 2) != NULL) {
-				m |= 1 << i;
+				pfa.acks[i >> 3] |= (byte)(1 << (i & 7));
+				last = i;
+				++held;
 
 				#if UTP_DEBUG_LOGGING
 				log(UTP_LOG_DEBUG, "EACK packet [%u]", ack_nr + i + 2);
 				#endif
 			}
 		}
-		pfa.acks[0] = (byte)m;
-		pfa.acks[1] = (byte)(m >> 8);
-		pfa.acks[2] = (byte)(m >> 16);
-		pfa.acks[3] = (byte)(m >> 24);
-		len += 4 + 2;
+		const size_t sack_len = (last / 32 + 1) * 4;
+		pfa.ext_len = (byte)sack_len;
+		len += sack_len + 2;
 
 		#if UTP_DEBUG_LOGGING
-		log(UTP_LOG_DEBUG, "Sending EACK %u [%u] bits:[%032b]", ack_nr, conn_id_send, m);
+		log(UTP_LOG_DEBUG, "Sending EACK %u [%u] len:%u", ack_nr, conn_id_send, (uint)sack_len);
 		#endif
 	} else {
 		#if UTP_DEBUG_LOGGING
@@ -2446,8 +2458,9 @@ size_t UTPSocket::selective_ack_bytes(uint base, const byte* mask, byte len, int
 // the round trip tolerates reordering. A resent packet counts as sent at its resend, so it is
 // resent again only once a packet sent after that resend is acknowledged.
 // Only packets before `reported_end` count: the ACK says nothing of later ones, which may
-// have arrived. A selective ACK covers 30 packets, so a longer gap's tail is resent once a
-// later ACK covers it. An ST_STATE without one covers every packet sent (see utp_process_incoming()).
+// have arrived. A selective ACK covers the packets its mask has bits for (sack_reported_bits()),
+// so the tail of a gap past them is resent once a later ACK covers it. An ST_STATE without one
+// covers every packet sent (see utp_process_incoming()).
 void UTPSocket::resend_lost_packets(uint16 reported_end)
 {
 	if (cur_window_packets == 0 || latest_acked_send_time == 0)
@@ -2513,6 +2526,15 @@ void UTPSocket::resend_lost_packets(uint16 reported_end)
 }
 
 enum { MAX_EACK = 128 };
+
+// How many bits of a selective ACK of `len` bytes report on a packet. Older versions of libutp
+// send 4 bytes and fill only 30 of the 32 bits, so the last two bits of a 4-byte mask say
+// nothing. They send no other length: a longer mask reports with every bit, and so does a
+// shorter one (BEP 29 asks for multiples of 4 bytes; libtorrent sends any length).
+[[nodiscard]] static constexpr int sack_reported_bits(const byte len) noexcept
+{
+	return len == 4 ? 30 : len * 8;
+}
 
 void UTPSocket::selective_ack(uint base, const byte *mask, byte len, uint64 now, uint32 peer_time, uint32 peer_reply_micro)
 {
@@ -3136,8 +3158,8 @@ size_t utp_process_incoming(UTPSocket *conn, const byte *packet, size_t len, boo
 	// for a copy of a packet it already acked, and that ACK echoes the timestamps
 	// of an earlier packet, not of the copy. On a duplicate ACK, newly_acked says
 	// whether it does. One with no bit set counts too: the peer holds only packets
-	// more than 30 past the oldest (send_ack() fills 30 bits), so the oldest is
-	// lost whatever the ACK answers.
+	// past the ones its mask reports on (an older libutp's reports on 30), so the
+	// oldest is lost whatever the ACK answers.
 	if (conn->cur_window_packets > 0) {
 		// in outbuf while cur_window_packets > 0, but maybe not sent yet
 		const OutgoingPacket *oldest_pkt = (OutgoingPacket*)conn->outbuf.get(conn->seq_nr - conn->cur_window_packets);
@@ -3529,8 +3551,8 @@ size_t utp_process_incoming(UTPSocket *conn, const byte *packet, size_t len, boo
 		}
 	}
 
-	// The ACK reports on the packet after pk_ack_nr, and a selective ACK on up to 30 more:
-	// send_ack() fills only 30 of its 32 bits. The peer adds a selective ACK to an ST_STATE
+	// The ACK reports on the packet after pk_ack_nr, and a selective ACK on as many more as
+	// its mask has bits for (sack_reported_bits()). The peer adds a selective ACK to an ST_STATE
 	// whenever it holds packets out of order, until it has sent its FIN (send_ack() adds one
 	// only while state < CS_GOT_FIN). So an ST_STATE without one, before the peer's FIN, reports
 	// on every packet sent: none past pk_ack_nr has arrived. Other packets say nothing past
@@ -3540,7 +3562,7 @@ size_t utp_process_incoming(UTPSocket *conn, const byte *packet, size_t len, boo
 	// peer holds now.
 	const bool current_ack = ((pk_ack_nr + 1) & ACK_NR_MASK)
 		== ((conn->seq_nr - conn->cur_window_packets) & ACK_NR_MASK);
-	const uint16 reported_end = selack_ptr != NULL ? pk_ack_nr + 2 + std::min(selack_ptr[-1] * 8, 30)
+	const uint16 reported_end = selack_ptr != NULL ? pk_ack_nr + 2 + sack_reported_bits(selack_ptr[-1])
 		: pk_flags == ST_STATE && !conn->got_fin && current_ack ? conn->seq_nr : pk_ack_nr + 2;
 	conn->resend_lost_packets(reported_end);
 

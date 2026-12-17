@@ -432,7 +432,7 @@ static void check_reported(void)
 		"(%zu, up to +%u)", n, last);
 	utp_destroy(c.ctx);
 
-	// A selective ACK reports on 30 packets: +2 to +29 arrived, +1, +30 and +31 did not.
+	// A 4-byte selective ACK reports on 30 packets: +2 to +29 arrived, +1, +30 and +31 did not.
 	first = lose_window(&c);
 	test_now_ms += RTT_MS;
 	p = test_conn_pkt(&c, TEST_ST_STATE, c.peer_seq);
