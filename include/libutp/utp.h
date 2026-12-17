@@ -108,6 +108,8 @@ extern const char *utp_error_code_names[];
 enum {
 	// callback names
 	UTP_ON_FIREWALL = 0,
+	// An accepted socket gets UTP_ETIMEDOUT if the peer does not send
+	// DATA or FIN within 30 s.
 	UTP_ON_ACCEPT,
 	UTP_ON_CONNECT,
 	UTP_ON_ERROR,
