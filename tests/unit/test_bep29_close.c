@@ -65,8 +65,8 @@ static void check_fin_wrap(const struct test_peer *peer)
 	send_seq(&c, TEST_ST_FIN, 0x0000, NULL);
 	send_seq(&c, TEST_ST_DATA, 0xffff, "ef");
 	utp_issue_deferred_acks(c.ctx);
-	test_expect(test_ack_of(test_sent) == 0xfffd && test_sent[1] == 1 && test_be32(test_sent + TEST_HEADER + 2) == 0x03000000,
-		"fin wrap %s: 0xffff, before the FIN at 0, is held", peer->name);
+	test_expect(test_on_eof == 0 && test_ack_of(test_sent) == 0xfffd && test_sent[1] == 1 && test_be32(test_sent + TEST_HEADER + 2) == 0x03000000,
+		"fin wrap %s: no EOF, and 0xffff, before the FIN at 0, is held", peer->name);
 	send_seq(&c, TEST_ST_DATA, 0xfffe, "cd");
 	test_expect(read_is("abcdef") && test_on_eof == 1, "fin wrap %s: 0xfffe read, then 0xffff, then EOF", peer->name);
 	utp_destroy(c.ctx);
