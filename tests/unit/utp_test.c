@@ -255,6 +255,7 @@ struct test_pkt test_pkt(int type, uint16 conn_id, uint16 seq_nr, uint16 ack_nr)
 
 void test_receive_pkt(utp_context *ctx, const struct test_peer *peer, const struct test_pkt *p)
 {
+	if (p->ext != 0 && (p->ext < 3 || p->ext > 255)) abort();
 	// a header, an 8-byte selective ACK and a 4-byte extension, each with its
 	// 2-byte extension header, and up to all of test_data
 	static byte pkt[TEST_HEADER + 10 + 6 + sizeof test_data];

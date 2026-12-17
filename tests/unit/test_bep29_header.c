@@ -113,18 +113,37 @@ static void check_malformed(const struct test_peer *peer)
 }
 
 // An extension libutp does not know is skipped, whether it comes first in the
-// packet or after a selective ACK.
+// packet, before a selective ACK, or after one.
 static void check_unknown_extension(const struct test_peer *peer)
 {
 	static const int exts[] = { 3, 255 };
 	for (size_t i = 0; i < sizeof exts / sizeof exts[0]; i++) {
 		int const ext = exts[i];
-		struct test_conn c = test_accept(peer, 0x2000, 1000);
-		struct test_pkt p = test_pkt(TEST_ST_SYN, 0x3000, 1, 0);
+		utp_context *out = test_context(1452);
+		test_track(out);
+		(void)test_connect(out, peer);
+		struct test_pkt p = test_pkt(TEST_ST_STATE, test_conn_id_of(test_sent), 500, test_seq_of(test_sent));
 		p.ext = ext;
-		test_receive_pkt(c.ctx, c.peer, &p);
-		test_expect(test_accept_count == 2, "unknown extension %s: SYN with type %d opens a connection",
+		test_receive_pkt(out, peer, &p);
+		test_expect(test_on_connect == 1, "unknown extension %s: SYN-ACK with type %d connects",
 			peer->name, ext);
+		utp_destroy(out);
+
+		struct test_conn c;
+		memset(&c, 0, sizeof c);
+		c.ctx = test_context(1452);
+		test_track(c.ctx);
+		c.peer = peer;
+		p = test_pkt(TEST_ST_SYN, 0x2000, 1000, 0);
+		p.ext = ext;
+		test_receive_pkt(c.ctx, peer, &p);
+		test_expect(test_accept_count == 1 && test_sent_count == 1 && test_ack_of(test_sent) == 1000,
+			"unknown extension %s: SYN with type %d opens a connection", peer->name, ext);
+		c.s = test_accepted;
+		memcpy(c.syn, test_sent, sizeof c.syn);
+		c.conn_id = 0x2001;
+		c.peer_seq = 1001;
+		c.peer_ack = (uint16)(test_seq_of(c.syn) - 1);
 
 		p = test_conn_pkt(&c, TEST_ST_DATA, 1001);
 		p.ext = ext;
@@ -144,16 +163,42 @@ static void check_unknown_extension(const struct test_peer *peer)
 			"unknown extension %s: DATA with type %d first is read (%zu bytes)", peer->name, ext,
 			test_read_len);
 
-		(void)utp_write(c.s, test_data, 100);
+		size_t const before_write = test_sent_count;
+		ssize_t const written = utp_write(c.s, test_data, 100);
+		test_expect(written == 100 && test_sent_count == before_write + 1
+			&& test_type_of(test_sent) == TEST_ST_DATA,
+			"unknown extension %s: DATA sent on connection opened with type %d", peer->name, ext);
 		p = test_conn_pkt(&c, TEST_ST_STATE, 1003);
 		p.ack_nr = test_seq_of(test_sent);
 		p.ext = ext;
 		test_receive_pkt(c.ctx, c.peer, &p);
+		c.peer_seq = 1003;
+		c.peer_ack = p.ack_nr;
 		size_t const before = test_sent_count;
 		test_now_ms += 5000;
 		utp_check_timeouts(c.ctx);
 		test_expect(test_sent_count == before, "unknown extension %s: STATE with type %d acks (%zu resent)",
 			peer->name, ext, test_sent_count - before);
+
+		test_conn_grow(&c, 2);
+		uint16 first;
+		size_t const flight = test_conn_fill(&c, &first);
+		uint16 const ack = (uint16)(first - 1);
+		byte sack_pkt[TEST_HEADER + 6 + 6] = {
+			TEST_ST_STATE << 4 | 1, (byte)ext,
+			(byte)(c.conn_id >> 8), (byte)c.conn_id,
+			0, 0, 0, 0, 0, 0, 0, 0,
+			0, 0x10, 0, 0,
+			(byte)(c.peer_seq >> 8), (byte)c.peer_seq,
+			(byte)(ack >> 8), (byte)ack,
+			1, 4, 0xff, 0xff, 0xff, 0xff,
+			0, 4, 0x07, 0, 0, 0,
+		};
+		size_t const before_sack = test_sent_count;
+		test_receive(c.ctx, c.peer, sack_pkt, sizeof sack_pkt);
+		test_expect(flight >= 4 && test_sent_count > before_sack
+			&& test_seq_of(test_sent_nth(before_sack)->head) == first,
+			"unknown extension %s: selective ACK after type %d resends %u", peer->name, ext, first);
 		utp_destroy(c.ctx);
 	}
 }
