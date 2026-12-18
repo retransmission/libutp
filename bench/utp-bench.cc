@@ -71,6 +71,7 @@
 // Present in libutps that have them (perf/context-time-on-batch-clock); null otherwise.
 extern "C" int utp_context_hold_time(utp_context* ctx) __attribute__((weak));
 extern "C" void utp_context_clear_time(utp_context* ctx) __attribute__((weak));
+extern "C" uint64 utp_ack_delay_budget_us(utp_context* ctx, uint64 delay_us, uint64 max_us) __attribute__((weak));
 
 namespace
 {
@@ -135,6 +136,7 @@ struct Options
     uint64_t udp_mtu = 0; // 0: libutp's default
     bool log_mtu = false;
     bool hold_time = false;
+    uint64_t ack_delay_max_us = 0; // 0: the sender reads ACKs as soon as they arrive
     char const* lib[2] = { nullptr, nullptr }; // shared libutp builds: sender, receiver
     // output
     int sample_ms = 0;
@@ -309,6 +311,10 @@ OptionSpec const options[] = {
     { "--hold-time", nullptr, Scope::Any, nullptr,
       "one clock reading per drain, through utp_context_hold_time() (a libutp that has it)",
       FLAG(o.hold_time = true) },
+    { "--ack-delay-max-us", "US", Scope::Any, "--threads",
+      "the sender waits what utp_ack_delay_budget_us() allows, at most US, before it reads ACKs (a libutp that "
+      "has it; adds ack_delays ack_delay_mean_us)",
+      INT(1, 1e7, o.ack_delay_max_us = static_cast<uint64_t>(v)) },
     { "--sender-lib", "SO", Scope::Any, nullptr, "run the sender on this shared libutp (adds sender_lib receiver_lib)",
       [](Options& o, char const* a) { return (o.lib[0] = a), true; } },
     { "--receiver-lib", "SO", Scope::Any, nullptr, "run the receiver on this shared libutp",
@@ -520,6 +526,7 @@ struct UtpApi
 #undef UTP_BENCH_FIELD
     int (*hold_time)(utp_context*) = &utp_context_hold_time; // null where the libutp lacks it
     void (*clear_time)(utp_context*) = &utp_context_clear_time;
+    uint64 (*ack_delay_budget_us)(utp_context*, uint64, uint64) = &utp_ack_delay_budget_us;
 };
 
 UtpApi load_api(char const* path)
@@ -546,6 +553,8 @@ UtpApi load_api(char const* path)
 #undef UTP_BENCH_LOAD
     api.hold_time = reinterpret_cast<decltype(api.hold_time)>(dlsym(lib, "utp_context_hold_time"));
     api.clear_time = reinterpret_cast<decltype(api.clear_time)>(dlsym(lib, "utp_context_clear_time"));
+    api.ack_delay_budget_us =
+        reinterpret_cast<decltype(api.ack_delay_budget_us)>(dlsym(lib, "utp_ack_delay_budget_us"));
     return api;
 }
 
@@ -575,6 +584,7 @@ public:
     virtual void flush(Peer& /*peer*/) {} // end of a drain or a loop step: send what is batched
     virtual void flush_kept(Peer& /*peer*/) {} // --zerocopy-batch: send a batch that points into libutp
     virtual void wait(Peer* only) = 0; // for a packet to `only`, or to either peer
+    [[nodiscard]] virtual bool has_input(Peer& peer) = 0; // a packet to `peer` waits to be read
     virtual void wake() {} // a thread in wait() returns
     [[nodiscard]] virtual uint64_t drops() const { return 0; }
     [[nodiscard]] virtual Clock::duration queued(Clock::time_point /*now*/) const { return {}; }
@@ -609,6 +619,9 @@ struct Peer
     uint64_t send_calls = 0;
     uint64_t recv_calls = 0;
     bool flags_stable = false; // a UTP_SENDTO callback carried StableBuffer
+    uint64 ack_delay_us = 0; // --ack-delay-max-us: the last wait, 0 if none
+    uint64_t ack_delays = 0;
+    uint64_t ack_delay_total_us = 0;
 
     // Calls into libutp. A call that may free or reuse a kept packet sends a zerocopy batch first; with
     // --zerocopy-span call, every call sends it afterwards too.
@@ -1141,6 +1154,12 @@ public:
         }
     }
 
+    bool has_input(Peer& peer) override
+    {
+        Ring const& inbox = dir_[peer.side].inbox;
+        return !inbox.empty() && inbox.front().deliver_at <= Clock::now();
+    }
+
     void wake() override
     {
         for (Direction& d : dir_)
@@ -1515,6 +1534,12 @@ public:
         poll(fds, 2, 5);
     }
 
+    bool has_input(Peer& peer) override
+    {
+        pollfd fd{ end_[peer.side].fd, POLLIN, 0 };
+        return poll(&fd, 1, 0) > 0;
+    }
+
     void print_stats() const override
     {
         std::printf(" rcvbuf_kib %d", rcvbuf_kib_);
@@ -1775,6 +1800,23 @@ void pin(int cpu)
 std::atomic<bool> go{ false };
 double thread_cpu[2] = {}; // CPU seconds of each thread's loop, read after join
 
+// --ack-delay-max-us: wait before reading the ACKs that have arrived, as long as the windows allow.
+void delay_acks(Peer& peer)
+{
+    if (done.load(std::memory_order_relaxed) || !net->has_input(peer))
+    {
+        return;
+    }
+    peer.ack_delay_us = peer.api.ack_delay_budget_us(peer.ctx, peer.ack_delay_us, opt.ack_delay_max_us);
+    if (peer.ack_delay_us == 0)
+    {
+        return;
+    }
+    std::this_thread::sleep_for(std::chrono::microseconds(peer.ack_delay_us));
+    ++peer.ack_delays;
+    peer.ack_delay_total_us += peer.ack_delay_us;
+}
+
 void run_sender()
 {
     pthread_setname_np(pthread_self(), "utp-snd"); // for perf report --comms
@@ -1793,6 +1835,10 @@ void run_sender()
             break;
         }
         net->wait(&sender);
+        if (opt.ack_delay_max_us > 0)
+        {
+            delay_acks(sender);
+        }
         step(sender);
         series.maybe_sample();
     }
@@ -1871,6 +1917,11 @@ void print_result(double cpu_start)
                     thread_cpu[receiver.side] / gib);
     }
     net->print_stats();
+    if (opt.ack_delay_max_us > 0)
+    {
+        std::printf(" ack_delays %llu ack_delay_mean_us %.0f", static_cast<unsigned long long>(sender.ack_delays),
+                    sender.ack_delays > 0 ? double(sender.ack_delay_total_us) / double(sender.ack_delays) : 0.0);
+    }
     if (source)
     {
         std::printf(" source_mib %zu", opt.source_size >> 20);
@@ -1916,6 +1967,11 @@ int main(int argc, char** argv)
     if (opt.hold_time && sender.api.hold_time == nullptr && receiver.api.hold_time == nullptr)
     {
         std::fprintf(stderr, "--hold-time needs a libutp with utp_context_hold_time()\n");
+        return 2;
+    }
+    if (opt.ack_delay_max_us > 0 && sender.api.ack_delay_budget_us == nullptr)
+    {
+        std::fprintf(stderr, "--ack-delay-max-us needs a sender libutp with utp_ack_delay_budget_us()\n");
         return 2;
     }
     send_sock = sender.api.create_socket(sender.ctx);
