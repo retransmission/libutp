@@ -578,6 +578,12 @@ struct UTPSocket {
 	size_t cur_window;
 	// maximum window size, in bytes
 	size_t max_window;
+
+	// Snapshot for spreading a delay decrease over one flight.
+	size_t delay_flight_window;
+	size_t delay_flight_bytes;
+	size_t delay_flight_remaining;
+	double delay_decrease_fraction;
 	// UTP_SNDBUF setting, in bytes
 	size_t opt_sndbuf;
 	// UTP_RCVBUF setting, in bytes
@@ -854,6 +860,7 @@ struct UTPSocket {
 			size_t const before = max_window;
 			// TCP uses 0.5
 			max_window = (size_t)(max_window * .5);
+			delay_flight_remaining = 0;
 			last_rwin_decay = current_ms;
 			if (max_window < MIN_WINDOW_SIZE)
 				max_window = MIN_WINDOW_SIZE;
@@ -920,6 +927,7 @@ struct UTPSocket {
 	size_t selective_ack_bytes(uint base, const byte* mask, byte len, int64& min_rtt, uint64 now, bool& newly_acked);
 	void selective_ack(uint base, const byte *mask, byte len, uint64 now, uint32 peer_time, uint32 peer_reply_micro);
 	bool resend_lost(uint16 v, OutgoingPacket *pkt);
+	size_t delay_decrease(size_t bytes_acked, double overshoot);
 	int apply_ccontrol(size_t bytes_acked, uint32 actual_delay, int64 min_rtt);
 	size_t get_packet_size() const;
 };
@@ -1453,6 +1461,8 @@ void UTPSocket::write_outgoing_packet(size_t payload, uint flags, struct utp_iov
 		retransmit_timeout = rto;
 		rto_timeout = ctx->current_ms + retransmit_timeout;
 		assert(cur_window == 0);
+		// Every packet the flight counted is ACKed, and each ACK took its payload off.
+		assert(delay_flight_remaining == 0);
 	}
 
 	size_t packet_size = get_packet_size();
@@ -1826,6 +1836,7 @@ void UTPSocket::check_timeouts()
 
 			// every packet should be considered lost
 			flush_from = seq_nr - cur_window_packets;
+			delay_flight_remaining = 0;
 			for (int i = 0; i < cur_window_packets; ++i) {
 				OutgoingPacket *pkt = (OutgoingPacket*)outbuf.get(seq_nr - i - 1);
 				if (pkt == 0 || pkt->transmissions == 0 || pkt->need_resend) continue;
@@ -2631,6 +2642,52 @@ bool UTPSocket::resend_lost(uint16 v, OutgoingPacket *pkt)
 	return congestion;
 }
 
+size_t UTPSocket::delay_decrease(size_t bytes_acked, double overshoot)
+{
+	// Delay alone never takes the window below two packets:
+	// RFC 6817's MIN_CWND, which LEDBAT++ requires. Below that,
+	// nothing is in flight to measure the delay with.
+	const size_t limit = max_window - std::min(max_window, 2 * get_packet_size());
+	size_t decrease = 0;
+	size_t uncredited = bytes_acked;
+	while (uncredited != 0) {
+		// One denominator and one cap for the lifetime of the measured flight.
+		// If this ACK also covers refilled data, start the next flight after
+		// accounting for the previous portion of the ACK.
+		// cur_window no longer counts this ACK's bytes.
+		if (delay_flight_remaining == 0) {
+			// The flight is what ACKs will credit: payload, not a probe's padding.
+			// Packets marked lost are not in cur_window, but ACKs of their late
+			// originals still come in this round trip: count them in the flight.
+			// Not after a timeout, which marks the whole flight: no originals come.
+			size_t padding = 0, lost = 0;
+			for (int i = 0; i < cur_window_packets; ++i) {
+				OutgoingPacket const *pkt = (OutgoingPacket*)outbuf.get(seq_nr - i - 1);
+				if (pkt == NULL)
+					continue;
+				if (!pkt->need_resend)
+					padding += pkt->padding;
+				else if (!fast_timeout)
+					lost += pkt->payload;
+			}
+			delay_flight_window = max_window - decrease;
+			delay_flight_remaining = cur_window - padding + lost + uncredited;
+			delay_flight_bytes = std::max(delay_flight_window, delay_flight_remaining);
+			delay_decrease_fraction = 0;
+		}
+
+		const size_t bytes = std::min(uncredited, delay_flight_remaining);
+		const double per_rtt = delay_flight_window * std::min(overshoot, 0.5);
+		const double gain = delay_decrease_fraction + per_rtt * bytes / delay_flight_bytes;
+		const size_t whole_bytes = static_cast<size_t>(gain);
+		delay_decrease_fraction = gain - whole_bytes;
+		decrease += std::min(whole_bytes, limit - decrease);
+		delay_flight_remaining -= bytes;
+		uncredited -= bytes;
+	}
+	return decrease;
+}
+
 // Returns the delay sample for UTP_ON_DELAY_SAMPLE, in ms: our delay before
 // the clock drift penalty.
 int UTPSocket::apply_ccontrol(size_t bytes_acked, uint32 actual_delay, int64 min_rtt)
@@ -2671,32 +2728,38 @@ int UTPSocket::apply_ccontrol(size_t bytes_acked, uint32 actual_delay, int64 min
 
 	double off_target = target - our_delay;
 
-	// this is the same as:
-	//
-	//    (std::min(off_target, target) / target) * (bytes_acked / max_window) * MAX_CWND_INCREASE_BYTES_PER_RTT
-	//
-	// so, it's scaling the max increase by the fraction of the window this ack represents, and the fraction
-	// of the target delay the current delay represents.
-	// The std::min() around off_target protects against crazy values of our_delay, which may happen when th
-	// timestamps wraps, or by just having a malicious peer sending garbage. This caps the increase
-	// of the window size to MAX_CWND_INCREASE_BYTES_PER_RTT per rtt.
-	// as for large negative numbers, this direction is already capped at the min packet size further down
 	// the min around the bytes_acked protects against the case where the window size was recently
 	// shrunk and the number of acked bytes exceeds that. This is considered no more than one full
 	// window, in order to keep the gain within sane boundries.
-
 	assert(bytes_acked > 0);
 	double window_factor = std::min<double>(bytes_acked, max_window) / std::max<double>(max_window, bytes_acked);
 
-	double delay_factor = off_target / target;
-	double scaled_gain = MAX_CWND_INCREASE_BYTES_PER_RTT * window_factor * delay_factor;
+	double scaled_gain;
+	if (off_target >= 0) {
+		delay_flight_remaining -= std::min(bytes_acked, delay_flight_remaining);
+		// Below the target, grow by at most MAX_CWND_INCREASE_BYTES_PER_RTT per round trip:
+		//
+		//    (off_target / target) * (bytes_acked / max_window) * MAX_CWND_INCREASE_BYTES_PER_RTT
+		//
+		// scaling the increase by the fraction of the window this ack represents, and by how far
+		// below the target the delay is. off_target is at most target, so a garbage delay (a
+		// wrapped timestamp, a malicious peer) cannot grow the window faster.
+		double delay_factor = off_target / target;
+		scaled_gain = MAX_CWND_INCREASE_BYTES_PER_RTT * window_factor * delay_factor;
 
-	// since MAX_CWND_INCREASE_BYTES_PER_RTT is a cap on how much the window size (max_window)
-	// may increase per RTT, we may not increase the window size more than that proportional
-	// to the number of bytes that were acked, so that once one window has been acked (one rtt)
-	// the increase limit is not exceeded
-	// the +1. is to allow for floating point imprecision
-	assert(scaled_gain <= 1. + MAX_CWND_INCREASE_BYTES_PER_RTT * std::min<double>(bytes_acked, max_window) / std::max<double>(max_window, bytes_acked));
+		// the +1. is to allow for floating point imprecision
+		assert(scaled_gain <= 1. + MAX_CWND_INCREASE_BYTES_PER_RTT * window_factor);
+	} else {
+		// Above the target, shrink in proportion to the window and to how far the delay
+		// overshoots, by at most half the window per round trip: LEDBAT++'s multiplicative
+		// decrease (§4.2, draft-irtf-iccrg-ledbat-plus-plus). A fixed gain would shrink a
+		// large window by a few kilobytes per round trip, so the queue it built when the
+		// bottleneck slowed down would take tens of seconds to drain. The clock drift
+		// penalty above counts as overshoot too: a peer that slows its clock to look less
+		// loaded gets the window a truly loaded path would.
+		const double overshoot = -off_target / target;
+		scaled_gain = -double(delay_decrease(bytes_acked, overshoot));
+	}
 
 	if (scaled_gain > 0 && ctx->current_ms - last_maxed_out_window > 1000) {
 		// if it was more than 1 second since we tried to send a packet
@@ -3444,6 +3507,9 @@ size_t utp_process_incoming(UTPSocket *conn, const byte *packet, size_t len, boo
 		&& (min_rtt != std::numeric_limits<int64_t>::max() || conn->got_rtt))
 		delay_sample_ms = conn->apply_ccontrol(acked_bytes, actual_delay,
 			min_rtt != std::numeric_limits<int64_t>::max() ? min_rtt : int64(conn->rtt_us));
+	else
+		// ACKed bytes leave the measured flight even without a delay sample.
+		conn->delay_flight_remaining -= std::min(acked_bytes, conn->delay_flight_remaining);
 
 	if (delay_sample_ms >= 0)
 		utp_call_on_delay_sample(conn->ctx, conn, delay_sample_ms);
@@ -3795,6 +3861,10 @@ utp_socket*	utp_create_socket(utp_context *ctx)
 	conn->average_delay			= 0;
 	conn->current_delay_samples	= 0;
 	conn->cur_window			= 0;
+	conn->delay_flight_window = 0;
+	conn->delay_flight_bytes = 0;
+	conn->delay_flight_remaining = 0;
+	conn->delay_decrease_fraction = 0;
 	conn->eof_pkt				= 0;
 	conn->last_maxed_out_window	= 0;
 	conn->mtu_probe_seq			= 0;
