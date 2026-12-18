@@ -206,7 +206,7 @@ void utp_call_log(utp_context *ctx, utp_socket *socket, const byte *buf)
 	ctx->callbacks[UTP_LOG](&args);
 }
 
-void utp_call_sendto(utp_context *ctx, utp_socket *socket, const byte *buf, size_t len, const struct sockaddr *address, socklen_t address_len, uint32 flags)
+static void call_sendto(utp_context *ctx, utp_socket *socket, const byte *buf, size_t len, uint64 ref_offset, size_t ref_len, const struct sockaddr *address, socklen_t address_len, uint32 flags)
 {
 	utp_callback_arguments args;
 	if (!ctx->callbacks[UTP_SENDTO]) return;
@@ -218,6 +218,18 @@ void utp_call_sendto(utp_context *ctx, utp_socket *socket, const byte *buf, size
 	args.address = address;
 	args.address_len = address_len;
 	args.flags = flags;
+	args.ref_offset = ref_offset;
+	args.ref_len = ref_len;
 	ctx->callbacks[UTP_SENDTO](&args);
+}
+
+void utp_call_sendto(utp_context *ctx, utp_socket *socket, const byte *buf, size_t len, const struct sockaddr *address, socklen_t address_len, uint32 flags)
+{
+	call_sendto(ctx, socket, buf, len, 0, 0, address, address_len, flags);
+}
+
+void utp_call_sendto_ref(utp_context *ctx, utp_socket *socket, const byte *buf, size_t len, uint64 ref_offset, size_t ref_len, const struct sockaddr *address, socklen_t address_len, uint32 flags)
+{
+	call_sendto(ctx, socket, buf, len, ref_offset, ref_len, address, address_len, flags | UTP_UDP_BY_REFERENCE);
 }
 

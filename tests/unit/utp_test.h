@@ -88,6 +88,13 @@ void test_track(utp_context *ctx);
 // Make UTP_GET_RANDOM return `first`, then first + 1, and so on.
 void test_set_random(utp_context *ctx, uint32 first);
 
+// Called at the end of every UTP_SENDTO, after the fields above are
+// updated; test_context() clears it.
+extern void (*test_sendto_hook)(utp_callback_arguments *a);
+
+// Called at the end of every UTP_LOG; test_context() clears it.
+extern void (*test_log_hook)(utp_callback_arguments *a);
+
 // A peer address, by family.
 struct test_peer {
 	const char *name;
@@ -145,6 +152,8 @@ void test_receive_pkt(utp_context *ctx, const struct test_peer *peer, const stru
 
 // A packet's seq_nr.
 uint16 test_seq_of(const byte *pkt);
+// The seq_nr of a data packet passed to UTP_SENDTO, or -1 for any other packet.
+int test_data_seq(const utp_callback_arguments *a);
 // The receive window test_pkt() advertises; test_context() sets it to 1 MiB.
 extern uint32 test_peer_window;
 // The selective-ACK bit for `seq`, in a STATE packet that acks up to `ack_nr`.

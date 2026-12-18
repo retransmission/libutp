@@ -61,18 +61,29 @@ enum {
 	UTP_UDP_FRAGMENT = 4,
 
 	// UTP_SENDTO's buf is the packet libutp keeps for resending, not a temporary copy.
-	// libutp frees or reuses it only while it processes an incoming packet, checks timeouts
-	// or is destroyed, and reports UTP_STATE_DESTROYING before it frees a socket's packets.
+	// libutp frees or reuses it only while it processes an incoming packet, checks timeouts,
+	// copies a socket's unacked payload into its packets (utp_write_ref_copy() moves them) or
+	// is destroyed, and reports UTP_STATE_DESTROYING before it frees a socket's packets.
 	// So the caller may queue the pointer instead of the bytes, if it sends the queue:
-	// - before it calls utp_process_udp(), utp_process_udp_received(), utp_check_timeouts() or utp_destroy();
-	// - before it returns from a callback in which it called utp_write(), utp_writev() or
-	//   utp_close(), because libutp processes the rest of the incoming packet after the callback;
+	// - before it calls utp_process_udp(), utp_process_udp_received(), utp_check_timeouts(),
+	//   utp_write_ref_copy() or utp_destroy();
+	// - before it returns from a callback in which it called utp_write(), utp_writev(),
+	//   utp_write_ref() or utp_close(), because libutp processes the rest of the incoming packet
+	//   after the callback;
 	// - in the UTP_STATE_DESTROYING callback (set UTP_ON_STATE_CHANGE to get it).
 	// If libutp sends the packet again before then, it rewrites the header in place, and
 	// both sends carry the newer header.
 	// Without this flag, buf is valid only during the callback. The address is valid only
 	// during the callback, with or without it.
-	UTP_UDP_STABLE_BUFFER = 8
+	UTP_UDP_STABLE_BUFFER = 8,
+
+	// A data packet of a socket that writes by reference (UTP_WRITE_REF): buf and len are only
+	// its header. The payload is the ref_len bytes at stream offset ref_offset of the socket's
+	// stream, which the caller still holds (see utp_write_ref()). The datagram is the header
+	// followed by that payload. socket is set. Set together with UTP_UDP_STABLE_BUFFER (the header,
+	// too, is kept), except for an MTU probe (UTP_UDP_DONTFRAG): its buf is a copy of the header
+	// with the padding, valid only during the callback.
+	UTP_UDP_BY_REFERENCE = 16
 };
 
 enum {
@@ -138,6 +149,7 @@ enum {
 	UTP_RCVBUF,
 	UTP_TARGET_DELAY,
 	UTP_ICMP_SOFT,		// socket only: while connecting, utp_process_icmp() takes no ICMP error as the end of the connection
+	UTP_WRITE_REF,	// socket only: 1 before the first stream byte makes the socket write by reference; see utp_write_ref()
 
 	UTP_ARRAY_SIZE	// must be last
 };
@@ -164,6 +176,10 @@ typedef struct {
 		socklen_t address_len;
 		int type;
 	};
+
+	// UTP_SENDTO with UTP_UDP_BY_REFERENCE: the payload's stream offset and length; 0 for other sends
+	uint64 ref_offset;
+	size_t ref_len;
 } utp_callback_arguments;
 
 typedef uint64 utp_callback_t(utp_callback_arguments *);
@@ -283,8 +299,53 @@ void*			utp_get_userdata				(utp_socket *s);
 int				utp_setsockopt					(utp_socket *s, int opt, int val);
 int				utp_getsockopt					(utp_socket *s, int opt);
 int				utp_connect						(utp_socket *s, const struct sockaddr *to, socklen_t tolen);
+// Writing. Each socket writes one way, chosen before its first write. Both send the same bytes
+// on the wire and resend lost packets the same way; they differ in who keeps the bytes until the
+// peer ACKs them, since a resend needs them again.
+//
+// Copying, the default: libutp keeps them.
+//   utp_write(), utp_writev()   libutp copies the bytes into its packets and keeps that copy until
+//                               they are ACKed. The caller may reuse its buffer as soon as the
+//                               call returns. Costs one copy of every byte.
+//   utp_write_ref() and utp_write_ref_copy() return -1.
+//
+// By reference: the caller keeps them. Pays off for a caller that keeps its output in a buffer
+// anyway and can send a datagram from two pieces (sendmsg() or sendmmsg() with iovecs): libutp
+// then never copies or reads the payload. Set utp_setsockopt(s, UTP_WRITE_REF, 1) before the
+// first stream byte is written; later it returns -1.
+//   utp_write_ref(n)            in place of utp_write(): n more stream bytes that the caller keeps.
+//                               libutp keeps only each packet's header.
+//   UTP_SENDTO                  data packets come with UTP_UDP_BY_REFERENCE: send buf/len (the
+//                               header) followed by the ref_len stream bytes at ref_offset.
+//   utp_write_ref_acked()       the caller may free or reuse every stream byte before this offset.
+//   utp_write_ref_copy()        before freeing bytes past that offset, e.g. before utp_close():
+//                               libutp takes a copy, and the socket writes by copying from then on.
+//   utp_write() and utp_writev() return -1.
+//
+// The stream offset of a byte is the number of bytes written to the socket before it.
 ssize_t			utp_write						(utp_socket *s, void *buf, size_t count);
 ssize_t			utp_writev						(utp_socket *s, struct utp_iovec *iovec, size_t num_iovecs);
+// Callers test it to use utp_write_ref*(), UTP_WRITE_REF and UTP_UDP_BY_REFERENCE.
+#define UTP_HAS_WRITE_REF 1
+// Appends up to count stream bytes that the caller keeps, without copying them, and returns how
+// many it took, as utp_write() does: fewer when the send window is full, and 0 when the socket is
+// not connected. The next call starts at the byte after them. libutp sends them with
+// UTP_UDP_BY_REFERENCE, as often as it resends them, until the peer ACKs them. The caller keeps
+// every byte from utp_write_ref_acked() to the end of the stream unchanged until
+// utp_write_ref_acked() passes it, utp_write_ref_copy() returns 0, the socket reports
+// UTP_STATE_DESTROYING, or utp_destroy() returns. A caller that queues the UTP_SENDTO pointers
+// instead of sending them in the callback keeps the bytes until that queue is sent, too.
+ssize_t			utp_write_ref					(utp_socket *s, size_t count);
+// The stream offset below which the peer has ACKed every byte. It moves only while libutp
+// processes incoming packets (utp_process_udp()), and no callback reports it.
+uint64			utp_write_ref_acked				(utp_socket *s);
+// Hands libutp a copy of the stream from utp_write_ref_acked() to its end, as the iovecs in order,
+// so that no packet refers to the caller's bytes any more. libutp may move packet buffers, so a
+// caller that queues UTP_SENDTO pointers sends that queue first. Returns 0, or -1 if the iovecs do
+// not hold exactly that many bytes or the socket does not write by reference.
+// Not from UTP_SENDTO, UTP_LOG, UTP_ON_OVERHEAD_STATISTICS or a UTP_GET_* callback: libutp calls
+// those while it writes or sends a packet, and goes on with that packet after they return.
+int				utp_write_ref_copy				(utp_socket *s, const struct utp_iovec *iovec, size_t num_iovecs);
 int				utp_getpeername					(utp_socket *s, struct sockaddr *addr, socklen_t *addrlen);
 void			utp_read_drained				(utp_socket *s);
 int				utp_get_delays					(utp_socket *s, uint32 *ours, uint32 *theirs, uint32 *age);

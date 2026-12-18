@@ -44,5 +44,7 @@ uint32 utp_call_get_random(utp_context *ctx, utp_socket *s);
 size_t utp_call_get_read_buffer_size(utp_context *ctx, utp_socket *s);
 void utp_call_log(utp_context *ctx, utp_socket *s, const byte *buf);
 void utp_call_sendto(utp_context *ctx, utp_socket *s, const byte *buf, size_t len, const struct sockaddr *address, socklen_t address_len, uint32 flags);
+// UTP_SENDTO for a packet written with utp_write_ref(): buf is only the header
+void utp_call_sendto_ref(utp_context *ctx, utp_socket *s, const byte *buf, size_t len, uint64 ref_offset, size_t ref_len, const struct sockaddr *address, socklen_t address_len, uint32 flags);
 
 #endif // __UTP_CALLBACKS_H__

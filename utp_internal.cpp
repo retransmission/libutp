@@ -292,12 +292,17 @@ struct OutgoingPacket {
 	size_t payload;
 	size_t padding; // an MTU probe's, while cur_window counts it
 	uint64 time_sent; // microseconds
-	uint transmissions:29;
+	uint transmissions:28;
 	bool need_resend:1;
 	// sent as an MTU probe and counted lost for its size: resending it is
 	// not a response to congestion
 	bool lost_for_size:1;
 	bool timed_out:1; // the oldest packet at an RTO; that RTO already set ssthresh
+	// written with utp_write_ref(): data holds only the header, and the payload is the
+	// caller's stream bytes at offset
+	bool by_ref:1;
+	// with by_ref: stream offset of the payload's first byte
+	uint64 offset;
 	// Bytes that data can hold.
 	size_t capacity;
 	byte data[1];
@@ -692,6 +697,12 @@ struct UTPSocket {
 	// is not waiting to be resent. Outside the window it is ignored.
 	uint16 flush_from;
 
+	// Stream bytes written so far: the stream offset of the next byte written
+	uint64 write_offset;
+
+	// UTP_WRITE_REF: the caller writes only with utp_write_ref() and keeps the bytes
+	bool write_ref;
+
 	// MTU Discovery
 	// time when we should restart the MTU discovery
 	uint64 mtu_discover_time;
@@ -886,7 +897,7 @@ struct UTPSocket {
 		return get_udp_overhead() + get_header_size();
 	}
 
-	void send_data(byte* b, size_t length, bandwidth_type_t type, uint32 flags = 0);
+	void send_data(byte* b, size_t length, bandwidth_type_t type, uint32 flags = 0, const OutgoingPacket *ref = NULL);
 
 	void send_ack(bool synack = false);
 
@@ -903,12 +914,15 @@ struct UTPSocket {
 	// Mark the socket writable if the window has room again
 	void notify_writable();
 	// the most bytes in flight: the congestion window, the peer's receive
-	// window and opt_sndbuf
-	size_t max_send() const { return std::min({ max_window, opt_sndbuf, max_window_user }); }
+	// window and opt_sndbuf. Not std::min() over an initializer list: that puts
+	// the values in an array on the stack, and GCC then keeps is_full() out of line.
+	// NOLINTNEXTLINE(modernize-min-max-use-initializer-list)
+	size_t max_send() const { return std::min(std::min(max_window, opt_sndbuf), max_window_user); }
 	// The smoothed round trip time in ms, rounded, for the RTO and the logs
 	uint rtt_ms() const { return (uint)((rtt_us + 500) / 1000); }
 	bool flush_packets();
-	void write_outgoing_packet(size_t payload, uint flags, struct utp_iovec *iovec, size_t num_iovecs);
+	[[nodiscard]] bool sends_each_new_packet();
+	void write_outgoing_packet(size_t payload, uint flags, struct utp_iovec *iovec, size_t num_iovecs, bool flush = true);
 
 	#ifdef _DEBUG
 	void check_invariant();
@@ -987,7 +1001,8 @@ void UTPSocket::schedule_ack()
 	}
 }
 
-void UTPSocket::send_data(byte* b, size_t length, bandwidth_type_t type, uint32 flags)
+// @ref: a packet written with utp_write_ref(); b is then its header, and length counts its payload too
+void UTPSocket::send_data(byte* b, size_t length, bandwidth_type_t type, uint32 flags, const OutgoingPacket *ref)
 {
 	// time stamp this packet with local time, the stamp goes into
 	// the header of every packet at the 8th byte for 8 bytes :
@@ -1023,7 +1038,13 @@ void UTPSocket::send_data(byte* b, size_t length, bandwidth_type_t type, uint32 
 		addrfmt(addr, addrbuf), (uint)length, conn_id_send, time, reply_micro, flagnames[flags2],
 		seq_nr, ack_nr);
 #endif
-	send_to_sockaddr(ctx, b, length, peer_sockaddr, peer_sockaddr_len, flags);
+	if (ref) {
+		utp_register_sent_packet(ctx, length);
+		utp_call_sendto_ref(ctx, this, b, length - ref->payload, ref->offset, ref->payload,
+			&peer_sockaddr.sa, peer_sockaddr_len, flags);
+	} else {
+		send_to_sockaddr(ctx, b, length, peer_sockaddr, peer_sockaddr_len, flags);
+	}
 	removeSocketFromAckList(this);
 }
 
@@ -1229,7 +1250,8 @@ void UTPSocket::send_packet(OutgoingPacket *pkt)
 	if (probe_size == 0) {
 		// built before the floor came down
 		send_data((byte*)pkt->data, pkt->length, type,
-			UTP_UDP_STABLE_BUFFER | (pkt->length > mtu_floor ? UTP_UDP_FRAGMENT : 0));
+			UTP_UDP_STABLE_BUFFER | (pkt->length > mtu_floor ? UTP_UDP_FRAGMENT : 0),
+			pkt->by_ref ? pkt : NULL);
 		return;
 	}
 
@@ -1246,11 +1268,12 @@ void UTPSocket::send_packet(OutgoingPacket *pkt)
 	cur_window += pkt->padding;
 	inflight_peak = std::max(inflight_peak, cur_window);
 	byte *p = write_padding(probe + header_size, pkt->padding);
-	memcpy(p, pkt->data + header_size, pkt->length - header_size);
+	// a packet written by reference holds no payload: it goes by reference after the padding
+	if (!pkt->by_ref) memcpy(p, pkt->data + header_size, pkt->length - header_size);
 	// send_data() takes the socket off the ACK list: the probe carries the ACK. The path may drop
 	// the probe for its size, so a scheduled ACK still goes out on its own.
 	bool const ack_scheduled = ida != -1;
-	send_data(probe, mtu_probe_size, type, UTP_UDP_DONTFRAG);
+	send_data(probe, mtu_probe_size, type, UTP_UDP_DONTFRAG, pkt->by_ref ? pkt : NULL);
 	if (ack_scheduled) schedule_ack();
 	free(probe);
 	// send_data() counts the header as a payload packet's overhead
@@ -1442,11 +1465,30 @@ bool UTPSocket::flush_packets()
 	return false;
 }
 
+// Whether flush_packets() would send each full packet written from now on as soon as it is
+// written, while the window has room: no packet waits to be sent, except perhaps a partial last
+// packet, which the next write fills. Not while an MTU probe is due: is_full() then keeps room
+// for its padding, or holds new packets for a lone probe. Not when the next send_packet() resets
+// the MTU search: packets after it take the new packet size.
+bool UTPSocket::sends_each_new_packet()
+{
+	if (mtu_discover_time < utp_socket_milliseconds(ctx, this)) return false;
+	size_t const length = get_packet_size() + get_header_size();
+	// oldest only relaxes the probe-window check, so this also covers (length, false)
+	if (mtu_probe_size_wanted(length, true) != 0) return false;
+	if (flush_from == seq_nr) return true;
+	if (flush_from != uint16(seq_nr - 1)) return false;
+	const OutgoingPacket *last = (OutgoingPacket*)outbuf.get(seq_nr - 1);
+	return last == NULL
+		|| (last->transmissions > 0 ? !last->need_resend : last->payload < get_packet_size());
+}
+
 // @payload: number of bytes to send
 // @flags: either ST_DATA, or ST_FIN
-// @iovec: base address of iovec array
+// @iovec: base address of iovec array, or NULL for bytes written with utp_write_ref()
 // @num_iovecs: number of iovecs in array
-void UTPSocket::write_outgoing_packet(size_t payload, uint flags, struct utp_iovec *iovec, size_t num_iovecs)
+// @flush: false leaves the packet queued for a later flush_packets()
+void UTPSocket::write_outgoing_packet(size_t payload, uint flags, struct utp_iovec *iovec, size_t num_iovecs, bool const flush)
 {
 	// Setup initial timeout timer
 	if (cur_window_packets == 0) {
@@ -1456,6 +1498,7 @@ void UTPSocket::write_outgoing_packet(size_t payload, uint flags, struct utp_iov
 	}
 
 	size_t packet_size = get_packet_size();
+	const bool by_ref = iovec == NULL;
 	do {
 		assert(cur_window_packets < OUTGOING_BUFFER_MAX_SIZE);
 		assert(flags == ST_DATA || flags == ST_FIN);
@@ -1473,17 +1516,23 @@ void UTPSocket::write_outgoing_packet(size_t payload, uint flags, struct utp_iov
 
 		// if there's any room left in the last packet in the window
 		// and it hasn't been sent yet, fill that frame first
+		// Every unsent packet was written the same way as these bytes (UTP_WRITE_REF; and
+		// utp_write_ref_copy() leaves the socket copying), so they extend it.
 		if (payload && pkt && !pkt->transmissions && pkt->payload < packet_size) {
+			// ... except an empty one from a zero-byte utp_write(), which UTP_WRITE_REF allows
+			// after: it holds no bytes, so it takes this write's way.
+			if (by_ref && pkt->payload == 0) pkt->by_ref = true;
+			assert(pkt->by_ref == by_ref);
 			// Use the previous unsent packet
 			added = std::min(payload + pkt->payload, std::max(packet_size, pkt->payload)) - pkt->payload;
-			const size_t needed = header_size + pkt->payload + added;
+			const size_t needed = header_size + (by_ref ? 0 : pkt->payload + added);
 			if (needed > pkt->capacity) {
 				// The packet outgrows its buffer: the MTU is above POOLED_PACKET_DATA (from a
 				// caller's MTU callback) and a pooled first packet is appended to, or the MTU
 				// has grown since the packet was allocated.
 				OutgoingPacket *bigger = alloc_packet(ctx, needed);
 				const size_t capacity = bigger->capacity;
-				memcpy(bigger, pkt, (sizeof(OutgoingPacket) - 1) + header_size + pkt->payload);
+				memcpy(bigger, pkt, (sizeof(OutgoingPacket) - 1) + header_size + (by_ref ? 0 : pkt->payload));
 				bigger->capacity = capacity;
 				free_packet(ctx, pkt);
 				pkt = bigger;
@@ -1494,16 +1543,18 @@ void UTPSocket::write_outgoing_packet(size_t payload, uint flags, struct utp_iov
 		} else {
 			// Create the packet to send.
 			added = payload;
-			pkt = alloc_packet(ctx, header_size + added);
+			pkt = alloc_packet(ctx, header_size + (by_ref ? 0 : added));
 			pkt->payload = 0;
 			pkt->padding = 0;
 			pkt->transmissions = 0;
 			pkt->need_resend = false;
 			pkt->lost_for_size = false;
 			pkt->timed_out = false;
+			pkt->by_ref = by_ref && added > 0;
+			pkt->offset = write_offset;
 		}
 
-		if (added) {
+		if (added && !by_ref) {
 			assert(flags == ST_DATA);
 
 			// Fill it with data from the upper layer.
@@ -1537,6 +1588,7 @@ void UTPSocket::write_outgoing_packet(size_t payload, uint flags, struct utp_iov
 		}
 		pkt->payload += added;
 		pkt->length = header_size + pkt->payload;
+		write_offset += added;
 		last_rcv_win = get_rcv_window();
 
 		PacketFormatV1* p1 = (PacketFormatV1*)pkt->data;
@@ -1559,7 +1611,7 @@ void UTPSocket::write_outgoing_packet(size_t payload, uint flags, struct utp_iov
 
 	} while (payload);
 
-	flush_packets();
+	if (flush) flush_packets();
 }
 
 #ifdef _DEBUG
@@ -3821,6 +3873,8 @@ utp_socket*	utp_create_socket(utp_context *ctx)
 	conn->window_usec			= 0;
 	conn->cur_window_packets	= 0;
 	conn->flush_from			= conn->seq_nr;
+	conn->write_offset			= 0;
+	conn->write_ref				= false;
 	conn->fast_resend_seq_nr	= conn->seq_nr;
 	conn->target_delay			= ctx->target_delay;
 	conn->reply_micro			= 0;
@@ -3924,6 +3978,12 @@ int utp_setsockopt(UTPSocket* conn, int opt, int val)
 	case UTP_ICMP_SOFT:
 		conn->icmp_soft = val ? true : false;
 		return 0;
+
+	case UTP_WRITE_REF:
+		// every byte of the stream is written the same way
+		if (conn->write_offset != 0) return -1;
+		conn->write_ref = val != 0;
+		return 0;
 	}
 
 	return -1;
@@ -3939,6 +3999,7 @@ int utp_getsockopt(UTPSocket* conn, int opt)
 		case UTP_RCVBUF:		return conn->opt_rcvbuf;
 		case UTP_TARGET_DELAY:	return conn->target_delay;
 		case UTP_ICMP_SOFT:		return conn->icmp_soft ? 1 : 0;
+		case UTP_WRITE_REF:		return conn->write_ref;
 	}
 
 	return -1;
@@ -3999,6 +4060,8 @@ int utp_connect(utp_socket *conn, const struct sockaddr *to, socklen_t tolen)
 	pkt->length = header_size;
 	pkt->payload = 0;
 	pkt->padding = 0;
+	pkt->by_ref = false;
+	pkt->offset = 0;
 
 	/*
 	#if UTP_DEBUG_LOGGING
@@ -4566,8 +4629,14 @@ int utp_process_icmp(utp_context *ctx, const utp_icmp_report *r)
 	return 1;
 }
 
+static ssize_t write_bytes(utp_socket *conn, struct utp_iovec *iovec, size_t num_iovecs, size_t bytes);
+
 // Write bytes to the UTP socket.  Returns the number of bytes written.
 // 0 indicates the socket is no longer writable, -1 indicates an error
+// A run of full packets is written before it is flushed. When a UTP_SENDTO callback lowers
+// UTP_SNDBUF during that flush, or the clock passes the 30-minute MTU reset (a
+// UTP_GET_MILLISECONDS callback, or an API call from UTP_SENDTO that reads the clock), the
+// whole run is still accepted; the packets the flush does not send wait for an ACK.
 ssize_t utp_writev(utp_socket *conn, struct utp_iovec *iovec_input, size_t num_iovecs)
 {
 	static utp_iovec iovec[UTP_IOV_MAX];
@@ -4581,15 +4650,100 @@ ssize_t utp_writev(utp_socket *conn, struct utp_iovec *iovec_input, size_t num_i
 	assert(num_iovecs);
 	if (!num_iovecs) return -1;
 
+	if (conn->write_ref) return -1;
+
 	if (num_iovecs > UTP_IOV_MAX)
 		num_iovecs = UTP_IOV_MAX;
 
 	memcpy(iovec, iovec_input, sizeof(struct utp_iovec)*num_iovecs);
 
 	size_t bytes = 0;
-	size_t sent = 0;
 	for (size_t i = 0; i < num_iovecs; i++)
 		bytes += iovec[i].iov_len;
+
+	return write_bytes(conn, iovec, num_iovecs, bytes);
+}
+
+ssize_t utp_write_ref(utp_socket *conn, size_t count)
+{
+	assert(conn);
+	if (!conn) return -1;
+	if (!conn->write_ref) return -1;
+	if (!count) return 0;
+	return write_bytes(conn, NULL, 0, count);
+}
+
+uint64 utp_write_ref_acked(utp_socket *conn)
+{
+	assert(conn);
+	if (!conn) return 0;
+	if (conn->cur_window_packets == 0) return conn->write_offset;
+	// The first packet in the window carries the first unacked byte, and the ones after it later
+	// bytes. While libutp handles an ACK (in a UTP_LOG callback, say), the window can still start
+	// with packets the ACK freed: their bytes are acked.
+	for (uint16 i = conn->cur_window_packets; i > 0; i--) {
+		const OutgoingPacket *pkt = (OutgoingPacket*)conn->outbuf.get(conn->seq_nr - i);
+		if (pkt != NULL) return pkt->offset;
+	}
+	return conn->write_offset;
+}
+
+// Copies n bytes, starting skip bytes into the iovecs, to dst.
+static void copy_from_iovecs(byte *dst, const struct utp_iovec *iovec, size_t num_iovecs, size_t skip, size_t n)
+{
+	for (size_t i = 0; i < num_iovecs && n > 0; i++) {
+		if (skip >= iovec[i].iov_len) {
+			skip -= iovec[i].iov_len;
+			continue;
+		}
+		const size_t len = std::min(iovec[i].iov_len - skip, n);
+		memcpy(dst, (const byte*)iovec[i].iov_base + skip, len);
+		dst += len;
+		n -= len;
+		skip = 0;
+	}
+}
+
+int utp_write_ref_copy(utp_socket *conn, const struct utp_iovec *iovec, size_t num_iovecs)
+{
+	assert(conn);
+	if (!conn) return -1;
+	if (!conn->write_ref) return -1;
+
+	const uint64 base = utp_write_ref_acked(conn);
+	size_t total = 0;
+	for (size_t i = 0; i < num_iovecs; i++) total += iovec[i].iov_len;
+	if (total != conn->write_offset - base) return -1;
+
+	// Every packet from the oldest in the window to the newest written; ACKed ones are NULL.
+	for (uint16 i = 0; i < conn->cur_window_packets; i++) {
+		const uint16 seq = (conn->seq_nr - conn->cur_window_packets + i) & ACK_NR_MASK;
+		OutgoingPacket *pkt = (OutgoingPacket*)conn->outbuf.get(seq);
+		if (pkt == NULL || !pkt->by_ref) continue;
+
+		const size_t header_size = pkt->length - pkt->payload;
+		const size_t needed = header_size + pkt->payload;
+		if (needed > pkt->capacity) {
+			OutgoingPacket *bigger = alloc_packet(conn->ctx, needed);
+			const size_t capacity = bigger->capacity;
+			memcpy(bigger, pkt, (sizeof(OutgoingPacket) - 1) + header_size);
+			bigger->capacity = capacity;
+			free_packet(conn->ctx, pkt);
+			pkt = bigger;
+			conn->outbuf.put(seq, pkt);
+		}
+		copy_from_iovecs(pkt->data + header_size, iovec, num_iovecs, (size_t)(pkt->offset - base), pkt->payload);
+		pkt->by_ref = false;
+	}
+	// libutp holds every unacked byte now, as on a socket that copies
+	conn->write_ref = false;
+	return 0;
+}
+
+// @iovec: the bytes to copy, or NULL for bytes written with utp_write_ref()
+static ssize_t write_bytes(utp_socket *conn, struct utp_iovec *iovec, size_t num_iovecs, size_t bytes)
+{
+	size_t sent = 0;
 
 	#if UTP_DEBUG_LOGGING
 	size_t param = bytes;
@@ -4611,19 +4765,35 @@ ssize_t utp_writev(utp_socket *conn, struct utp_iovec *iovec_input, size_t num_i
 		// Send an outgoing packet.
 		// Also add it to the outgoing of packets that have been sent but not ACKed.
 
-		bytes -= num_to_send;
-		sent  += num_to_send;
+		// When flush_packets() sends each full packet as soon as it is written, every pass
+		// of this loop adds packet_size bytes and one packet to the window, until is_full().
+		// Count those passes, write their packets, and send them with one flush.
+		size_t packets = 1;
+		if (num_to_send == packet_size && bytes >= 2 * packet_size && conn->sends_each_new_packet()) {
+			// is_full(num_to_send) just returned false: the window has room for a packet, and
+			// the send queue a free slot past the one kept for the FIN
+			const size_t room = (conn->max_send() - conn->cur_window) / packet_size;
+			// is_full() counts written packets, so flush_packets() does not send the packet
+			// that takes the last slot. Leave that packet to a pass of its own.
+			const size_t slots = OUTGOING_BUFFER_MAX_SIZE - 2 - conn->cur_window_packets;
+			// NOLINTNEXTLINE(modernize-min-max-use-initializer-list): see max_send()
+			packets = std::max<size_t>(1, std::min(std::min(bytes / packet_size, room), slots));
+		}
+		for (size_t i = 1; i <= packets; ++i) {
+			bytes -= num_to_send;
+			sent  += num_to_send;
 
-		#if UTP_DEBUG_LOGGING
-		conn->log(UTP_LOG_DEBUG, "Sending packet. seq_nr:%u ack_nr:%u wnd:%u/%u/%u rcv_win:%u size:%u cur_window_packets:%u",
-			conn->seq_nr, conn->ack_nr,
-			(uint)(conn->cur_window + num_to_send),
-			(uint)conn->max_window, (uint)conn->max_window_user,
-			(uint)conn->last_rcv_win, num_to_send,
-			conn->cur_window_packets);
-		#endif
-		conn->write_outgoing_packet(num_to_send, ST_DATA, iovec, num_iovecs);
-		// sending it may have lowered the floor (mtu_reset())
+			#if UTP_DEBUG_LOGGING
+			conn->log(UTP_LOG_DEBUG, "Writing packet %u of %u. seq_nr:%u ack_nr:%u wnd:%u/%u/%u rcv_win:%u size:%u cur_window_packets:%u",
+				(uint)i, (uint)packets, conn->seq_nr, conn->ack_nr,
+				(uint)conn->cur_window,
+				(uint)conn->max_window, (uint)conn->max_window_user,
+				(uint)conn->last_rcv_win, num_to_send,
+				conn->cur_window_packets);
+			#endif
+			conn->write_outgoing_packet(num_to_send, ST_DATA, iovec, num_iovecs, i == packets);
+		}
+		// sending them may have lowered the floor (mtu_reset())
 		packet_size = conn->get_packet_size();
 		num_to_send = std::min(bytes, packet_size);
 

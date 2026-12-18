@@ -19,6 +19,8 @@ size_t test_dontfrag_len;
 size_t test_sent_count, test_sent_bytes, test_dontfrag_count;
 size_t test_fragment_count, test_fragment_len;
 uint32 test_peer_window;
+void (*test_sendto_hook)(utp_callback_arguments *a);
+void (*test_log_hook)(utp_callback_arguments *a);
 byte test_data[64 * 1024];
 long test_max_window;
 utp_socket *test_accepted;
@@ -60,6 +62,7 @@ uint64 test_on_sendto(utp_callback_arguments *a)
 		test_fragment_count++;
 		test_fragment_len = a->len;
 	}
+	if (test_sendto_hook != NULL) test_sendto_hook(a);
 	return 0;
 }
 
@@ -74,6 +77,7 @@ static uint64 on_log(utp_callback_arguments *a)
 	if (icmp != NULL) (void)snprintf(icmp_line, sizeof icmp_line, "%s", icmp);
 	const char *window = strstr((const char *)a->buf, " max_window:");
 	if (window != NULL) test_max_window = strtol(window + strlen(" max_window:"), NULL, 10);
+	if (test_log_hook != NULL) test_log_hook(a);
 	return 0;
 }
 
@@ -188,6 +192,8 @@ utp_context *test_context(uint64 udp_mtu)
 	test_fragment_count = test_fragment_len = 0;
 	test_udp_mtu_calls = 0;
 	test_peer_window = 1 << 20;
+	test_sendto_hook = NULL;
+	test_log_hook = NULL;
 	mtu_line_count = 0;
 	icmp_line[0] = '\0';
 	test_max_window = -1;
@@ -284,6 +290,13 @@ void test_receive_pkt(utp_context *ctx, const struct test_peer *peer, const stru
 }
 
 uint16 test_seq_of(const byte *pkt) { return (uint16)(pkt[16] << 8 | pkt[17]); }
+
+int test_data_seq(const utp_callback_arguments *a)
+{
+	enum { ST_DATA = 0, HEADER = 20 };
+	if (a->len < HEADER || (a->buf[0] >> 4) != ST_DATA) return -1;
+	return test_seq_of(a->buf);
+}
 
 uint32 test_sack_bit(uint16 ack_nr, uint16 seq) { return 1u << (uint16)(seq - ack_nr - 2); }
 
