@@ -235,11 +235,16 @@ typedef struct {
 utp_context*	utp_init						(int version);
 void			utp_destroy						(utp_context *ctx);
 void			utp_set_callback				(utp_context *ctx, int callback_name, utp_callback_t *proc);
-// A UTP_GET_UDP_MTU callback: where the system tells it (Linux), the MTU of
-// the local route to the peer, capped at Ethernet's; elsewhere the default.
-// It looks the route up from an unbound socket, which costs one socket per
-// lookup: a host whose socket is bound to an address or a device, or routed
-// by its mark, should answer with its own route's MTU.
+// A UTP_GET_UDP_MTU callback: where the system tells it, the MTU of the
+// local route to the peer, capped at Ethernet's; elsewhere the default. Linux
+// and Windows (10 version 1703 or later) give it for a connected socket, macOS
+// and the BSDs in the routing table. It looks the route up with a socket of
+// its own, one per lookup: a host whose socket is bound to an address or a
+// device, or routed by its mark, should answer with its own route's MTU.
+// On macOS and the BSDs it uses the process's routing table, not a socket's
+// own (FreeBSD SO_SETFIB, OpenBSD SO_RTABLE), and waits for the routing
+// reply on the caller's thread. A pledged OpenBSD process cannot use it:
+// pledge() allows neither socket(AF_ROUTE) nor SIOCGIFMTU.
 uint64			utp_route_udp_mtu				(utp_callback_arguments *args);
 void*			utp_context_set_userdata		(utp_context *ctx, void *userdata);
 void*			utp_context_get_userdata		(utp_context *ctx);

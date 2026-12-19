@@ -41,6 +41,18 @@
 
 #if defined(__APPLE__)
 	#include <mach/mach_time.h>
+	#include <TargetConditionals.h>
+#endif
+
+// macOS and the BSDs: route_mtu() asks the routing table. iOS and tvOS have no <net/route.h>.
+#if (defined(__APPLE__) && !TARGET_OS_IPHONE) || defined(__FreeBSD__) || defined(__NetBSD__) || defined(__OpenBSD__)
+	#define UTP_ROUTE_SOCKET 1
+	#include <string.h>
+	#include <net/if.h>		// if_indextoname(), ifreq
+	#include <net/if_dl.h>		// sockaddr_dl
+	#include <net/route.h>		// rt_msghdr, RTM_GET
+	#include <sys/ioctl.h>		// SIOCGIFMTU
+	#include <atomic>
 #endif
 
 #include "utp_utils.h"
@@ -227,29 +239,134 @@ static inline uint64 UTP_GetMicroseconds()
 #define UDP_IPV6_MTU (ETHERNET_MTU - IPV6_HEADER_SIZE - UDP_HEADER_SIZE - GRE_HEADER_SIZE - PPPOE_HEADER_SIZE - MPPE_HEADER_SIZE - FUDGE_HEADER_SIZE)
 #define UDP_TEREDO_MTU (TEREDO_MTU - IPV6_HEADER_SIZE - UDP_HEADER_SIZE)
 
-// Linux. Windows defines IP_MTU too, but its sockets need Winsock's calls.
-#if !defined(WIN32) && defined(IP_MTU) && defined(IPV6_MTU)
+#if defined(IP_MTU) && defined(IPV6_MTU)
+// Linux, and Windows 10 version 1703 or later: on an older Windows getsockopt() fails.
 #define UTP_ROUTE_MTU 1
-#endif
-
-#if UTP_ROUTE_MTU
 // The MTU of the local route to `address`, from a UDP socket connected to it: connect() picks the
 // route and sends nothing. 0 if unknown.
-static int route_mtu(const struct sockaddr *address, socklen_t address_len)
+static uint32 route_mtu(const struct sockaddr *address, socklen_t address_len)
 {
 	int const family = address->sa_family;
+#ifdef WIN32
+	SOCKET const fd = socket(family, SOCK_DGRAM, 0);
+	if (fd == INVALID_SOCKET) return 0;
+#else
 #ifdef SOCK_CLOEXEC
 	int const fd = socket(family, SOCK_DGRAM | SOCK_CLOEXEC, 0);
 #else
 	int const fd = socket(family, SOCK_DGRAM, 0);
 #endif
 	if (fd < 0) return 0;
-	int mtu = 0;
+#endif
+	// a DWORD on Windows, an int on Linux: 4 bytes either way
+	uint32 mtu = 0;
 	socklen_t len = sizeof(mtu);
 	if (connect(fd, address, address_len) != 0
 		|| getsockopt(fd, family == AF_INET6 ? IPPROTO_IPV6 : IPPROTO_IP,
-			family == AF_INET6 ? IPV6_MTU : IP_MTU, &mtu, &len) != 0) {
+			family == AF_INET6 ? IPV6_MTU : IP_MTU, (char*)&mtu, &len) != 0) {
 		mtu = 0;
+	}
+#ifdef WIN32
+	closesocket(fd);
+#else
+	close(fd);
+#endif
+	return mtu;
+}
+#elif defined(UTP_ROUTE_SOCKET)
+// No IP_MTU: ask the routing table, which holds an MTU per route (the interface's, unless the
+// route sets its own).
+#define UTP_ROUTE_MTU 1
+#ifdef SOCK_CLOEXEC
+#define ROUTE_SOCK_CLOEXEC SOCK_CLOEXEC
+#else
+#define ROUTE_SOCK_CLOEXEC 0 // macOS
+#endif
+// The MTU of network interface `index`; 0 if unknown.
+static uint32 interface_mtu(unsigned index)
+{
+	struct ifreq ifr;
+	memset(&ifr, 0, sizeof(ifr));
+	if (if_indextoname(index, ifr.ifr_name) == NULL) return 0;
+	int const fd = socket(AF_INET, SOCK_DGRAM | ROUTE_SOCK_CLOEXEC, 0);
+	if (fd < 0) return 0;
+	uint32 const mtu = ioctl(fd, SIOCGIFMTU, &ifr) == 0 && ifr.ifr_mtu > 0 ? (uint32)ifr.ifr_mtu : 0;
+	close(fd);
+	return mtu;
+}
+
+// The kernel pads each address in a routing message to this size: a sockaddr_in6 (28 bytes)
+// takes 32 everywhere but macOS.
+static size_t route_msg_padded(size_t len)
+{
+#ifdef __APPLE__
+	size_t const align = sizeof(uint32_t);
+#elif defined(__NetBSD__)
+	size_t const align = sizeof(uint64_t);
+#else
+	size_t const align = sizeof(long);
+#endif
+	return (len + align - 1) / align * align;
+}
+
+// Every routing socket gets every reply: a sequence number per request tells this thread's apart.
+static std::atomic<int> route_seq;
+
+// The MTU of the route to `address`, from an RTM_GET request on a routing socket. 0 if unknown.
+static uint32 route_mtu(const struct sockaddr *address, socklen_t address_len)
+{
+	if (address_len > sizeof(struct sockaddr_storage)) return 0;
+	int const fd = socket(PF_ROUTE, SOCK_RAW | ROUTE_SOCK_CLOEXEC, 0);
+	if (fd < 0) return 0;
+	// the reply arrives among every other routing message on the system: don't wait forever
+	struct timeval timeout = { 0, 100000 };
+	(void)setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
+
+	// The request is an rt_msghdr, the destination and an empty interface address. Asking for the
+	// interface is what makes NetBSD fill in rtm_index. sizeof(rt_msghdr) need not be a multiple of
+	// the address's alignment, so the message is built in bytes.
+	union { struct rt_msghdr hdr; unsigned char bytes[2048]; } buf;
+	memset(&buf, 0, sizeof(buf));
+	struct sockaddr_dl ifp;
+	memset(&ifp, 0, sizeof(ifp));
+	ifp.sdl_len = sizeof(ifp);
+	ifp.sdl_family = AF_LINK;
+	struct rt_msghdr request;
+	memset(&request, 0, sizeof(request));
+	request.rtm_msglen = (u_short)(sizeof(request) + route_msg_padded(address_len) + route_msg_padded(sizeof(ifp)));
+	request.rtm_version = RTM_VERSION;
+	request.rtm_type = RTM_GET;
+	request.rtm_addrs = RTA_DST | RTA_IFP;
+	request.rtm_pid = getpid();
+	request.rtm_seq = ++route_seq;
+#ifdef __OpenBSD__
+	// the process's routing table: the socket only receives replies about it
+	request.rtm_tableid = (u_short)getrtable();
+#endif
+	memcpy(buf.bytes, &request, sizeof(request));
+	memcpy(buf.bytes + sizeof(request), address, address_len);
+	((struct sockaddr*)(buf.bytes + sizeof(request)))->sa_len = (uint8_t)address_len;
+	memcpy(buf.bytes + sizeof(request) + route_msg_padded(address_len), &ifp, sizeof(ifp));
+
+	uint32 mtu = 0;
+	if (write(fd, buf.bytes, request.rtm_msglen) == request.rtm_msglen) {
+		// each message restarts the timeout, and a kernel short of buffers drops the reply: no read
+		// starts once the timeout has passed in all
+		uint64 const give_up = UTP_GetMicroseconds() + 100000;
+		do {
+			ssize_t const n = read(fd, buf.bytes, sizeof(buf.bytes));
+			if (n <= 0) break;
+			// a shorter message is another kind, such as an interface's arrival
+			if (n < (ssize_t)sizeof(struct rt_msghdr)) continue;
+			struct rt_msghdr reply;
+			memcpy(&reply, buf.bytes, sizeof(reply));
+			// another process's routing message
+			if (reply.rtm_type != RTM_GET || reply.rtm_pid != request.rtm_pid || reply.rtm_seq != request.rtm_seq)
+				continue;
+			if (reply.rtm_errno == 0)
+				mtu = reply.rtm_rmx.rmx_mtu > 0 ? (uint32)reply.rtm_rmx.rmx_mtu : interface_mtu(reply.rtm_index);
+			break;
+		} while (UTP_GetMicroseconds() < give_up);
 	}
 	close(fd);
 	return mtu;
@@ -268,9 +385,11 @@ uint64 utp_route_udp_mtu(utp_callback_arguments *args) {
 	// confirmed, so it may search up to the local route's MTU. Not above
 	// an Ethernet MTU: a loopback or jumbo-frame route would make probes
 	// larger than many programs' receive buffers.
-	int const mtu = route_mtu(args->address, args->address_len);
+	uint32 const mtu = route_mtu(args->address, args->address_len);
 	// libutp passes a v4-mapped peer as AF_INET (PackedSockAddr)
-	if (mtu > 0) return std::min(mtu, ETHERNET_MTU) - udp_ip_overhead(args->address->sa_family == AF_INET6);
+	bool const ipv6 = args->address->sa_family == AF_INET6;
+	// below the protocol's minimum the MTU is not one: treat it as unknown
+	if (mtu >= (uint32)(ipv6 ? IPV6_MIN_MTU : IPV4_MIN_MTU)) return std::min<uint32>(mtu, ETHERNET_MTU) - udp_ip_overhead(ipv6);
 #endif
 	return utp_default_get_udp_mtu(args);
 }

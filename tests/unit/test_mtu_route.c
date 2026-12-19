@@ -1,13 +1,26 @@
 /*
  * libutp's default UTP_GET_UDP_MTU stays at the fixed sizes, 1402 for IPv4
  * and 1232 for IPv6. With utp_route_udp_mtu(), where the system tells the
- * local route's MTU (Linux), the search may climb to it, capped at an
- * Ethernet MTU. Loopback's MTU is 65536, so the cap applies.
+ * local route's MTU (Linux, Windows, macOS, the BSDs), the search may climb to
+ * it, capped at an Ethernet MTU. Loopback's MTU is above that, so the cap
+ * applies.
  */
 #include "utp_test.h"
 
 #include <string.h>
-#ifdef __linux__
+#ifdef __APPLE__
+#include <TargetConditionals.h> // not iOS or tvOS: no routing socket
+#endif
+#ifdef _WIN32
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#endif
+// Windows: the library asks IP_MTU and IPV6_MTU, which older headers lack
+#if defined(__linux__) || (defined(__APPLE__) && !TARGET_OS_IPHONE) || defined(__FreeBSD__) \
+	|| defined(__NetBSD__) || defined(__OpenBSD__) || (defined(_WIN32) && defined(IP_MTU) && defined(IPV6_MTU))
+#define ROUTE_LOOKUP 1
+#endif
+#if ROUTE_LOOKUP && !defined(_WIN32)
 #include <errno.h>
 #include <sys/socket.h>
 #include <unistd.h>
@@ -28,10 +41,25 @@ static struct test_peer loopback(const struct test_peer *like, const char *name,
 	return p;
 }
 
-#ifdef __linux__
-// Whether the host has a route to `peer`, the way route_mtu() finds one: a
-// UDP socket connected to it. Without IPv6, or in a network namespace with
-// loopback down, it has none, and the fixed size applies.
+#if ROUTE_LOOKUP && defined(_WIN32)
+// Whether the host has a route to `peer`: a UDP socket connects to it.
+static int has_route(const struct test_peer *peer)
+{
+	SOCKET const fd = socket(peer->ss.ss_family, SOCK_DGRAM, 0);
+	if (fd == INVALID_SOCKET) {
+		// a host without IPv6 has no such socket, and no route
+		int const err = WSAGetLastError();
+		test_expect(err == WSAEAFNOSUPPORT, "socket(%s): error %d", peer->name, err);
+		return 0;
+	}
+	int const routed = connect(fd, (const struct sockaddr *)&peer->ss, (int)peer->len) == 0;
+	test_expect(closesocket(fd) == 0, "closesocket(%s): error %d", peer->name, WSAGetLastError());
+	return routed;
+}
+#elif ROUTE_LOOKUP
+// Whether the host has a route to `peer`: a UDP socket connects to it. Without
+// IPv6, or in a network namespace with loopback down, it has none, and the
+// fixed size applies.
 static int has_route(const struct test_peer *peer)
 {
 	int const fd = socket(peer->ss.ss_family, SOCK_DGRAM, 0);
@@ -63,7 +91,7 @@ static void check(const struct test_peer *peer, const struct test_peer *routed, 
 	test_expect(def == fixed, "default udp mtu %s: ceiling %d (fixed %d)", peer->name, def, fixed);
 
 	int const c = ceiling(peer, &utp_route_udp_mtu);
-#ifdef __linux__
+#if ROUTE_LOOKUP
 	int const ok = c == (has_route(routed) ? route : fixed);
 #else
 	int const ok = c == fixed;
@@ -101,6 +129,11 @@ static void check_lookup_when_sending(const struct test_peer *peer)
 
 int main(void)
 {
+#ifdef _WIN32
+	WSADATA wsa;
+	int const started = WSAStartup(MAKEWORD(2, 2), &wsa);
+	test_expect(started == 0, "WSAStartup: error %d", started);
+#endif
 	utp_destroy(test_context(0)); // the first context sets up the harness's peers
 	static const byte v4_loopback[4] = { 127, 0, 0, 1 };
 	static const byte v6_loopback[16] = { [15] = 1 };
