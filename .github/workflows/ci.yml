@@ -13,15 +13,21 @@ jobs:
       matrix:
         os: [linux, windows, macos]
         build_type: [Debug, RelWithDebInfo]
-        arch: [x86, x64]
+        arch: [x86, x64, arm64]
         cmake: [minimal, latest]
         exclude:
           - os: linux
             arch: x86
+          - os: linux
+            arch: arm64
+          - os: windows
+            arch: arm64
           - os: windows
             cmake: minimal
           - os: macos
             arch: x86
+          - os: macos
+            arch: x64
           - os: macos
             cmake: minimal
         include:
