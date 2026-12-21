@@ -23,6 +23,7 @@ jobs:
         platform:
           - { os: linux, arch: x64, cmake: minimal, runner: ubuntu-latest, cmake_url_part: v3.12/cmake-3.12.4 }
           - { os: linux, arch: x64, cmake: latest, runner: ubuntu-latest }
+          - { os: linux, arch: arm64, cmake: latest, runner: ubuntu-24.04-arm }
           - { os: windows, arch: x86, cmake: latest, runner: windows-latest, cmake_args: -A Win32 }
           - { os: windows, arch: x64, cmake: latest, runner: windows-latest, cmake_args: -A x64 }
           - { os: macos, arch: arm64, cmake: latest, runner: macos-latest }
