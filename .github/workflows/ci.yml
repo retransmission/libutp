@@ -65,7 +65,7 @@ jobs:
       - name: Configure
         run: cmake -E make_directory _build && cmake -E chdir _build cmake .. -DCMAKE_BUILD_TYPE=${{ matrix.build_type }} ${{ matrix.cmake_args }}
       - name: Build
-        run: cmake --build _build --config ${{ matrix.build_type }}
+        run: cmake --build _build --config ${{ matrix.build_type }} --parallel
       - name: Test
         run: cmake -E chdir _build ctest --build-config ${{ matrix.build_type }} --output-on-failure
 
