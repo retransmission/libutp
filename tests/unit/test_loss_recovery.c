@@ -244,15 +244,18 @@ static void check_no_undo_single_send(void)
 }
 
 // After utp_close() no tail loss probe goes. Five packets lost, three after them arrive: the
-// selective ACK resends the oldest among the lost, and cuts the window. The timeout comes, then the
-// same selective ACK again, which resends one more of the five and cuts. An ACK echoing the
-// original of the oldest packet shows the timeout was spurious: the undo takes back both cuts.
-static void check_undo_restores_cuts(void)
+// selective ACK resends four of the lost packets and cuts the window. The timeout comes and cuts to
+// one packet, then the same selective ACK again resends the fifth lost packet: with no second cut,
+// unless an ICMP report cut the packet size to less than half in between. An ACK echoing the
+// original of the oldest packet shows the timeout was spurious: the undo restores the pre-timeout
+// window and cuts.
+static void check_undo_restores_cuts(int drop_mtu)
 {
-	struct test_conn c = connect_with_rtt();
+	struct test_conn c = drop_mtu ? test_done_at_ceiling(&test_ipv4) : connect_with_rtt();
+	size_t const payload = drop_mtu ? 1452 - HEADER : DATA_SIZE;
 	test_conn_grow(&c, 6);
 	uint64 const sent_ms = test_now_ms;
-	test_expect(utp_write(c.s, test_data, 8 * DATA_SIZE) == 8 * DATA_SIZE, "send eight packets");
+	test_expect(utp_write(c.s, test_data, 8 * payload) == (ssize_t)(8 * payload), "send eight packets");
 	uint16 const first = (uint16)(test_seq_of(test_sent) - 7), before = (uint16)(first - 1);
 	utp_close(c.s);
 	uint32 const sack = test_sack_bit(before, (uint16)(first + 5)) | test_sack_bit(before, (uint16)(first + 6))
@@ -261,21 +264,35 @@ static void check_undo_restores_cuts(void)
 	test_conn_sack(&c, before, sack);
 	unsigned const cuts = utp_get_stats(c.s)->loss_cuts;
 	uint64 const cut_bytes = utp_get_stats(c.s)->loss_cut_bytes;
+	long const window = test_max_window;
 
 	size_t const sent = test_sent_count;
 	test_now_ms += 300;
 	utp_check_timeouts(c.ctx);
 	test_expect(test_sent_count == sent + 1 && test_seq_of(test_sent) == first,
 		"after close, the timeout resends the first packet");
+	if (drop_mtu) {
+		test_expect(utp_process_icmp_fragmentation(c.ctx, test_sent, test_sent_len,
+			(const struct sockaddr *)&c.peer->ss, c.peer->len, UDP_MTU) == 1,
+			"ICMP report lowers mtu_floor below the timeout's one-packet window");
+	}
+	size_t const after_timeout = test_sent_count;
+	unsigned const want_cuts = cuts + (drop_mtu ? 2u : 1u);
 	test_now_ms += 1;
 	test_conn_sack(&c, before, sack);
-	test_expect(utp_get_stats(c.s)->loss_cuts == cuts + 2, "the timeout and the repeated selective ACK "
-		"cut: %u cuts, %u before", utp_get_stats(c.s)->loss_cuts, cuts);
+	test_expect(test_sent_count == after_timeout + 1 && test_seq_of(test_sent) == (uint16)(first + 4)
+		&& utp_get_stats(c.s)->loss_cuts == want_cuts,
+		"repeated selective ACK (drop_mtu=%d) resends fifth packet: %u cuts, want %u (%u before)",
+		drop_mtu, utp_get_stats(c.s)->loss_cuts, want_cuts, cuts);
 
 	test_now_ms += 1;
 	ack_echoing(&c, first, sent_ms);
 	test_expect(utp_get_stats(c.s)->loss_cuts == cuts && utp_get_stats(c.s)->loss_cut_bytes == cut_bytes,
-		"the undo takes back both cuts: %u cuts, %u before", utp_get_stats(c.s)->loss_cuts, cuts);
+		"the undo restores pre-timeout cuts (drop_mtu=%d): %u cuts, %u before",
+		drop_mtu, utp_get_stats(c.s)->loss_cuts, cuts);
+	test_expect(window > (long)(4 * payload) && test_max_window >= window,
+		"the undo restores the pre-timeout window (drop_mtu=%d): %ld, %ld before",
+		drop_mtu, test_max_window, window);
 	utp_destroy(c.ctx);
 }
 
@@ -1079,7 +1096,8 @@ int main(void)
 	check_probe_then_timeout();
 	check_no_undo_after_two_resends();
 	check_no_undo_single_send();
-	check_undo_restores_cuts();
+	check_undo_restores_cuts(0);
+	check_undo_restores_cuts(1);
 	check_idle_decay();
 	check_lost_burst();
 	check_reported();

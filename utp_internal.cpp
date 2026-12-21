@@ -924,21 +924,22 @@ struct UTPSocket {
 		return rtt_hist.delay_base_initialized ? rtt_hist.delay_base : rtt_ms();
 	}
 
-	// If we can, decay max window, returns true if we actually did so
-	void maybe_decay_win(uint64 current_ms)
+	// Halve the congestion window on loss, at most once per MAX_WINDOW_DECAY,
+	// but not below two full packets, RFC 6817's MIN_CWND (or MIN_WINDOW_SIZE):
+	// with one in flight, no later packet's ACK can show its loss, and a window
+	// below one could hold every new packet until a timeout.
+	void maybe_decay_win(const uint64 current_ms) noexcept
 	{
 		if (can_decay_win(current_ms)) {
-			size_t const before = max_window;
-			// TCP uses 0.5
-			max_window = (size_t)(max_window * .5);
+			const size_t before = max_window;
+			const size_t floor = std::min(before, std::max<size_t>(2 * get_packet_size(), MIN_WINDOW_SIZE));
+			max_window = std::max(before / 2, floor);
 			delay_flight_remaining = 0;
 			last_rwin_decay = current_ms;
-			if (max_window < MIN_WINDOW_SIZE)
-				max_window = MIN_WINDOW_SIZE;
-			// every setter keeps max_window at MIN_WINDOW_SIZE or more, so
-			// this never grows it
-			++_stats.loss_cuts;
-			_stats.loss_cut_bytes += before - max_window;
+			if (max_window < before) {
+				++_stats.loss_cuts;
+				_stats.loss_cut_bytes += before - max_window;
+			}
 			slow_start = false;
 			ssthresh = max_window;
 		}
@@ -2393,7 +2394,7 @@ void UTPSocket::undo_spurious_timeout(bool oldest_acked, uint32 peer_time, uint3
 		return;
 
 	log(UTP_LOG_NORMAL, "Spurious timeout. max_window:%u timeout_window:%u", (uint)undo_max_window, (uint)max_window);
-	// Take back the timeout's cut, and a cut a repeated selective ACK made since
+	// Take back the timeout's cut, and any second cut after mtu_floor dropped
 	max_window = undo_max_window;
 	slow_start = undo_slow_start;
 	ssthresh = undo_ssthresh;
