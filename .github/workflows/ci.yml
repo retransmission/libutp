@@ -6,6 +6,8 @@ on:
   pull_request:
     branches:
       - "*-transmission"
+permissions:
+  contents: read
 jobs:
   build_cmake:
     runs-on: ${{ matrix.runner }}
