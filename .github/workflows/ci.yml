@@ -15,6 +15,7 @@ jobs:
   build_cmake:
     runs-on: ${{ matrix.runner }}
     strategy:
+      fail-fast: false
       matrix:
         os: [linux, windows, macos]
         build_type: [Debug, RelWithDebInfo]
@@ -70,6 +71,7 @@ jobs:
   strict_compilers:
     runs-on: ubuntu-latest
     strategy:
+      fail-fast: false
       matrix:
         include:
           - cc: clang
