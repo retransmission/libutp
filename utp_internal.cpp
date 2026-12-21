@@ -320,6 +320,27 @@ struct OutgoingPacket {
 static const size_t POOLED_PACKET_DATA = 1500 - 20 - 8;
 static const size_t POOLED_PACKET_SIZE = (sizeof(OutgoingPacket) - 1) + POOLED_PACKET_DATA;
 
+// Largest uTP payload at the 1500-byte Ethernet MTU that utp_route_udp_mtu() caps at
+// (POOLED_PACKET_DATA less the 20-byte uTP header: 1452 bytes).
+static constexpr size_t REORDER_MAX_PACKET_PAYLOAD = POOLED_PACKET_DATA - sizeof(PacketFormatV1);
+
+// The least payload bytes a socket may hold in the reorder buffer, whatever its opt_rcvbuf:
+// all REORDER_BUFFER_MAX_SIZE - 1 (1023) slots of Ethernet-sized packets, 1,485,396 bytes.
+// A sender stops counting SACKed packets toward cur_window, and get_rcv_window() does not
+// subtract held bytes, so while a hole persists a well-behaved sender can fill every slot.
+static constexpr size_t REORDER_BUFFER_MIN_CAP = (REORDER_BUFFER_MAX_SIZE - 1) * REORDER_MAX_PACKET_PAYLOAD;
+
+// Sentinel stored in inbuf when a packet's sequence number is tracked without holding its
+// payload (zero-byte packets, and any packet held in CS_FIN_SENT). Its value is 0 so
+// *(uint*)pp reads a zero-byte length like a heap entry.
+static uint reorder_empty_marker = 0;
+
+static void free_inbuf_entry(void *const entry) noexcept
+{
+	if (entry != &reorder_empty_marker)
+		free(entry);
+}
+
 // Returns a packet whose data holds at least data_size bytes; its other fields are unset.
 static OutgoingPacket *alloc_packet(utp_context *ctx, size_t data_size)
 {
@@ -600,6 +621,8 @@ struct UTPSocket {
 	size_t opt_sndbuf;
 	// UTP_RCVBUF setting, in bytes
 	size_t opt_rcvbuf;
+	// payload bytes held in the reorder buffer (inbuf)
+	size_t reorder_bytes;
 
 	// this is the target delay, in microseconds
 	// for this socket. defaults to 100000.
@@ -824,8 +847,8 @@ struct UTPSocket {
 	}
 
 	void schedule_ack();
-	// Whether an ACK sent now has a selective ACK: packets are held past a hole. Reaching
-	// eof_pkt clears reorder_count before any EOF callback or ACK runs.
+	// Whether an ACK sent now has a selective ACK: packets are held past a hole. The peer's
+	// FIN drops those past eof_pkt, so none are held once ack_nr reaches it.
 	[[nodiscard]] bool sends_selective_ack() const noexcept { return reorder_count != 0; }
 
 	// called every time mtu_floor or mtu_ceiling are adjusted
@@ -840,6 +863,19 @@ struct UTPSocket {
 	uint32 mtu_grid_size(uint32 lo, uint32 hi) const;
 	size_t mtu_probe_size_wanted(size_t length, bool oldest) const;
 	size_t mtu_probe_size_for(const OutgoingPacket *pkt) const;
+
+	// The most payload bytes the reorder buffer may hold: one receive window SACKed and
+	// another in flight behind the same hole, as get_rcv_window() ignores held bytes.
+	[[nodiscard]] size_t reorder_cap() const noexcept { return std::max(2 * opt_rcvbuf, REORDER_BUFFER_MIN_CAP); }
+	// Remove packet `seq` from the reorder buffer. Returns its entry, for the caller to pass
+	// to free_inbuf_entry(), or NULL if it is not held.
+	[[nodiscard]] void *take_reorder_entry(size_t seq) noexcept;
+	// Free payloads held in the reorder buffer, keeping only sequence markers
+	void drop_reorder_payload() noexcept;
+	// Free all entries held in the reorder buffer
+	void clear_reorder_buffer() noexcept;
+	// Free entries in the reorder buffer past eof_pkt
+	void drop_reorder_past_eof() noexcept;
 
 	// Calculates the current receive window
 	size_t get_rcv_window()
@@ -1652,6 +1688,20 @@ void UTPSocket::check_invariant()
 		assert(inbuf.get(ack_nr + 1) == NULL);
 	}
 
+	size_t held_packets = 0;
+	size_t held_bytes = 0;
+	for (size_t i = 0; i <= inbuf.mask; i++) {
+		const void *const pp = inbuf.elements[i];
+		if (pp == NULL) continue;
+		held_packets++;
+		if (pp != &reorder_empty_marker) {
+			assert(*(const uint*)pp > 0);
+			held_bytes += *(const uint*)pp;
+		}
+	}
+	assert(held_packets == reorder_count);
+	assert(held_bytes == reorder_bytes);
+
 	size_t outstanding_bytes = 0;
 	for (int i = 0; i < cur_window_packets; ++i) {
 		OutgoingPacket *pkt = (OutgoingPacket*)outbuf.get(seq_nr - i - 1);
@@ -1704,6 +1754,8 @@ void UTPSocket::abort_connection(int err)
 			state = CS_RESET;
 			break;
 	}
+
+	clear_reorder_buffer();
 
 	#if UTP_DEBUG_LOGGING
 	log(UTP_LOG_DEBUG, "abort, state %s, error %d", statenames[state], err);
@@ -3640,14 +3692,10 @@ size_t utp_process_incoming(UTPSocket *conn, const byte *packet, size_t len, boo
 
 		conn->got_fin = true;
 		conn->eof_pkt = pk_seq_nr;
-		// at this point, it is possible for the
-		// other end to have sent packets with
-		// sequence numbers higher than seq_nr.
-		// if this is the case, our reorder_count
-		// is out of sync. This case is dealt with
-		// when we re-order and hit the eof_pkt.
-		// we'll just ignore any packets with
-		// sequence numbers past this
+		// Discard any packets already buffered past eof_pkt so they neither
+		// occupy reorder_bytes nor appear in selective ACKs before ack_nr
+		// reaches eof_pkt.
+		conn->drop_reorder_past_eof();
 	}
 
 	// Getting an in-order packet?
@@ -3669,14 +3717,10 @@ size_t utp_process_incoming(UTPSocket *conn, const byte *packet, size_t len, boo
 		for (;;) {
 
 			if (conn->got_fin && conn->eof_pkt == conn->ack_nr) {
-				// reorder_count is not necessarily 0 at this point.
-				// even though it is most of the time, the other end
-				// may have sent packets with higher sequence numbers
-				// than what later end up being eof_pkt
-				// since we have received all packets up to eof_pkt
-				// just ignore the ones after it. Clear before any
-				// EOF callback or send_ack() sees stale held packets.
-				conn->reorder_count = 0;
+				// Nothing past eof_pkt is delivered. The FIN dropped what was held past
+				// it, and later out-of-order packets are rejected, so only a callback
+				// that re-entered utp_process_udp() can have left an entry.
+				conn->clear_reorder_buffer();
 
 				if (conn->state != CS_FIN_SENT) {
 					conn->state = CS_GOT_FIN;
@@ -3702,10 +3746,9 @@ size_t utp_process_incoming(UTPSocket *conn, const byte *packet, size_t len, boo
 
 			// Check if there are additional buffers in the reorder buffers
 			// that need delivery.
-			byte *pp = (byte*)conn->inbuf.get(conn->ack_nr+1);
+			byte *const pp = (byte*)conn->take_reorder_entry(conn->ack_nr + 1);
 			if (pp == NULL)
 				break;
-			conn->inbuf.put(conn->ack_nr+1, NULL);
 			count = *(uint*)pp;
 			if (count > 0 && conn->state != CS_FIN_SENT) {
 				// Pass the bytes to the upper layer
@@ -3714,9 +3757,7 @@ size_t utp_process_incoming(UTPSocket *conn, const byte *packet, size_t len, boo
 			conn->ack_nr++;
 
 			// Free the element from the reorder buffer
-			free(pp);
-			assert(conn->reorder_count > 0);
-			conn->reorder_count--;
+			free_inbuf_entry(pp);
 		}
 
 		// a packet flush_packets() sends carries the ACK (send_data())
@@ -3768,10 +3809,34 @@ size_t utp_process_incoming(UTPSocket *conn, const byte *packet, size_t len, boo
 			return 0;
 		}
 
-		// Allocate memory to fit the packet that needs to re-ordered
-		byte *mem = (byte*)malloc((packet_end - data) + sizeof(uint));
-		*(uint*)mem = (uint)(packet_end - data);
-		memcpy(mem + sizeof(uint), data, packet_end - data);
+		// In CS_FIN_SENT nothing more is read, so track only the sequence number.
+		const size_t held = conn->state == CS_FIN_SENT ? 0 : (size_t)(packet_end - data);
+
+		// Drop a payload past the cap without SACKing it, so the peer resends it.
+		if (held > 0 && conn->reorder_bytes + held > conn->reorder_cap()) {
+
+			#if UTP_DEBUG_LOGGING
+			conn->log(UTP_LOG_DEBUG, "Got out of order data past reorder buffer cap "
+				"reorder_count:%u reorder_bytes:%u len:%u", conn->reorder_count,
+				(uint)conn->reorder_bytes, (uint)held);
+			#endif
+			conn->schedule_ack();
+			return 0;
+		}
+
+		// Allocate memory to fit the packet that needs to re-ordered, or store
+		// the empty sentinel when no payload bytes need to be kept.
+		void *mem = &reorder_empty_marker;
+		if (held > 0) {
+			byte *const buf = (byte*)malloc(held + sizeof(uint));
+			if (buf == NULL) {
+				conn->schedule_ack();
+				return 0;
+			}
+			*(uint*)buf = (uint)held;
+			memcpy(buf + sizeof(uint), data, held);
+			mem = buf;
+		}
 
 		// Insert into reorder buffer and increment the count
 		// of # of packets to be reordered.
@@ -3784,10 +3849,11 @@ size_t utp_process_incoming(UTPSocket *conn, const byte *packet, size_t len, boo
 		assert((pk_seq_nr & conn->inbuf.mask) != ((conn->ack_nr+1) & conn->inbuf.mask));
 		conn->inbuf.put(pk_seq_nr, mem);
 		conn->reorder_count++;
+		conn->reorder_bytes += held;
 
 		#if UTP_DEBUG_LOGGING
-		conn->log(UTP_LOG_DEBUG, "0x%08x: Got out of order data reorder_count:%u len:%u (rb:%u)",
-			conn->reorder_count, (uint)(packet_end - data), (uint)utp_call_get_read_buffer_size(conn->ctx, conn));
+		conn->log(UTP_LOG_DEBUG, "Got out of order data reorder_count:%u len:%u (rb:%u)",
+			conn->reorder_count, (uint)held, (uint)utp_call_get_read_buffer_size(conn->ctx, conn));
 		#endif
 
 		conn->schedule_ack();
@@ -3800,6 +3866,50 @@ inline byte UTP_Version(PacketFormatV1 const* pf)
 {
 	// Any extension type is valid: BEP 29 lets receivers skip the ones they do not know.
 	return (pf->type() < ST_NUM_STATES ? pf->version() : 0);
+}
+
+void *UTPSocket::take_reorder_entry(const size_t seq) noexcept
+{
+	void *const entry = inbuf.get(seq);
+	if (entry == NULL)
+		return NULL;
+	inbuf.put(seq, NULL);
+	assert(reorder_count > 0);
+	reorder_count--;
+	const uint count = *(const uint*)entry;
+	assert(reorder_bytes >= count);
+	reorder_bytes -= count;
+	return entry;
+}
+
+void UTPSocket::drop_reorder_payload() noexcept
+{
+	for (size_t i = 0; i <= inbuf.mask && reorder_bytes > 0; i++) {
+		void *const entry = inbuf.elements[i];
+		if (entry == NULL)
+			continue;
+		const uint count = *(const uint*)entry;
+		assert(reorder_bytes >= count);
+		reorder_bytes -= count;
+		inbuf.elements[i] = &reorder_empty_marker;
+		free_inbuf_entry(entry);
+	}
+	assert(reorder_bytes == 0);
+}
+
+void UTPSocket::clear_reorder_buffer() noexcept
+{
+	drop_reorder_payload();
+	zeromem(inbuf.elements, inbuf.size());
+	reorder_count = 0;
+}
+
+void UTPSocket::drop_reorder_past_eof() noexcept
+{
+	// Entries are held less than inbuf.mask past ack_nr + 1. Measured from ack_nr now, not
+	// from when the FIN was parsed: callbacks since then may have moved it.
+	for (size_t i = (eof_pkt - ack_nr) & SEQ_NR_MASK; i < inbuf.mask && reorder_count > 0; i++)
+		free_inbuf_entry(take_reorder_entry(ack_nr + 1 + i));
 }
 
 UTPSocket::~UTPSocket()
@@ -3818,9 +3928,7 @@ UTPSocket::~UTPSocket()
 	removeSocketFromAckList(this);
 
 	// Free all memory occupied by the socket object.
-	for (size_t i = 0; i <= inbuf.mask; i++) {
-		free(inbuf.elements[i]);
-	}
+	drop_reorder_payload();
 	for (size_t i = 0; i <= outbuf.mask; i++) {
 		free_packet(ctx, (OutgoingPacket*)outbuf.elements[i]);
 	}
@@ -3906,6 +4014,7 @@ utp_socket*	utp_create_socket(utp_context *ctx)
 	conn->ctx					= ctx;
 	conn->userdata				= NULL;
 	conn->reorder_count			= 0;
+	conn->reorder_bytes			= 0;
 	conn->duplicate_ack			= 0;
 	conn->timeout_seq_nr		= 0;
 	conn->last_rcv_win			= 0;
@@ -5059,6 +5168,7 @@ void utp_close(UTPSocket *conn)
 	case CS_CONNECTED_FULL:
 		utp_update_clock(conn->ctx, conn);
 		conn->state = CS_FIN_SENT;
+		conn->drop_reorder_payload();
 		conn->write_outgoing_packet(0, ST_FIN, NULL, 0);
 		break;
 
