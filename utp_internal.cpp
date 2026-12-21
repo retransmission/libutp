@@ -602,6 +602,9 @@ struct UTPSocket {
 	size_t delay_flight_bytes;
 	size_t delay_flight_remaining;
 	double delay_decrease_fraction;
+	// The part of a byte left over from window increases below the delay target, in [0, 1).
+	// Never reset: a stale remainder is worth less than a byte.
+	double delay_increase_fraction;
 	// UTP_SNDBUF setting, in bytes
 	size_t opt_sndbuf;
 	// UTP_RCVBUF setting, in bytes
@@ -2922,7 +2925,16 @@ int UTPSocket::apply_ccontrol(size_t bytes_acked, uint32 actual_delay, int64 min
 		scaled_gain = 0;
 	}
 
-	size_t ledbat_cwnd = (max_window + scaled_gain < MIN_WINDOW_SIZE) ? MIN_WINDOW_SIZE : (size_t)(max_window + scaled_gain);
+	size_t ledbat_cwnd;
+	if (scaled_gain > 0) {
+		// An ACK of one packet can earn less than a byte: carry the fraction to the next ACK.
+		const double total_gain = delay_increase_fraction + scaled_gain;
+		const size_t whole_bytes = static_cast<size_t>(total_gain);
+		ledbat_cwnd = max_window + whole_bytes;
+		delay_increase_fraction = total_gain - whole_bytes;
+	} else {
+		ledbat_cwnd = (max_window + scaled_gain < MIN_WINDOW_SIZE) ? MIN_WINDOW_SIZE : (size_t)(max_window + scaled_gain);
+	}
 
 	// Only a negative gain, a delay over the target, makes the window smaller here.
 	size_t const before = max_window;
@@ -4007,6 +4019,7 @@ utp_socket*	utp_create_socket(utp_context *ctx)
 	conn->delay_flight_bytes = 0;
 	conn->delay_flight_remaining = 0;
 	conn->delay_decrease_fraction = 0;
+	conn->delay_increase_fraction = 0;
 	conn->eof_pkt				= 0;
 	conn->last_maxed_out_window	= 0;
 	conn->mtu_probe				= NULL;
