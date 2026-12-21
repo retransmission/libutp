@@ -33,8 +33,6 @@ jobs:
         include:
           - cmake: minimal
             cmake_url_part: v3.12/cmake-3.12.4
-          - cmake: latest
-            cmake_url_part: v3.26/cmake-3.26.4
           - os: linux
             runner: ubuntu-latest
           - os: windows
@@ -51,10 +49,9 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v3
       - name: Install dependencies (linux)
-        if: matrix.os == 'linux'
+        if: matrix.os == 'linux' && matrix.cmake == 'minimal'
         run: |
-          wget --no-check-certificate https://cmake.org/files/${{ matrix.cmake_url_part }}-Linux-x86_64.tar.gz -O /tmp/cmake.tar.gz ||
-          wget --no-check-certificate https://cmake.org/files/${{ matrix.cmake_url_part }}-linux-x86_64.tar.gz -O /tmp/cmake.tar.gz
+          wget --no-check-certificate https://cmake.org/files/${{ matrix.cmake_url_part }}-Linux-x86_64.tar.gz -O /tmp/cmake.tar.gz
           sudo tar xf /tmp/cmake.tar.gz -C /usr/local --strip-components 1
       - name: CMake version
         run: cmake --version
