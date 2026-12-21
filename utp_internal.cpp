@@ -305,6 +305,11 @@ struct OutgoingPacket {
 	size_t padding; // an MTU probe's, while cur_window counts it
 	uint64 time_sent; // microseconds
 	uint64 send_nr; // per-socket transmission ordinal, updated in send_packet()
+	// max_window when this copy went out, less any loss cut for the same ACK, and scaled if a
+	// lowered UTP_SNDBUF has clamped max_window since. The copy's loss and the delay its ACK
+	// reports share one halving: unless the window has grown since, they take it to half of this
+	// and no lower.
+	uint32 sent_window;
 	uint transmissions:24;
 	// How many packets sent after this one's last send selective ACKs have newly acked since,
 	// capped at DUPLICATE_ACKS_BEFORE_RESEND. For a resend, sacked_send_nr() says which count.
@@ -627,10 +632,7 @@ struct UTPSocket {
 	// maximum window size, in bytes
 	size_t max_window;
 
-	// Snapshot for spreading a delay decrease over one flight.
-	size_t delay_flight_window;
-	size_t delay_flight_bytes;
-	size_t delay_flight_remaining;
+	// The part of a byte left over from window decreases above the delay target, in [0, 1).
 	double delay_decrease_fraction;
 	// The part of a byte left over from window increases below the delay target, in [0, 1).
 	// Never reset: a stale remainder is worth less than a byte.
@@ -673,7 +675,7 @@ struct UTPSocket {
 	// the peer's timestamp of the packet max_window_user came from
 	uint32 window_usec;
 	CONN_STATE state;
-	// TickCount when we last decayed window (wraps)
+	// TickCount when the last halving for loss began (wraps)
 	int64 last_rwin_decay;
 	// The send_nr of the last packet sent, 0 before the first. send_packet() increments it.
 	uint64 next_send_nr;
@@ -682,10 +684,19 @@ struct UTPSocket {
 	// send_nr <= loss_cut_send_nr belongs to the window already cut (RFC 6675, section 5; RFC
 	// 6582, section 4); a copy sent after the cut has a higher send_nr, even within the same
 	// held-clock tick.
+	// A cut that only completes or shares a halving moves it only up to the last copy sent under at
+	// least twice what the cut leaves: copies sent after that still answer for their own losses.
 	uint64 loss_cut_send_nr;
+	// next_send_nr when the last halving for loss began, and the least fraction of the window that
+	// losses sharing that halving may leave: 0.5 at its start, 1 once all of it is taken. Losses of
+	// copies sent up to then share it, and so do all losses for MAX_WINDOW_DECAY.
+	uint64 loss_halving_send_nr;
+	double loss_keep_ratio;
 	// The send_nr of the copy a tail loss probe replaced, while no later resend or ACK of the
 	// oldest packet has settled it; 0 otherwise.
 	uint64 probe_lost_send_nr;
+	// That copy's sent_window.
+	uint32 probe_lost_window;
 
 	// the sequence number of the FIN packet. This field is only set
 	// when we have received a FIN, and the flag field has the FIN flag set.
@@ -951,29 +962,58 @@ struct UTPSocket {
 		return rtt_hist.delay_base_initialized ? rtt_hist.delay_base : rtt_ms();
 	}
 
-	// Halve the congestion window for the loss of a copy sent at `lost_send_nr`,
-	// unless the last cut came at or after it or the last halving came less than
-	// MAX_WINDOW_DECAY ago (the latter governs paths with RTT < MAX_WINDOW_DECAY),
-	// recording `cut_send_nr` as the new cut boundary. Never drop below two full
-	// packets, RFC 6817's MIN_CWND (or MIN_WINDOW_SIZE): with one in flight, no
-	// later packet's ACK can show its loss, and a window below one could hold
-	// every new packet until a timeout.
-	void maybe_decay_win(const uint64 current_ms, const uint64 lost_send_nr, const uint64 cut_send_nr) noexcept
+	// Whether the window already answers for a copy sent at `send_nr` under a window of
+	// `sent_window`: a loss cut or a timeout since covers it, or the window is down to half of that.
+	[[nodiscard]] bool window_answers(const uint64 send_nr, const size_t sent_window) const noexcept
 	{
-		if (lost_send_nr > loss_cut_send_nr && can_decay_win(current_ms)) {
-			loss_cut_send_nr = cut_send_nr;
-			const size_t before = max_window;
-			const size_t floor = std::min(before, std::max<size_t>(2 * get_packet_size(), MIN_WINDOW_SIZE));
-			max_window = std::max(before / 2, floor);
-			delay_flight_remaining = 0;
+		return send_nr <= loss_cut_send_nr || sent_window / 2 >= max_window;
+	}
+
+	// Halve the congestion window for the loss of a copy sent at `lost_send_nr`
+	// under a window of `lost_window`, unless the window already answers for it.
+	// `cut_send_nr` is the new cut boundary. If the window shrank since that copy
+	// went out, cut only what is left to half of `lost_window`, and move the
+	// boundary only past the copies that this answers for. A loss of a copy sent
+	// before the last halving for loss began, or found less than MAX_WINDOW_DECAY
+	// after that, takes no more than what is left of that halving. Never drop
+	// below two full packets, RFC 6817's MIN_CWND (or MIN_WINDOW_SIZE): with one
+	// in flight, no later packet's ACK can show its loss, and a window below one
+	// could hold every new packet until a timeout.
+	void maybe_decay_win(const uint64 current_ms, const uint64 lost_send_nr, const size_t lost_window,
+		const uint64 cut_send_nr) noexcept
+	{
+		if (window_answers(lost_send_nr, lost_window))
+			return;
+		const size_t before = max_window;
+		if (lost_send_nr > loss_halving_send_nr && can_decay_win(current_ms)) {
+			if (before >= lost_window)
+				loss_cut_send_nr = cut_send_nr;
+			loss_halving_send_nr = cut_send_nr;
+			loss_keep_ratio = 0.5;
 			last_rwin_decay = current_ms;
-			if (max_window < before) {
-				++_stats.loss_cuts;
-				_stats.loss_cut_bytes += before - max_window;
-			}
-			slow_start = false;
-			ssthresh = max_window;
+		} else if (loss_keep_ratio >= 1) {
+			return;
 		}
+		const size_t floor = std::min(before, std::max<size_t>(2 * get_packet_size(), MIN_WINDOW_SIZE));
+		max_window = std::max({std::max(before, lost_window) / 2, size_t(before * loss_keep_ratio), floor});
+		if (max_window < before) {
+			if (loss_keep_ratio <= 0.5) // the first cut of this halving
+				++_stats.loss_cuts;
+			_stats.loss_cut_bytes += before - max_window;
+			for (int i = 0; i < cur_window_packets; ++i) {
+				OutgoingPacket *const pkt = (OutgoingPacket*)outbuf.get(seq_nr - i - 1);
+				if (pkt == NULL)
+					continue;
+				if (pkt->send_nr > cut_send_nr) // this ACK resent it before the cut: count it as sent after
+					pkt->sent_window = uint32(max_window);
+				else if (pkt->sent_window / 2 >= max_window) // answered, even if the window grows again
+					loss_cut_send_nr = std::max(loss_cut_send_nr, pkt->send_nr);
+			}
+		}
+		loss_keep_ratio = before >= lost_window || max_window <= floor
+			? 1 : std::min(1.0, loss_keep_ratio * before / max_window);
+		slow_start = false;
+		ssthresh = max_window;
 	}
 
 	size_t get_header_size() const
@@ -1037,12 +1077,18 @@ struct UTPSocket {
 
 	void abort_connection(int err);
 	void check_timeouts();
-	int ack_packet(uint16 seq, uint64 now, uint32 peer_time, uint32 peer_reply_micro);
+	// The payload in one ACK whose delay may shrink the window: what the window does not answer
+	// for already, less late ACKs of an earlier copy, which say nothing of the last one's window.
+	struct DelayCredit {
+		size_t bytes = 0;
+		size_t sent_window = std::numeric_limits<size_t>::max(); // the lowest of its packets
+	};
+	int ack_packet(uint16 seq, uint64 now, uint32 peer_time, uint32 peer_reply_micro, DelayCredit& credit);
 	[[nodiscard]] size_t selective_ack_bytes(uint base, const byte* mask, byte len, int64& min_rtt, uint64 now, uint32 peer_time, uint32 peer_reply_micro, bool& newly_acked, uint64& max_sacked_send_nr) const noexcept;
-	void selective_ack(uint base, const byte *mask, byte len, uint64 now, uint32 peer_time, uint32 peer_reply_micro, uint64 cut_send_nr);
+	void selective_ack(uint base, const byte *mask, byte len, uint64 now, uint32 peer_time, uint32 peer_reply_micro, uint64 cut_send_nr, DelayCredit& credit);
 	void resend_lost(uint16 v, OutgoingPacket *pkt, uint64 cut_send_nr);
-	size_t delay_decrease(size_t bytes_acked, double overshoot);
-	int apply_ccontrol(size_t bytes_acked, uint32 actual_delay, int64 min_rtt);
+	[[nodiscard]] size_t delay_decrease(const DelayCredit& credit, double overshoot) noexcept;
+	int apply_ccontrol(size_t bytes_acked, const DelayCredit& credit, uint32 actual_delay, int64 min_rtt);
 	// returns the max number of bytes of payload the uTP
 	// connection is allowed to send
 	size_t get_packet_size() const { return mtu_floor - get_header_size(); }
@@ -1322,6 +1368,7 @@ void UTPSocket::send_packet(OutgoingPacket *pkt)
 	p1->windowsize = (uint32)last_rcv_win;
 	pkt->time_sent = utp_socket_microseconds(ctx, this);
 	pkt->send_nr = ++next_send_nr;
+	pkt->sent_window = uint32(max_window);
 	pkt->sacked_after = 0;
 	pkt->last_send_reported_missing = pkt->missing_reported;
 	pkt->missing_reported = false;
@@ -1621,8 +1668,6 @@ void UTPSocket::write_outgoing_packet(size_t payload, uint flags, struct utp_iov
 		retransmit_timeout = rto;
 		rto_timeout = ctx->current_ms + retransmit_timeout;
 		assert(cur_window == 0);
-		// Every packet the flight counted is ACKed, and each ACK took its payload off.
-		assert(delay_flight_remaining == 0);
 	}
 
 	size_t packet_size = get_packet_size();
@@ -1675,6 +1720,7 @@ void UTPSocket::write_outgoing_packet(size_t payload, uint flags, struct utp_iov
 			pkt->payload = 0;
 			pkt->padding = 0;
 			pkt->send_nr = 0;
+			pkt->sent_window = 0;
 			pkt->transmissions = 0;
 			pkt->sacked_after = 0;
 			pkt->missing_reported = false;
@@ -1895,10 +1941,12 @@ void UTPSocket::check_timeouts()
 			if (pkt != NULL && pkt->transmissions > 0 && !pkt->need_resend
 				&& (rto_due || utp_socket_microseconds(ctx, this) - pkt->time_sent >= uint64(probe_timeout) * 1000U)) {
 				const uint64 lost_send_nr = pkt->send_nr;
+				const uint32 lost_window = pkt->sent_window;
 				probe_sent = true;
 				log(UTP_LOG_NORMAL, "Tail loss probe. Resend seq_nr:%u", oldest);
 				send_packet(pkt);
 				probe_lost_send_nr = lost_send_nr;
+				probe_lost_window = lost_window;
 				skip_fast_resend_past(oldest);
 			}
 		}
@@ -2020,7 +2068,6 @@ void UTPSocket::check_timeouts()
 
 			// every packet should be considered lost
 			flush_from = seq_nr - cur_window_packets;
-			delay_flight_remaining = 0;
 			for (int i = 0; i < cur_window_packets; ++i) {
 				OutgoingPacket *pkt = (OutgoingPacket*)outbuf.get(seq_nr - i - 1);
 				if (pkt == 0 || pkt->transmissions == 0 || pkt->need_resend) continue;
@@ -2508,7 +2555,7 @@ void UTPSocket::undo_spurious_timeout(bool oldest_acked, uint32 peer_time, uint3
 // 0: the packet was acked.
 // 1: it means that the packet had already been acked
 // 2: the packet has not been sent yet
-int UTPSocket::ack_packet(uint16 seq, uint64 now, uint32 peer_time, uint32 peer_reply_micro)
+int UTPSocket::ack_packet(const uint16 seq, const uint64 now, const uint32 peer_time, const uint32 peer_reply_micro, DelayCredit& credit)
 {
 	OutgoingPacket *pkt = (OutgoingPacket*)outbuf.get(seq);
 
@@ -2559,7 +2606,11 @@ int UTPSocket::ack_packet(uint16 seq, uint64 now, uint32 peer_time, uint32 peer_
 	bool const is_oldest = seq == ((seq_nr - cur_window_packets) & ACK_NR_MASK);
 	if (probe_lost_send_nr != 0 && is_oldest && pkt->transmissions > 1 && !pkt->lost_for_size && last_send) {
 		log(UTP_LOG_NORMAL, "Tail loss probe repaired seq_nr:%u", seq);
-		maybe_decay_win(ctx->current_ms, probe_lost_send_nr, next_send_nr);
+		maybe_decay_win(ctx->current_ms, probe_lost_send_nr, probe_lost_window, next_send_nr);
+	}
+	if (last_send && !window_answers(pkt->send_nr, pkt->sent_window)) {
+		credit.bytes += pkt->payload;
+		credit.sent_window = std::min<size_t>(credit.sent_window, pkt->sent_window);
 	}
 	outbuf.put(seq, NULL);
 
@@ -2727,7 +2778,7 @@ void UTPSocket::resend_lost_packets(const uint16 reported_end, const uint64 cut_
 		// used in parse_log.py
 		log(UTP_LOG_NORMAL, "Packet %u lost. Resending", v);
 		if (!probe_lost_first_time(pkt))
-			maybe_decay_win(ctx->current_ms, pkt->send_nr, cut_send_nr);
+			maybe_decay_win(ctx->current_ms, pkt->send_nr, pkt->sent_window, cut_send_nr);
 		// A lost packet no longer takes room in the window, as after a timeout; flush_packets()
 		// resends it once the window has room.
 		pkt->need_resend = true;
@@ -2769,7 +2820,7 @@ enum { MAX_EACK = 128 };
 	return std::all_of(mask, mask + len, [](const byte b) noexcept { return b == 0; });
 }
 
-void UTPSocket::selective_ack(const uint base, const byte *const mask, const byte len, const uint64 now, const uint32 peer_time, const uint32 peer_reply_micro, const uint64 cut_send_nr)
+void UTPSocket::selective_ack(const uint base, const byte *const mask, const byte len, const uint64 now, const uint32 peer_time, const uint32 peer_reply_micro, const uint64 cut_send_nr, DelayCredit& credit)
 {
 	if (cur_window_packets == 0) return;
 
@@ -2850,7 +2901,7 @@ void UTPSocket::selective_ack(const uint base, const byte *const mask, const byt
 			if (s > new1) { new3 = new2; new2 = new1; new1 = s; }
 			else if (s > new2) { new3 = new2; new2 = s; }
 			else if (s > new3) { new3 = s; }
-			ack_packet(v, now, peer_time, peer_reply_micro);
+			ack_packet(v, now, peer_time, peer_reply_micro, credit);
 			continue;
 		}
 
@@ -2919,7 +2970,7 @@ void UTPSocket::resend_lost(const uint16 v, OutgoingPacket *const pkt, const uin
 
 	// before send_packet() assigns a new send_nr for the resend
 	if (!pkt->need_resend && !probe_lost_first_time(pkt))
-		maybe_decay_win(ctx->current_ms, pkt->send_nr, cut_send_nr);
+		maybe_decay_win(ctx->current_ms, pkt->send_nr, pkt->sent_window, cut_send_nr);
 	mtu_packet_lost(pkt, "PROBE-RESEND");
 
 	pkt->missing_reported = true;
@@ -2927,55 +2978,24 @@ void UTPSocket::resend_lost(const uint16 v, OutgoingPacket *const pkt, const uin
 	skip_fast_resend_past(v);
 }
 
-size_t UTPSocket::delay_decrease(size_t bytes_acked, double overshoot)
+size_t UTPSocket::delay_decrease(const DelayCredit& credit, const double overshoot) noexcept
 {
 	// Delay alone never takes the window below two packets:
 	// RFC 6817's MIN_CWND, which LEDBAT++ requires. Below that,
-	// nothing is in flight to measure the delay with.
-	const size_t limit = max_window - std::min(max_window, 2 * get_packet_size());
-	size_t decrease = 0;
-	size_t uncredited = bytes_acked;
-	while (uncredited != 0) {
-		// One denominator and one cap for the lifetime of the measured flight.
-		// If this ACK also covers refilled data, start the next flight after
-		// accounting for the previous portion of the ACK.
-		// cur_window no longer counts this ACK's bytes.
-		if (delay_flight_remaining == 0) {
-			// The flight is what ACKs will credit: payload, not a probe's padding.
-			// Packets marked lost are not in cur_window, but ACKs of their late
-			// originals still come in this round trip: count them in the flight.
-			// Not after a timeout, which marks the whole flight: no originals come.
-			size_t padding = 0, lost = 0;
-			for (int i = 0; i < cur_window_packets; ++i) {
-				OutgoingPacket const *pkt = (OutgoingPacket*)outbuf.get(seq_nr - i - 1);
-				if (pkt == NULL)
-					continue;
-				if (!pkt->need_resend)
-					padding += pkt->padding;
-				else if (!fast_timeout)
-					lost += pkt->payload;
-			}
-			delay_flight_window = max_window - decrease;
-			delay_flight_remaining = cur_window - padding + lost + uncredited;
-			delay_flight_bytes = std::max(delay_flight_window, delay_flight_remaining);
-			delay_decrease_fraction = 0;
-		}
-
-		const size_t bytes = std::min(uncredited, delay_flight_remaining);
-		const double per_rtt = delay_flight_window * std::min(overshoot, 0.5);
-		const double gain = delay_decrease_fraction + per_rtt * bytes / delay_flight_bytes;
-		const size_t whole_bytes = static_cast<size_t>(gain);
-		delay_decrease_fraction = gain - whole_bytes;
-		decrease += std::min(whole_bytes, limit - decrease);
-		delay_flight_remaining -= bytes;
-		uncredited -= bytes;
-	}
-	return decrease;
+	// nothing is in flight to measure the delay with. Nor does it go
+	// below half of the window the ACKed packets were sent under, which
+	// it shares with loss cuts (maybe_decay_win()).
+	const size_t floor = std::max(2 * get_packet_size(), credit.sent_window / 2);
+	const size_t limit = max_window - std::min(max_window, floor);
+	const double gain = delay_decrease_fraction + credit.bytes * std::min(overshoot, 0.5);
+	const size_t whole_bytes = static_cast<size_t>(gain);
+	delay_decrease_fraction = gain - whole_bytes;
+	return std::min(whole_bytes, limit);
 }
 
 // Returns the delay sample for UTP_ON_DELAY_SAMPLE, in ms: our delay before
 // the clock drift penalty.
-int UTPSocket::apply_ccontrol(size_t bytes_acked, uint32 actual_delay, int64 min_rtt)
+int UTPSocket::apply_ccontrol(const size_t bytes_acked, const DelayCredit& credit, const uint32 actual_delay, const int64 min_rtt)
 {
 	// the delay can never be greater than the rtt. The min_rtt
 	// variable is the RTT in microseconds
@@ -3021,7 +3041,6 @@ int UTPSocket::apply_ccontrol(size_t bytes_acked, uint32 actual_delay, int64 min
 
 	double scaled_gain;
 	if (off_target >= 0) {
-		delay_flight_remaining -= std::min(bytes_acked, delay_flight_remaining);
 		// Below the target, grow by at most MAX_CWND_INCREASE_BYTES_PER_RTT per round trip:
 		//
 		//    (off_target / target) * (bytes_acked / max_window) * MAX_CWND_INCREASE_BYTES_PER_RTT
@@ -3043,7 +3062,7 @@ int UTPSocket::apply_ccontrol(size_t bytes_acked, uint32 actual_delay, int64 min
 		// penalty above counts as overshoot too: a peer that slows its clock to look less
 		// loaded gets the window a truly loaded path would.
 		const double overshoot = -off_target / target;
-		scaled_gain = -double(delay_decrease(bytes_acked, overshoot));
+		scaled_gain = -double(delay_decrease(credit, overshoot));
 	}
 
 	if (scaled_gain > 0 && ctx->current_ms - last_maxed_out_window > 1000) {
@@ -3109,7 +3128,19 @@ int UTPSocket::apply_ccontrol(size_t bytes_acked, uint32 actual_delay, int64 min
 
 	// make sure that the congestion window is below max
 	// make sure that we don't shrink our window too small
+	const size_t unclamped = std::min(before, max_window);
 	max_window = clamp<size_t>(max_window, MIN_WINDOW_SIZE, opt_sndbuf);
+	if (max_window < unclamped) {
+		// The application lowered UTP_SNDBUF, which is no answer to a loss or a delay: scale
+		// the windows of the packets in flight with it.
+		const double scale = double(max_window) / unclamped;
+		for (int i = 0; i < cur_window_packets; ++i) {
+			OutgoingPacket *const pkt = (OutgoingPacket*)outbuf.get(seq_nr - i - 1);
+			if (pkt != NULL)
+				pkt->sent_window = uint32(pkt->sent_window * scale);
+		}
+		probe_lost_window = uint32(probe_lost_window * scale);
+	}
 
 	// used in parse_log.py
 	log(UTP_LOG_NORMAL, "actual_delay:%u our_delay:%d their_delay:%u off_target:%d max_window:%u "
@@ -3570,6 +3601,7 @@ size_t utp_process_incoming(UTPSocket *conn, const byte *packet, size_t len, boo
 	// Snapshot the transmission boundary before any resend in response to this packet increments
 	// next_send_nr, so every resend sent here sits above a cut triggered later in the same packet.
 	const uint64 cut_send_nr = conn->next_send_nr;
+	UTPSocket::DelayCredit credit;
 
 	// sanity check, the other end should never ack packets
 	// past the point we've sent
@@ -3654,7 +3686,7 @@ size_t utp_process_incoming(UTPSocket *conn, const byte *packet, size_t len, boo
 		#endif
 
 		for (int i = 0; i < acks; ++i) {
-			int ack_status = conn->ack_packet(conn->seq_nr - conn->cur_window_packets, time, pf1->tv_usec, pf1->reply_micro);
+			int ack_status = conn->ack_packet(conn->seq_nr - conn->cur_window_packets, time, pf1->tv_usec, pf1->reply_micro, credit);
 			// if ack_status is 0, the packet was acked.
 			// if acl_stauts is 1, it means that the packet had already been acked
 			// if it's 2, the packet has not been sent yet
@@ -3756,7 +3788,7 @@ size_t utp_process_incoming(UTPSocket *conn, const byte *packet, size_t len, boo
 
 	// Process selective acknowledgent
 	if (selack_ptr != NULL) {
-		conn->selective_ack(pk_ack_nr + 2, selack_ptr, selack_ptr[-1], time, pf1->tv_usec, pf1->reply_micro, cut_send_nr);
+		conn->selective_ack(pk_ack_nr + 2, selack_ptr, selack_ptr[-1], time, pf1->tv_usec, pf1->reply_micro, cut_send_nr, credit);
 	}
 
 	// Three duplicate ACKs: the oldest packet in flight is lost. It goes out
@@ -3788,6 +3820,9 @@ size_t utp_process_incoming(UTPSocket *conn, const byte *packet, size_t len, boo
 	const uint16 reported_end = selack_ptr != NULL ? pk_ack_nr + 2 + sack_reported_bits(selack_ptr[-1])
 		: pk_flags == ST_STATE && !conn->got_fin && current_ack ? conn->seq_nr : pk_ack_nr + 2;
 	conn->resend_lost_packets(reported_end, cut_send_nr);
+	// A loss that this ACK showed halved the window for every packet the ACK covers.
+	if (conn->loss_cut_send_nr >= cut_send_nr)
+		credit = {};
 
 	// only apply the congestion controller on acks
 	// if we don't have a delay measurement, there's
@@ -3797,11 +3832,8 @@ size_t utp_process_incoming(UTPSocket *conn, const byte *packet, size_t len, boo
 	// After the loss checks above: an ACK that shows a loss cuts the window, not grows it.
 	if (actual_delay != 0 && acked_bytes >= 1
 		&& (min_rtt != std::numeric_limits<int64_t>::max() || conn->got_rtt))
-		delay_sample_ms = conn->apply_ccontrol(acked_bytes, actual_delay,
+		delay_sample_ms = conn->apply_ccontrol(acked_bytes, credit, actual_delay,
 			min_rtt != std::numeric_limits<int64_t>::max() ? min_rtt : int64(conn->rtt_us));
-	else
-		// ACKed bytes leave the measured flight even without a delay sample.
-		conn->delay_flight_remaining -= std::min(acked_bytes, conn->delay_flight_remaining);
 
 	if (delay_sample_ms >= 0)
 		utp_call_on_delay_sample(conn->ctx, conn, delay_sample_ms);
@@ -4195,7 +4227,10 @@ utp_socket*	utp_create_socket(utp_context *ctx)
 	conn->latest_acked_send_time	= 0;
 	conn->next_send_nr			= 0;
 	conn->loss_cut_send_nr		= 0;
+	conn->loss_halving_send_nr	= 0;
+	conn->loss_keep_ratio		= 1;
 	conn->probe_lost_send_nr	= 0;
+	conn->probe_lost_window		= 0;
 	conn->undo_max_window		= 0;
 	conn->undo_slow_start		= false;
 	conn->undo_ssthresh			= 0;
@@ -4212,9 +4247,6 @@ utp_socket*	utp_create_socket(utp_context *ctx)
 	conn->average_delay			= 0;
 	conn->current_delay_samples	= 0;
 	conn->cur_window			= 0;
-	conn->delay_flight_window = 0;
-	conn->delay_flight_bytes = 0;
-	conn->delay_flight_remaining = 0;
 	conn->delay_decrease_fraction = 0;
 	conn->delay_increase_fraction = 0;
 	conn->eof_pkt				= 0;
@@ -4423,6 +4455,7 @@ int utp_connect(utp_socket *conn, const struct sockaddr *to, socklen_t tolen)
 	p1->windowsize = (uint32)conn->last_rcv_win;
 	p1->seq_nr = conn->seq_nr;
 	pkt->send_nr = 0;
+	pkt->sent_window = 0;
 	pkt->transmissions = 0;
 	pkt->sacked_after = 0;
 	pkt->missing_reported = false;

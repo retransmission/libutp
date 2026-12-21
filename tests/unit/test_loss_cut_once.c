@@ -4,7 +4,8 @@
  * MAX_WINDOW_DECAY (100 ms) after it on a long path, answers the same congestion.
  * A copy sent after the cut, even within the same held-clock tick, cuts again
  * once MAX_WINDOW_DECAY has passed. A timeout counts as the cut, and undoing a
- * spurious timeout restores the pre-timeout cut boundary.
+ * spurious timeout restores the pre-timeout cut boundary. Losses after the delay
+ * shrank the window are in test_shared_flight_decrease.c.
  */
 #include "utp_test.h"
 

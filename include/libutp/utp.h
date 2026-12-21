@@ -214,8 +214,9 @@ typedef struct {
 				// UTP_SNDBUF or a full send buffer
 	uint32 rwnd_limited_ms;	// data waited for the receive window the peer advertised
 	uint32 app_limited_ms;	// the window had room: the app had nothing more to send, or nothing
-	uint32 loss_cuts;	// congestion window cuts for a loss: halved, but not below two packets,
-				// or one packet after a timeout
+	uint32 loss_cuts;	// congestion window cuts for a loss, one per window of lost packets. A cut
+				// and what the delay control took off since the lost packet went out halve
+				// the window together, but not below two packets. A timeout cuts to one.
 	uint64 loss_cut_bytes;	// bytes those cuts took off the congestion window
 	uint64 delay_cut_bytes;	// bytes the delay control (LEDBAT) took off it, with the queuing delay
 				// over UTP_TARGET_DELAY

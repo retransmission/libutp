@@ -218,9 +218,8 @@ static size_t large_overshoot_round_trip(int split, size_t *decrease)
 enum { LOSS_FLIGHT_PACKETS = 30 };
 
 // A loss halves the window under a full flight of LOSS_FLIGHT_PACKETS, the delay rises
-// far above the target, and the first quarter of the flight is ACKed. The flight snapshot
-// then spreads the decrease over more bytes than the window. Returns the flight's size;
-// *first is the seq_nr before it, *last its last seq_nr.
+// far above the target, and the first quarter of the flight is ACKed. Returns the flight's
+// size; *first is the seq_nr before it, *last its last seq_nr.
 static size_t overshoot_after_loss(utp_context *ctx, utp_socket *s, const byte *syn,
 	uint16 *first, uint16 *last)
 {
@@ -363,14 +362,14 @@ static size_t window_after_reorder(size_t *after)
 }
 
 // test_probe_out() leaves a padded MTU probe the oldest packet in flight. An ACK far above
-// the target takes the flight's snapshot while the probe is in flight; then all of it is
-// ACKed, and the next write finds the flight drained: write_outgoing_packet() asserts that
-// nothing of it is left, which the probe's padding would be.
+// the target shrinks the window while the probe is in flight; then all of it is ACKed, still
+// above the target. The delay takes a share of the payload, not of the probe's padding.
 static void flight_with_probe(void)
 {
 	struct test_conn c = test_probe_out(&test_ipv4, UDP_MTU, 1000);
 	utp_socket_stats const *stats = utp_get_stats(c.s);
 	uint32 const probes_lost = stats->mtu_probes_lost;
+	uint64 const delay_cut_bytes = stats->delay_cut_bytes;
 	uint16 const before = (uint16)(c.probe - 1), last = test_seq_of(test_sent);
 	test_expect(test_dontfrag_len > test_sent_len && (uint16)(last - c.probe) >= 1,
 		"a padded probe goes out with a packet after it");
@@ -395,7 +394,14 @@ static void flight_with_probe(void)
 		"the window shrinks with the padded probe still in flight (%ld to %ld bytes)",
 		window, test_max_window);
 	test_now_ms += 10;
-	test_conn_ack(&c, last);
+	c.peer_ack = last;
+	struct test_pkt p = test_conn_pkt(&c, TEST_ST_STATE, c.peer_seq);
+	p.reply_micro = 400000;
+	test_receive_pkt(c.ctx, c.peer, &p);
+	size_t const payload = (uint16)(last - before) * (test_sent_len - HEADER);
+	test_expect(stats->delay_cut_bytes - delay_cut_bytes == payload / 2,
+		"the delay takes half of the payload (%zu of %zu bytes)",
+		(size_t)(stats->delay_cut_bytes - delay_cut_bytes), payload);
 	size_t const sent = test_sent_count;
 	(void)utp_write(c.s, test_data, DATA_SIZE);
 	test_expect(test_sent_count > sent, "write again once the flight is ACKed");
@@ -466,11 +472,11 @@ int main(void)
 	size_t const sampled_refill = refill_decrease_after_acks(ACKS_ABOVE);
 	size_t const unsampled_refill = refill_decrease_after_acks(ACKS_UNSAMPLED);
 	test_expect(sampled_refill > 0 && sampled_refill == unsampled_refill,
-		"ACKs without a delay sample end the flight as sampled ones do (%zu and %zu bytes)",
+		"ACKs without a delay sample leave the refill the decrease that sampled ones do (%zu and %zu bytes)",
 		sampled_refill, unsampled_refill);
 	size_t const below_refill = refill_decrease_after_acks(ACKS_BELOW);
 	test_expect(below_refill == sampled_refill,
-		"ACKs below the target end the flight as ACKs above it do (%zu and %zu bytes)",
+		"ACKs below the target leave the refill the decrease that ACKs above it do (%zu and %zu bytes)",
 		sampled_refill, below_refill);
 
 	size_t timeout_acked = 0;
