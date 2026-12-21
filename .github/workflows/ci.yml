@@ -85,6 +85,11 @@ jobs:
             system: Windows
             programs: "OFF"
             cmake_args: -DCMAKE_SYSTEM_NAME=Windows
+          - cc: gcc
+            cxx: g++
+            system: Linux
+            programs: "ON"
+            flags: -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer
     steps:
       - uses: actions/checkout@v7
       - name: Install MinGW
@@ -96,7 +101,7 @@ jobs:
         env:
           CC: ${{ matrix.cc }}
           CXX: ${{ matrix.cxx }}
-        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug ${{ matrix.cmake_args }} -DLIBUTP_BUILD_PROGRAMS=${{ matrix.programs }} -DCMAKE_C_FLAGS=-D_DEBUG -DCMAKE_CXX_FLAGS=-D_DEBUG
+        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug ${{ matrix.cmake_args }} -DLIBUTP_BUILD_PROGRAMS=${{ matrix.programs }} "-DCMAKE_C_FLAGS=-D_DEBUG ${{ matrix.flags }}" "-DCMAKE_CXX_FLAGS=-D_DEBUG ${{ matrix.flags }}"
       - name: Build with warnings as errors
         run: cmake --build build --parallel
       - name: Run native unit tests
