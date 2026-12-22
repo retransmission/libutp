@@ -1105,6 +1105,8 @@ struct UTPSocket {
 	}
 };
 
+// Call it before the UTP_SENDTO of the packet that carries the ACK: a packet that the
+// application hands to libutp in that callback schedules the next ACK.
 static void removeSocketFromAckList(UTPSocket *conn)
 {
 	const auto ida = conn->ida;
@@ -1213,12 +1215,6 @@ void UTPSocket::send_data(byte* b, size_t length, bandwidth_type_t type, uint32 
 	} else {
 		send_to_sockaddr(ctx, b, length, peer_sockaddr, peer_sockaddr_len, flags);
 	}
-	// The packet carries ack_nr, so an ACK scheduled before it need not follow. Not while
-	// packets are held past a hole: only an ST_STATE carries the selective ACK that tells the
-	// peer which, so the ACK stays scheduled for that alone (utp_issue_deferred_acks()).
-	// send_ack() takes the socket off the list itself.
-	if (!sends_selective_ack())
-		removeSocketFromAckList(this);
 }
 
 void UTPSocket::send_ack()
@@ -1278,8 +1274,8 @@ void UTPSocket::send_ack()
 		#endif
 	}
 
-	send_data((byte*)&pfa, len, ack_overhead);
 	removeSocketFromAckList(this);
+	send_data((byte*)&pfa, len, ack_overhead);
 }
 
 void UTPSocket::send_keep_alive()
@@ -1425,6 +1421,11 @@ void UTPSocket::send_packet(OutgoingPacket *pkt)
 		: (pkt->transmissions == 1) ? payload_bandwidth
 		: retransmit_overhead;
 	if (probe_size == 0) {
+		// The packet carries ack_nr, so an ACK scheduled before it need not follow. Not while
+		// packets are held past a hole: only an ST_STATE carries the selective ACK that tells the
+		// peer which, so the ACK stays scheduled for that alone (utp_issue_deferred_acks()).
+		if (!sends_selective_ack())
+			removeSocketFromAckList(this);
 		// built before the floor came down
 		send_data((byte*)pkt->data, pkt->length, type,
 			UTP_UDP_STABLE_BUFFER | (pkt->length > mtu_floor ? UTP_UDP_FRAGMENT : 0),
@@ -1447,11 +1448,8 @@ void UTPSocket::send_packet(OutgoingPacket *pkt)
 	byte *p = write_padding(probe + header_size, pkt->padding);
 	// a packet written by reference holds no payload: it goes by reference after the padding
 	if (!pkt->by_ref) memcpy(p, pkt->data + header_size, pkt->length - header_size);
-	// send_data() takes the socket off the ACK list: the probe carries the ACK. The path may drop
-	// the probe for its size, so a scheduled ACK still goes out on its own.
-	bool const ack_scheduled = ida != -1;
+	// The path may drop the probe for its size, so a scheduled ACK still goes out on its own.
 	send_data(probe, probe_size, type, UTP_UDP_DONTFRAG, pkt->by_ref ? pkt : NULL, pkt->padding);
-	if (ack_scheduled) schedule_ack();
 	free(probe);
 }
 
@@ -3977,7 +3975,7 @@ size_t utp_process_incoming(UTPSocket *conn, const byte *packet, size_t len, boo
 			free_inbuf_entry(pp);
 		}
 
-		// a packet flush_packets() sends carries the ACK (send_data())
+		// a packet flush_packets() sends carries the ACK (send_packet())
 		conn->schedule_ack();
 		// on_read and on_state_change above may have closed the socket
 		if (conn->state != CS_DESTROY) conn->flush_packets();
