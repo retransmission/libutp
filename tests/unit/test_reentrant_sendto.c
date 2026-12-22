@@ -4,8 +4,12 @@
  * that arrives there gets an ACK of its own, as the packet being sent has the
  * older ack_nr. A deferred ACK goes out once. DATA that arrives while a
  * keepalive goes out, with the ack_nr of one packet less, is read in order.
+ * A packet that libutp is processing is read once and in order, though a copy
+ * of it, or the packet before it, arrives in the callback.
  */
 #include "utp_test.h"
+
+#include <string.h>
 
 enum { ID = 0x2000, DATA_LEN = 5, WRITE_LEN = 400, MAX_DEPTH = 3 };
 // KEEPALIVE_INTERVAL in utp_internal.cpp
@@ -13,6 +17,7 @@ enum { KEEPALIVE_MS = 29000 };
 
 static struct test_conn c;
 static int depth;
+static uint16 handed_seq; // what hand_over_in_sendto() hands libutp
 
 // The peer's next DATA arrives.
 static void receive_data(void)
@@ -25,6 +30,24 @@ static void receive_in_sendto(utp_callback_arguments *a)
 	(void)a;
 	test_sendto_hook = NULL;
 	receive_data();
+}
+
+static void hand_over_in_sendto(utp_callback_arguments *a)
+{
+	(void)a;
+	test_sendto_hook = NULL;
+	test_send_seq(&c, handed_seq, DATA_LEN);
+}
+
+static void hand_over_and_ack_in_sendto(utp_callback_arguments *a)
+{
+	hand_over_in_sendto(a);
+	utp_issue_deferred_acks(a->context);
+}
+
+static void write_on_writable(utp_socket *s, int state)
+{
+	if (state == UTP_STATE_WRITABLE) (void)utp_write(s, test_data, WRITE_LEN);
 }
 
 static void issue_in_sendto(utp_callback_arguments *a)
@@ -50,6 +73,14 @@ static void open_conn_for_probe(const struct test_peer *peer)
 	(void)utp_write(c.s, test_data, WRITE_LEN);
 	test_now_ms += 10;
 	test_conn_ack(&c, test_seq_of(test_sent));
+}
+
+// A partial packet waits for the ACK in the peer's next DATA (Nagle).
+static void write_and_wait(void)
+{
+	(void)utp_write(c.s, test_data, WRITE_LEN);
+	c.peer_ack = test_seq_of(test_sent);
+	(void)utp_write(c.s, test_data, WRITE_LEN / 4);
 }
 
 // The ACKs scheduled now cover the peer's last DATA.
@@ -139,11 +170,79 @@ static void check_data_arrives_in_keepalive(const struct test_peer *peer)
 	utp_destroy(c.ctx);
 }
 
+// The ACK in DATA makes libutp send, and UTP_SENDTO hands over a copy of the DATA and acks it.
+// The DATA is then a duplicate: counted, and acked again, as the first ACK may be lost.
+static void check_duplicate_of_handed_over(const struct test_peer *peer)
+{
+	open_conn(peer);
+	write_and_wait();
+	handed_seq = c.peer_seq;
+	uint32 const duplicates = utp_get_stats(c.s)->nduprecv;
+	test_sendto_hook = hand_over_and_ack_in_sendto;
+	receive_data();
+	test_expect(test_sendto_hook == NULL && utp_get_stats(c.s)->nduprecv == duplicates + 1,
+		"%s: DATA after its copy from UTP_SENDTO: %u duplicates counted, want 1", peer->name,
+		utp_get_stats(c.s)->nduprecv - duplicates);
+	size_t const before = test_sent_count;
+	utp_issue_deferred_acks(c.ctx);
+	test_expect(test_sent_count == before + 1 && test_type_of(test_sent) == TEST_ST_STATE
+		&& test_ack_of(test_sent) == handed_seq,
+		"%s: DATA after its copy from UTP_SENDTO: %zu ACKs, want 1; the last packet acks %u, want %u",
+		peer->name, test_sent_count - before, test_ack_of(test_sent), handed_seq);
+	utp_destroy(c.ctx);
+}
+
+// Whether test_read holds the DATA of 3 seq_nrs from `first` on after its first `at` bytes, and
+// nothing else.
+static int read_three(size_t at, uint16 first)
+{
+	byte want[3 * DATA_LEN];
+	for (int i = 0; i < 3; i++) memset(want + i * DATA_LEN, 'a' + (first + i) % 26, DATA_LEN);
+	return test_read_len == at + sizeof want && memcmp(test_read + at, want, sizeof want) == 0;
+}
+
+// The peer sends DATA n, n + 1 and n + 2. The ACK in the one numbered n + `arrives` makes libutp
+// send, and UTP_SENDTO hands over the one numbered n + `handed`.
+static void check_handed_over(const struct test_peer *peer, int writable, int arrives, int handed)
+{
+	open_conn(peer);
+	uint16 const n = c.peer_seq;
+	if (writable) { // the ACK makes room in a full window, and UTP_STATE_WRITABLE writes
+		uint16 first;
+		(void)test_conn_fill(&c, &first);
+		c.peer_ack = test_seq_of(test_sent);
+		test_on_state = write_on_writable;
+	} else {
+		write_and_wait();
+	}
+	test_now_ms += 10;
+	size_t const at = test_read_len;
+	handed_seq = (uint16)(n + handed);
+	test_sendto_hook = hand_over_in_sendto;
+	test_send_seq(&c, (uint16)(n + arrives), DATA_LEN);
+	test_expect(test_sendto_hook == NULL, "%s: DATA n+%d makes libutp send", peer->name, arrives);
+	for (int i = 0; i < 3; i++)
+		if (i != arrives && i != handed) test_send_seq(&c, (uint16)(n + i), DATA_LEN);
+	test_expect(read_three(at, n),
+		"%s, %s: DATA n+%d arrives, UTP_SENDTO hands over n+%d: each read once, in order (%zu bytes)",
+		peer->name, writable ? "writable" : "Nagle", arrives, handed, test_read_len - at);
+	utp_issue_deferred_acks(c.ctx);
+	test_expect(test_ack_of(test_sent) == (uint16)(n + 2), "%s: ack_nr %u, want %u", peer->name,
+		test_ack_of(test_sent), (uint16)(n + 2));
+	test_on_state = NULL;
+	utp_destroy(c.ctx);
+}
+
 static void checks(const struct test_peer *peer)
 {
 	check_data_arrives(peer);
 	check_issue_acks(peer);
 	check_data_arrives_in_keepalive(peer);
+	check_duplicate_of_handed_over(peer);
+	for (int writable = 0; writable < 2; writable++)
+		for (int arrives = 0; arrives < 2; arrives++)
+			for (int handed = 0; handed < 2; handed++)
+				check_handed_over(peer, writable, arrives, handed);
 }
 
 int main(void)

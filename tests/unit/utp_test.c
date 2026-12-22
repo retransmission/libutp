@@ -273,8 +273,9 @@ void test_receive_pkt(utp_context *ctx, const struct test_peer *peer, const stru
 {
 	if (p->ext != 0 && (p->ext < 3 || p->ext > 255)) abort();
 	// a header, an 8-byte selective ACK and a 4-byte extension, each with its
-	// 2-byte extension header, and up to all of test_data
-	static byte pkt[TEST_HEADER + 10 + 6 + sizeof test_data];
+	// 2-byte extension header, and up to all of test_data. Not static: a
+	// callback may receive another packet while libutp reads this one.
+	byte pkt[TEST_HEADER + 10 + 6 + sizeof test_data];
 	pkt[0] = (byte)(p->type << 4 | 1);
 	pkt[1] = p->sack_len ? 1 : (byte)p->ext;
 	put16(pkt + 2, p->conn_id);

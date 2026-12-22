@@ -909,6 +909,12 @@ struct UTPSocket {
 	size_t mtu_probe_size_wanted(size_t length, bool &lone) const;
 	size_t mtu_probe_size_for(const OutgoingPacket *pkt) const;
 
+	// How many packets past the next one expected packet `seq` is: 0 for that one, and close to
+	// SEQ_NR_MASK for one received before.
+	[[nodiscard]] uint past_expected(uint16 seq) const noexcept
+	{
+		return (seq - ack_nr - 1) & SEQ_NR_MASK;
+	}
 	// The most payload bytes the reorder buffer may hold: one receive window SACKed and
 	// another in flight behind the same hole, as get_rcv_window() ignores held bytes.
 	[[nodiscard]] size_t reorder_cap() const noexcept { return std::max(2 * opt_rcvbuf, REORDER_BUFFER_MIN_CAP); }
@@ -3339,11 +3345,7 @@ size_t utp_process_incoming(UTPSocket *conn, const byte *packet, size_t len, boo
 		return 0;
 	}
 
-	// seqnr is the number of packets past the expected
-	// packet this is. ack_nr is the last acked, seq_nr is the
-	// current. Subtracring 1 makes 0 mean "this is the next
-	// expected packet".
-	const uint seqnr = (pk_seq_nr - conn->ack_nr - 1) & SEQ_NR_MASK;
+	uint seqnr = conn->past_expected(pk_seq_nr);
 
 	// Getting an invalid sequence number?
 	if (seqnr >= REORDER_BUFFER_MAX_SIZE) {
@@ -3880,6 +3882,10 @@ size_t utp_process_incoming(UTPSocket *conn, const byte *packet, size_t len, boo
 		acks, (uint)acked_bytes, conn->seq_nr, (uint)conn->cur_window, conn->cur_window_packets);
 	#endif
 
+	// The callbacks so far may have handed us other packets of this connection, or a copy of
+	// this one, and so moved ack_nr.
+	seqnr = conn->past_expected(pk_seq_nr);
+
 	// An ACK or a window update can make room for queued packets or
 	// retransmissions. flush_packets() skips packets already in flight.
 	// The packets carry ack_nr: an in-order DATA or FIN packet moves it
@@ -3891,6 +3897,8 @@ size_t utp_process_incoming(UTPSocket *conn, const byte *packet, size_t len, boo
 		if (conn->state != CS_DESTROY) conn->flush_packets();
 		// In case the ack dropped the current window below the max_window size
 		conn->notify_writable();
+		// as above: both call back
+		seqnr = conn->past_expected(pk_seq_nr);
 	}
 
 	if (pk_flags == ST_STATE) {
@@ -3902,6 +3910,13 @@ size_t utp_process_incoming(UTPSocket *conn, const byte *packet, size_t len, boo
 	if (conn->state != CS_CONNECTED &&
 		conn->state != CS_CONNECTED_FULL &&
 		conn->state != CS_FIN_SENT) {
+		return 0;
+	}
+
+	// A callback above handed us a copy of this packet.
+	if (seqnr >= REORDER_BUFFER_MAX_SIZE) {
+		++conn->_stats.nduprecv;
+		conn->schedule_ack();
 		return 0;
 	}
 
