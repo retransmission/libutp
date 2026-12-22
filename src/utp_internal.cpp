@@ -1089,7 +1089,8 @@ struct UTPSocket {
 	void selective_ack(uint base, const byte *mask, byte len, uint64 now, uint32 peer_time, uint32 peer_reply_micro, uint64 cut_send_nr, DelayCredit& credit);
 	void resend_lost(uint16 v, OutgoingPacket *pkt, uint64 cut_send_nr);
 	[[nodiscard]] size_t delay_decrease(const DelayCredit& credit, double overshoot) noexcept;
-	int apply_ccontrol(size_t bytes_acked, const DelayCredit& credit, uint32 actual_delay, int64 min_rtt);
+	int apply_ccontrol(size_t bytes_acked, const DelayCredit& credit, size_t prev_peer_window,
+		uint32 actual_delay, int64 min_rtt);
 	// returns the max number of bytes of payload the uTP
 	// connection is allowed to send
 	size_t get_packet_size() const { return mtu_floor - get_header_size(); }
@@ -3014,7 +3015,8 @@ size_t UTPSocket::delay_decrease(const DelayCredit& credit, const double oversho
 
 // Returns the delay sample for UTP_ON_DELAY_SAMPLE, in ms: our delay before
 // the clock drift penalty.
-int UTPSocket::apply_ccontrol(const size_t bytes_acked, const DelayCredit& credit, const uint32 actual_delay, const int64 min_rtt)
+int UTPSocket::apply_ccontrol(const size_t bytes_acked, const DelayCredit& credit,
+	const size_t prev_peer_window, const uint32 actual_delay, const int64 min_rtt)
 {
 	// the delay can never be greater than the rtt. The min_rtt
 	// variable is the RTT in microseconds
@@ -3092,12 +3094,21 @@ int UTPSocket::apply_ccontrol(const size_t bytes_acked, const DelayCredit& credi
 		scaled_gain = 0;
 	}
 
+	// Grow to at most twice the peer's window: one loss cut then still leaves room for all of it.
+	// The path is not tested beyond that window, and a larger max_window could go out as one burst
+	// when it opens.
+	//
+	// Use the window from before the ACK if it is larger: an ACK of a whole flight shows only what
+	// that flight left of it.
+	uint64 const larger_peer_window = std::max(prev_peer_window, max_window_user);
+	uint64 const growth_limit = std::max<uint64>(max_window, 2 * larger_peer_window);
+
 	size_t ledbat_cwnd;
 	if (scaled_gain > 0) {
 		// An ACK of one packet can earn less than a byte: carry the fraction to the next ACK.
 		const double total_gain = delay_increase_fraction + scaled_gain;
 		const size_t whole_bytes = static_cast<size_t>(total_gain);
-		ledbat_cwnd = max_window + whole_bytes;
+		ledbat_cwnd = size_t(std::min<uint64>(max_window + whole_bytes, growth_limit));
 		delay_increase_fraction = total_gain - whole_bytes;
 	} else {
 		ledbat_cwnd = (max_window + scaled_gain < MIN_WINDOW_SIZE) ? MIN_WINDOW_SIZE : (size_t)(max_window + scaled_gain);
@@ -3114,7 +3125,8 @@ int UTPSocket::apply_ccontrol(const size_t bytes_acked, const DelayCredit& credi
 		// last round trip (RFC 7661): growth while the application or the peer's
 		// receive window holds sending back would open a window the path was never
 		// tested at.
-		size_t const ss_cwnd = max_window + std::min(bytes_acked, max_window);
+		size_t const ss_cwnd = size_t(std::min<uint64>(
+			max_window + std::min(bytes_acked, max_window), growth_limit));
 		if (our_delay > target / 4) {
 			// The delay sample lags the queue by a round trip, in which slow start
 			// doubles the window, so the queue is about twice what the sample shows.
@@ -3622,6 +3634,7 @@ size_t utp_process_incoming(UTPSocket *conn, const byte *packet, size_t len, boo
 	// next_send_nr, so every resend sent here sits above a cut triggered later in the same packet.
 	const uint64 cut_send_nr = conn->next_send_nr;
 	UTPSocket::DelayCredit credit;
+	const size_t prev_peer_window = conn->max_window_user;
 
 	// sanity check, the other end should never ack packets
 	// past the point we've sent
@@ -3854,7 +3867,7 @@ size_t utp_process_incoming(UTPSocket *conn, const byte *packet, size_t len, boo
 	// After the loss checks above: an ACK that shows a loss cuts the window, not grows it.
 	if (actual_delay != 0 && acked_bytes >= 1
 		&& (min_rtt != std::numeric_limits<int64_t>::max() || conn->got_rtt))
-		delay_sample_ms = conn->apply_ccontrol(acked_bytes, credit, actual_delay,
+		delay_sample_ms = conn->apply_ccontrol(acked_bytes, credit, prev_peer_window, actual_delay,
 			min_rtt != std::numeric_limits<int64_t>::max() ? min_rtt : int64(conn->rtt_us));
 
 	if (delay_sample_ms >= 0)
