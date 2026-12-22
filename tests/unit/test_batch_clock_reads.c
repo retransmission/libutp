@@ -39,7 +39,7 @@ static void pause_send(void)
 	test_expect(now != (clock_t)-1, "read the CPU clock while sending");
 }
 
-static uint64 on_slow_delay_sample(utp_callback_arguments *a)
+static uint64 on_slow_callback(utp_callback_arguments *a)
 {
 	(void)a;
 	pause_send();
@@ -123,13 +123,14 @@ static void check_connect_then_send(void)
 
 // A packet sent after a slow callback in the same call carries the time
 // after the callback: the ACK of a FIN after a slow UTP_ON_DELAY_SAMPLE
-// (when the FIN also ACKs our data) and after a slow UTP_STATE_EOF.
+// (when the FIN also ACKs our data) and after a slow UTP_STATE_EOF, and the
+// SYN-ACK after a slow UTP_ON_ACCEPT.
 static void check_callback_then_send(void)
 {
 	uint32 const pause_us = SEND_PAUSE_MS * 1000;
 
 	struct test_conn c = default_clock_conn(NULL);
-	utp_set_callback(c.ctx, UTP_ON_DELAY_SAMPLE, on_slow_delay_sample);
+	utp_set_callback(c.ctx, UTP_ON_DELAY_SAMPLE, on_slow_callback);
 	test_expect(utp_write(c.s, test_data, 10) == 10, "send a packet before the FIN");
 	uint32 const sent_at = packet_timestamp(test_sent);
 	c.peer_ack = test_seq_of(test_sent);
@@ -150,6 +151,15 @@ static void check_callback_then_send(void)
 	uint32 const acked_at = packet_timestamp(test_sent);
 	test_expect(test_type_of(test_sent) == TEST_ST_STATE && acked_at - last_at >= pause_us,
 		"the FIN's ACK after a slow EOF is stamped after it (%u us later)", (unsigned)(acked_at - last_at));
+
+	utp_set_callback(c.ctx, UTP_ON_ACCEPT, on_slow_callback);
+	struct test_peer const other = test_other_port(c.peer);
+	struct test_pkt const syn = test_pkt(TEST_ST_SYN, 0x2000, 300, 0);
+	test_receive_pkt(c.ctx, &other, &syn);
+	uint32 const accepted_at = packet_timestamp(test_sent);
+	test_expect(test_ack_of(test_sent) == 300 && accepted_at - acked_at >= pause_us,
+		"the SYN-ACK after a slow accept is stamped after it (%u us later)",
+		(unsigned)(accepted_at - acked_at));
 	utp_destroy(c.ctx);
 }
 

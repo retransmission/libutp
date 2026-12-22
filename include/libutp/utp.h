@@ -119,6 +119,8 @@ extern const char *utp_error_code_names[];
 enum {
 	// callback names
 	UTP_ON_FIREWALL = 0,
+	// Comes before the SYN-ACK is sent, so before any UTP_ON_ERROR,
+	// UTP_ON_READ or UTP_ON_STATE_CHANGE of the socket.
 	// An accepted socket gets UTP_ETIMEDOUT if the peer does not send
 	// DATA or FIN within 30 s.
 	UTP_ON_ACCEPT,

@@ -1043,7 +1043,7 @@ struct UTPSocket {
 	void send_data(byte* b, size_t length, bandwidth_type_t type, uint32 flags = 0, const OutgoingPacket *ref = NULL,
 		size_t padding = 0);
 
-	void send_ack(bool synack = false);
+	void send_ack();
 
 	void send_keep_alive();
 
@@ -1220,10 +1220,8 @@ void UTPSocket::send_data(byte* b, size_t length, bandwidth_type_t type, uint32 
 		removeSocketFromAckList(this);
 }
 
-void UTPSocket::send_ack(bool synack)
+void UTPSocket::send_ack()
 {
-	(void)synack;
-
 	PacketFormatAckV1 pfa;
 
 	size_t len;
@@ -1238,10 +1236,6 @@ void UTPSocket::send_ack(bool synack)
 
 	if (sends_selective_ack()) {
 		// if reorder count > 0, send an EACK.
-		// reorder count should always be 0
-		// for synacks, so this should not be
-		// as synack
-		assert(!synack);
 		pfa.pf.ext = 1;
 		pfa.ext_next = 0;
 
@@ -4227,7 +4221,8 @@ utp_socket*	utp_create_socket(utp_context *ctx)
 	conn->reorder_bytes			= 0;
 	conn->duplicate_ack			= 0;
 	conn->timeout_seq_nr		= 0;
-	conn->last_rcv_win			= 0;
+	// Not 0: utp_read_drained() takes that for a closed window, and sends an ACK at once.
+	conn->last_rcv_win			= ctx->opt_rcvbuf;
 	conn->got_fin				= false;
 	conn->icmp_soft				= false;
 	conn->icmp_error			= -1;
@@ -4674,7 +4669,7 @@ int utp_process_udp_received(utp_context *ctx, const byte *buffer, size_t len, c
 			utp_call_on_overhead_statistics(conn->ctx, conn, false, (len - read) + conn->get_udp_overhead(), header_overhead);
 			++conn->retransmit_count;
 			conn->rto_timeout = ctx->current_ms + SYN_RECV_TIMEOUT;
-			conn->send_ack(true);
+			conn->send_ack();
 			return 1;
 		}
 
@@ -4721,17 +4716,20 @@ int utp_process_udp_received(utp_context *ctx, const byte *buffer, size_t len, c
 		const size_t read = utp_process_incoming(conn, buffer, len, true, received_us);
 		conn->rto_timeout = ctx->current_ms + SYN_RECV_TIMEOUT;
 
-		#if UTP_DEBUG_LOGGING
-		ctx->log(UTP_LOG_DEBUG, NULL, "recv send connect ACK");
-		#endif
-
-		conn->send_ack(true);
-
+		// Before the SYN-ACK: the application may report an ICMP error, or hand us the peer's
+		// answer, from UTP_SENDTO. The callbacks for those need a socket it was given.
 		utp_call_on_accept(ctx, conn, to, tolen);
 
 		// we report overhead after on_accept(), because the callbacks are setup now
 		utp_call_on_overhead_statistics(conn->ctx, conn, false, (len - read) + conn->get_udp_overhead(), header_overhead); // SYN
-		utp_call_on_overhead_statistics(conn->ctx, conn, true,  conn->get_overhead(),                    ack_overhead);    // SYNACK
+
+		#if UTP_DEBUG_LOGGING
+		ctx->log(UTP_LOG_DEBUG, NULL, "recv send connect ACK");
+		#endif
+
+		// stamp it with the time after the callbacks above
+		utp_update_clock(ctx, conn);
+		conn->send_ack();
 	}
 	else {
 
