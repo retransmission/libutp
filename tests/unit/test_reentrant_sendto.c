@@ -2,11 +2,14 @@
  * An application calls libutp from its UTP_SENDTO callback: an in-memory link
  * hands over the peer's next packet at once, or sends the deferred ACKs. DATA
  * that arrives there gets an ACK of its own, as the packet being sent has the
- * older ack_nr. A deferred ACK goes out once.
+ * older ack_nr. A deferred ACK goes out once. DATA that arrives while a
+ * keepalive goes out, with the ack_nr of one packet less, is read in order.
  */
 #include "utp_test.h"
 
 enum { ID = 0x2000, DATA_LEN = 5, WRITE_LEN = 400, MAX_DEPTH = 3 };
+// KEEPALIVE_INTERVAL in utp_internal.cpp
+enum { KEEPALIVE_MS = 29000 };
 
 static struct test_conn c;
 static int depth;
@@ -118,10 +121,29 @@ static void check_issue_acks(const struct test_peer *peer)
 	utp_destroy(c.ctx);
 }
 
+static void check_data_arrives_in_keepalive(const struct test_peer *peer)
+{
+	open_conn(peer);
+	uint16 const acked = test_ack_of(test_sent);
+	size_t const before = test_sent_count, read = test_read_len;
+	test_sendto_hook = receive_in_sendto;
+	test_now_ms += KEEPALIVE_MS;
+	utp_check_timeouts(c.ctx);
+	test_expect(test_sent_count == before + 1 && test_ack_of(test_sent) == (uint16)(acked - 1),
+		"a keepalive goes out %s: ack_nr %u after an ACK of %u", peer->name,
+		test_ack_of(test_sent), acked);
+	test_expect(test_read_len == read + DATA_LEN,
+		"DATA arrives as a keepalive goes out %s: %zu bytes read, want %d", peer->name,
+		test_read_len - read, DATA_LEN);
+	expect_acked("a keepalive");
+	utp_destroy(c.ctx);
+}
+
 static void checks(const struct test_peer *peer)
 {
 	check_data_arrives(peer);
 	check_issue_acks(peer);
+	check_data_arrives_in_keepalive(peer);
 }
 
 int main(void)
