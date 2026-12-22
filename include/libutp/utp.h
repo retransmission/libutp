@@ -147,8 +147,10 @@ enum {
     UTP_LOG_NORMAL,
     UTP_LOG_MTU,
     UTP_LOG_DEBUG,
-	UTP_SNDBUF,
-	UTP_RCVBUF,
+	// Buffer sizes in bytes, at least 1. Setting less returns -1 and changes nothing.
+	UTP_SNDBUF,	// the most bytes in flight; one full packet always fits, even if it is larger
+	UTP_RCVBUF,	// the receive window to advertise, less the bytes the application has not read;
+			// a window smaller than the peer's packets can stop the peer from sending for good
 	UTP_TARGET_DELAY,
 	UTP_ICMP_SOFT,		// socket only: while connecting, utp_process_icmp() takes no ICMP error as the end of the connection
 	UTP_WRITE_REF,	// socket only: 1 before the first stream byte makes the socket write by reference; see utp_write_ref()

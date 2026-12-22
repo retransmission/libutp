@@ -62,11 +62,11 @@ static void set_sndbuf(struct test_conn *c, size_t bytes)
 }
 
 // Set UTP_SNDBUF to `sndbuf`; the ACK of `ack_nr` then clamps max_window to it.
-static void clamp_window(struct test_conn *c, size_t sndbuf, uint16 ack_nr, size_t want, const char *what)
+static void clamp_window(struct test_conn *c, size_t sndbuf, uint16 ack_nr, const char *what)
 {
 	set_sndbuf(c, sndbuf);
 	ack_high_delay(c, ack_nr);
-	expect_window(c, want, what);
+	expect_window(c, sndbuf, what);
 }
 
 // With nothing in flight, a window of `packets` full packets and less than one more sends them all
@@ -118,7 +118,7 @@ static struct test_conn conn_clamped(const struct test_peer *peer, size_t window
 	test_expect(utp_write(c.s, test_data, len) == (ssize_t)len, "%s %s: send %zu packets",
 		what, peer->name, in_flight + 1);
 	*acked = (uint16)(test_seq_of(test_sent) - in_flight);
-	clamp_window(&c, window, *acked, window, what);
+	clamp_window(&c, window, *acked, what);
 	set_sndbuf(&c, 8 * payload);
 	return c;
 }
@@ -336,33 +336,6 @@ static void check_uncut_loss_limits_next_cut(const struct test_peer *peer)
 	utp_destroy(c.ctx);
 }
 
-// UTP_SNDBUF < get_packet_size(): apply_ccontrol() clamps max_window below
-// get_packet_size(); a loss cut must neither grow max_window nor underflow
-// loss_cut_bytes.
-static void check_small_sndbuf(const struct test_peer *peer, size_t sndbuf, size_t expected_window)
-{
-	size_t const payload = full_payload(peer);
-	struct test_conn c = conn_at_delay_floor(peer);
-
-	// Put two packets in flight before lowering UTP_SNDBUF: ACKing the first
-	// runs apply_ccontrol() and clamps max_window to max(sndbuf, MIN_WINDOW_SIZE)
-	// while the second remains in flight to suffer a 3-dupack loss cut.
-	test_expect(utp_write(c.s, test_data, 2 * payload) == (ssize_t)(2 * payload),
-		"small sndbuf(%zu) %s: put two packets in flight", sndbuf, peer->name);
-	uint16 const second = test_seq_of(test_sent);
-	clamp_window(&c, sndbuf, (uint16)(second - 1), expected_window, "small sndbuf");
-	lose_by_dupacks(&c, second, HIGH_RTT_MS, HIGH_DELAY_US, "small sndbuf");
-	expect_cuts(&c, 0, 0, "small sndbuf");
-
-	// Raise UTP_SNDBUF above get_packet_size() before ACKing `second` so
-	// apply_ccontrol() logs the max_window that maybe_decay_win() left, unclamped.
-	set_sndbuf(&c, 4 * payload);
-	ack_high_delay(&c, second);
-	expect_window(&c, expected_window, "small sndbuf after loss");
-
-	utp_destroy(c.ctx);
-}
-
 // A loss that a 3-packet SACK shows in selective_ack() at a window of `packets` full packets and
 // EXTRA_BYTES more, where half the window is below 2 packets: from above 2 packets it cuts to
 // exactly 2, and from below it leaves the window alone.
@@ -411,7 +384,7 @@ static void check_tiny_mtu_min_window_floor(void)
 
 	// Clamp max_window to 16 (> MIN_WIN), restore UTP_SNDBUF, then lose p1 via 3 dupacks:
 	// half the window and 2 packets are both 8 < MIN_WIN, so maybe_decay_win() must stop at MIN_WIN (10).
-	clamp_window(&c, 16, p0, 16, "tiny mtu clamped");
+	clamp_window(&c, 16, p0, "tiny mtu clamped");
 	set_sndbuf(&c, 1000);
 	lose_by_dupacks(&c, (uint16)(p0 + 1), HIGH_RTT_MS, HIGH_DELAY_US, "tiny mtu 16->10");
 	expect_cuts(&c, 1, 6, "tiny mtu 16->10");
@@ -462,8 +435,6 @@ static void check_family(const struct test_peer *peer)
 	check_delay_exit_at_one_packet(peer);
 	check_packet_growth_after_timeout(peer);
 	check_uncut_loss_limits_next_cut(peer);
-	check_small_sndbuf(peer, 200, 200);
-	check_small_sndbuf(peer, 4, 10); // below MIN_WINDOW_SIZE (10)
 }
 
 int main(void)

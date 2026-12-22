@@ -313,8 +313,8 @@ struct OutgoingPacket {
 	size_t padding; // an MTU probe's, while cur_window counts it
 	uint64 time_sent; // microseconds
 	uint64 send_nr; // per-socket transmission ordinal, updated in send_packet()
-	// max_window when this copy went out, less any loss cut for the same ACK, and scaled if a
-	// lowered UTP_SNDBUF has clamped max_window since. The copy's loss and the delay its ACK
+	// max_window when this copy went out, less any loss cut for the same ACK, and scaled if
+	// send_buffer() has clamped max_window since. The copy's loss and the delay its ACK
 	// reports share one halving: unless the window has grown since, they take it to half of this
 	// and no lower.
 	uint32 sent_window;
@@ -1068,11 +1068,16 @@ struct UTPSocket {
 	[[nodiscard]] bool is_write_full(int bytes = -1);
 	// Mark the socket writable if a write need not wait any more
 	void notify_writable();
+	// UTP_SNDBUF, or one full packet if that is more: a smaller limit would block every full packet
+	[[nodiscard]] size_t send_buffer() const noexcept
+	{
+		return std::max(opt_sndbuf, get_packet_size());
+	}
 	// the most bytes in flight: the congestion window, the peer's receive
-	// window and opt_sndbuf. Not std::min() over an initializer list: that puts
+	// window and send_buffer(). Not std::min() over an initializer list: that puts
 	// the values in an array on the stack, and GCC then keeps is_full() out of line.
 	// NOLINTNEXTLINE(modernize-min-max-use-initializer-list)
-	size_t max_send() const { return std::min(std::min(max_window, opt_sndbuf), max_window_user); }
+	size_t max_send() const { return std::min(std::min(max_window, send_buffer()), max_window_user); }
 	// The smoothed round trip time in ms, rounded, for the RTO and the logs
 	[[nodiscard]] uint rtt_ms() const noexcept { return (uint)((rtt_us + 500) / 1000); }
 	[[nodiscard]] bool answers_last_send(const OutgoingPacket *pkt, uint64 now, uint32 peer_time, uint32 peer_reply_micro) const noexcept;
@@ -1509,7 +1514,7 @@ size_t UTPSocket::mtu_probe_size_wanted(size_t length, bool &lone) const
 	// size until it fits, or halve toward the floor when none is left. The
 	// ceiling stays: the path did not refuse the size, and the window may grow.
 	size_t target = mtu_last;
-	size_t const room = std::min(opt_sndbuf, max_window_user);
+	size_t const room = std::min(send_buffer(), max_window_user);
 	while (target - mtu_floor > MTU_SEARCH_DONE_GAP && room < target - get_header_size()) {
 		uint32 const common = mtu_common_size(mtu_floor + PROBE_PADDING_MIN, (uint32)target, false);
 		target = common != 0 ? common : (mtu_floor + target) / 2;
@@ -3157,9 +3162,9 @@ int UTPSocket::apply_ccontrol(const size_t bytes_acked, const DelayCredit& credi
 	// make sure that the congestion window is below max
 	// make sure that we don't shrink our window too small
 	const size_t unclamped = std::min(before, max_window);
-	max_window = clamp<size_t>(max_window, MIN_WINDOW_SIZE, opt_sndbuf);
+	max_window = clamp<size_t>(max_window, MIN_WINDOW_SIZE, send_buffer());
 	if (max_window < unclamped) {
-		// The application lowered UTP_SNDBUF, which is no answer to a loss or a delay: scale
+		// send_buffer() clamped the window, which is no answer to a loss or a delay: scale
 		// the windows of the packets in flight with it.
 		const double scale = double(max_window) / unclamped;
 		for (int i = 0; i < cur_window_packets; ++i) {
@@ -4357,12 +4362,12 @@ int utp_context_set_option(utp_context *ctx, int opt, int val)
 			return 0;
 
 		case UTP_SNDBUF:
-			assert(val >= 1);
+			if (val < 1) return -1;
 			ctx->opt_sndbuf = val;
 			return 0;
 
 		case UTP_RCVBUF:
-			assert(val >= 1);
+			if (val < 1) return -1;
 			ctx->opt_rcvbuf = val;
 			return 0;
 	}
@@ -4394,12 +4399,12 @@ int utp_setsockopt(UTPSocket* conn, int opt, int val)
 	switch (opt) {
 
 	case UTP_SNDBUF:
-		assert(val >= 1);
+		if (val < 1) return -1;
 		conn->opt_sndbuf = val;
 		return 0;
 
 	case UTP_RCVBUF:
-		assert(val >= 1);
+		if (val < 1) return -1;
 		conn->opt_rcvbuf = val;
 		return 0;
 
