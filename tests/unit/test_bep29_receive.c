@@ -286,8 +286,8 @@ static void check_wrap(const struct test_peer *peer)
 	utp_destroy(c.ctx);
 }
 
-// A packet whose ack_nr acks something libutp never sent, or is more than 3
-// behind the last packet it sent, is dropped.
+// Before the connection is up, a packet whose ack_nr acks something libutp
+// never sent, or is more than 3 behind the last packet it sent, is dropped.
 static void check_ack_range(const struct test_peer *peer)
 {
 	static const struct { const char *what; int offset; int read; } cases[] = {

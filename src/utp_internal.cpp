@@ -133,10 +133,14 @@ static const uint16 MTU_COMMON_SIZES[] = {
 // default MAX_PROBES is 3. libutp kills the connection at the 5th.
 #define MTU_BLACK_HOLE_TIMEOUTS 3
 
-// Allow a reception window of at least 3 ack_nrs behind seq_nr
-// A non-SYN packet with an ack_nr difference greater than this is
-// considered suspicious and ignored
+// How many packets a packet's ack_nr may be behind the last one acked. A packet further behind is
+// dropped: a sender with a spoofed address has to guess ack_nr. An ACK-only packet that late has
+// no news: newer ACKs overtook it.
 #define ACK_NR_ALLOWED_WINDOW DUPLICATE_ACKS_BEFORE_RESEND
+// The same for DATA and FIN once connected. Newer ACKs can overtake them too, but they do have
+// news, and the peer takes a drop for a loss. This is one full flight, the limit of RFC 5961,
+// section 5.2.
+#define DATA_ACK_NR_ALLOWED_WINDOW OUTGOING_BUFFER_MAX_SIZE
 
 #define RST_INFO_TIMEOUT 10000
 #define RST_INFO_LIMIT 1000
@@ -3266,7 +3270,9 @@ size_t utp_process_incoming(UTPSocket *conn, const byte *packet, size_t len, boo
 	// window packets size is used to calculate a minimum
 	// permissible range for received acks. connections with acks falling
 	// out of this range are dropped
-	const uint16 curr_window = std::max<uint16>(conn->cur_window_packets + ACK_NR_ALLOWED_WINDOW, ACK_NR_ALLOWED_WINDOW);
+	const int allowed_window = pk_flags == ST_STATE || conn->state < CS_CONNECTED
+		? ACK_NR_ALLOWED_WINDOW : DATA_ACK_NR_ALLOWED_WINDOW;
+	const uint16 curr_window = conn->cur_window_packets + allowed_window;
 
 	// ignore packets whose ack_nr is invalid. This would imply a spoofed address
 	// or a malicious attempt to attach the uTP implementation.
@@ -3281,6 +3287,11 @@ size_t utp_process_incoming(UTPSocket *conn, const byte *packet, size_t len, boo
 #endif
 		return 0;
 	}
+
+	// DATA or FIN that newer ACKs overtook: take its payload, but not its ack_nr, its selective ACK
+	// or its window.
+	const bool overtaken = wrapping_compare_less(pk_ack_nr,
+		conn->seq_nr - 1 - conn->cur_window_packets - ACK_NR_ALLOWED_WINDOW, ACK_NR_MASK);
 
 	// RSTs are handled earlier, since the connid matches the send id not the recv id
 	assert(pk_flags != ST_RESET);
@@ -3300,7 +3311,8 @@ size_t utp_process_incoming(UTPSocket *conn, const byte *packet, size_t len, boo
 		return 0;
 	}
 	// Data pointer, past the extension headers
-	const byte *const data = parse_extensions(packet, len, &selack_ptr, &ext_bits);
+	const byte *const data = parse_extensions(packet, len, overtaken ? NULL : &selack_ptr,
+		&ext_bits);
 	if (data == NULL) {
 
 		#if UTP_DEBUG_LOGGING
@@ -3433,7 +3445,7 @@ size_t utp_process_incoming(UTPSocket *conn, const byte *packet, size_t len, boo
 	// send sit past the mask's reported bits (an older libutp's reports on 30)
 	// than duplicate ACKs were counted. If the oldest was resent and there are no
 	// timestamps, it must also come a round trip after the resend.
-	if (conn->cur_window_packets > 0) {
+	if (conn->cur_window_packets > 0 && !overtaken) {
 		// in outbuf while cur_window_packets > 0, but maybe not sent yet
 		const OutgoingPacket *oldest_pkt = (OutgoingPacket*)conn->outbuf.get(conn->seq_nr - conn->cur_window_packets);
 		const uint32 peer_time = pf1->tv_usec;
@@ -3652,7 +3664,7 @@ size_t utp_process_incoming(UTPSocket *conn, const byte *packet, size_t len, boo
 			&& (uint32)(conn->window_usec - pk_usec) <= WINDOW_REORDER_USEC;
 		const bool current = pk_flags == ST_STATE
 			? (newer_ack && !reordered) || keepalive
-			: !wrapping_compare_less(pk_seq_nr, conn->window_seq_nr, SEQ_NR_MASK)
+			: !overtaken && !wrapping_compare_less(pk_seq_nr, conn->window_seq_nr, SEQ_NR_MASK)
 				&& (pk_seq_nr != conn->window_seq_nr || newer_ack);
 		if (current) {
 			conn->max_window_user = pf1->windowsize;
