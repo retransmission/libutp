@@ -707,6 +707,9 @@ struct UTPSocket {
 	// All sequence numbers up to including this have been properly received
 	// by us
 	uint16 ack_nr;
+	// Whether UTP_ON_READ has the packet after ack_nr now. ack_nr moves once it returns, so that
+	// a later packet that arrives in the callback is held, and read after this one.
+	bool reading;
 	// This is the sequence number for the next packet to be sent.
 	uint16 seq_nr;
 
@@ -909,6 +912,8 @@ struct UTPSocket {
 	size_t mtu_probe_size_wanted(size_t length, bool &lone) const;
 	size_t mtu_probe_size_for(const OutgoingPacket *pkt) const;
 
+	// Give the application the payload of the packet after ack_nr
+	void deliver_payload(const byte *data, size_t len);
 	// How many packets past the next one expected packet `seq` is: 0 for that one, and close to
 	// SEQ_NR_MASK for one received before.
 	[[nodiscard]] uint past_expected(uint16 seq) const noexcept
@@ -3361,6 +3366,13 @@ size_t utp_process_incoming(UTPSocket *conn, const byte *packet, size_t len, boo
 		return 0;
 	}
 
+	// A copy of the packet that UTP_ON_READ has now
+	if (conn->reading && seqnr == 0 && pk_flags != ST_STATE) {
+		++conn->_stats.nduprecv;
+		conn->schedule_ack();
+		return 0;
+	}
+
 	// Process acknowledgment
 	// acks is the number of packets that was acked
 	int acks = (pk_ack_nr - (conn->seq_nr - 1 - conn->cur_window_packets)) & ACK_NR_MASK;
@@ -3945,7 +3957,7 @@ size_t utp_process_incoming(UTPSocket *conn, const byte *packet, size_t len, boo
 			#endif
 
 			// Post bytes to the upper layer
-			utp_call_on_read(conn->ctx, conn, data, count);
+			conn->deliver_payload(data, count);
 		}
 		conn->ack_nr++;
 
@@ -3989,7 +4001,7 @@ size_t utp_process_incoming(UTPSocket *conn, const byte *packet, size_t len, boo
 			count = *(uint*)pp;
 			if (count > 0 && conn->state != CS_FIN_SENT) {
 				// Pass the bytes to the upper layer
-				utp_call_on_read(conn->ctx, conn, pp + sizeof(uint), count);
+				conn->deliver_payload(pp + sizeof(uint), count);
 			}
 			conn->ack_nr++;
 
@@ -4147,6 +4159,13 @@ void UTPSocket::drop_reorder_past_eof() noexcept
 	// from when the FIN was parsed: callbacks since then may have moved it.
 	for (size_t i = (eof_pkt - ack_nr) & SEQ_NR_MASK; i < inbuf.mask && reorder_count > 0; i++)
 		free_inbuf_entry(take_reorder_entry(ack_nr + 1 + i));
+}
+
+void UTPSocket::deliver_payload(const byte *const data, const size_t len)
+{
+	reading = true;
+	utp_call_on_read(ctx, this, data, len);
+	reading = false;
 }
 
 UTPSocket::~UTPSocket()
@@ -4308,6 +4327,7 @@ utp_socket*	utp_create_socket(utp_context *ctx)
 	conn->rto					= 3000;
 	conn->seq_nr				= 1;
 	conn->ack_nr				= 0;
+	conn->reading				= false;
 	conn->max_window_user		= 255 * PACKET_SIZE;
 	conn->window_seq_nr			= 0;
 	conn->window_ack_nr			= 0;

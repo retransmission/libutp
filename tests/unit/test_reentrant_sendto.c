@@ -5,7 +5,8 @@
  * older ack_nr. A deferred ACK goes out once. DATA that arrives while a
  * keepalive goes out, with the ack_nr of one packet less, is read in order.
  * A packet that libutp is processing is read once and in order, though a copy
- * of it, or the packet before it, arrives in the callback.
+ * of it, or the packet before it, arrives in the callback: also when
+ * UTP_ON_READ, which has the packet, makes libutp send.
  */
 #include "utp_test.h"
 
@@ -43,6 +44,15 @@ static void hand_over_and_ack_in_sendto(utp_callback_arguments *a)
 {
 	hand_over_in_sendto(a);
 	utp_issue_deferred_acks(a->context);
+}
+
+// Keep what is read, and write an answer to the DATA of handed_seq.
+static uint64 write_on_read(utp_callback_arguments *a)
+{
+	memcpy(test_read + test_read_len, a->buf, a->len);
+	test_read_len += a->len;
+	if (a->buf[0] == 'a' + handed_seq % 26) (void)utp_write(a->socket, test_data, WRITE_LEN);
+	return 0;
 }
 
 static void write_on_writable(utp_socket *s, int state)
@@ -233,6 +243,26 @@ static void check_handed_over(const struct test_peer *peer, int writable, int ar
 	utp_destroy(c.ctx);
 }
 
+// The peer sends DATA n, n + 1 and n + 2. UTP_ON_READ has the one numbered n + `handed` and writes,
+// and UTP_SENDTO hands over a copy. With `held`, n arrives last, and the others are read after it.
+static void check_handed_over_in_read(const struct test_peer *peer, int held, int handed)
+{
+	open_conn(peer);
+	utp_set_callback(c.ctx, UTP_ON_READ, write_on_read);
+	uint16 const n = c.peer_seq;
+	size_t const at = test_read_len;
+	handed_seq = (uint16)(n + handed);
+	test_sendto_hook = hand_over_in_sendto;
+	for (int i = 0; i < 3; i++) test_send_seq(&c, (uint16)(n + (held ? 2 - i : i)), DATA_LEN);
+	test_expect(test_sendto_hook == NULL && read_three(at, n),
+		"%s, %s: a copy of DATA n+%d arrives in its UTP_ON_READ: each read once, in order (%zu bytes)",
+		peer->name, held ? "held" : "in order", handed, test_read_len - at);
+	utp_issue_deferred_acks(c.ctx);
+	test_expect(test_ack_of(test_sent) == (uint16)(n + 2), "%s: ack_nr %u, want %u", peer->name,
+		test_ack_of(test_sent), (uint16)(n + 2));
+	utp_destroy(c.ctx);
+}
+
 static void checks(const struct test_peer *peer)
 {
 	check_data_arrives(peer);
@@ -243,6 +273,8 @@ static void checks(const struct test_peer *peer)
 		for (int arrives = 0; arrives < 2; arrives++)
 			for (int handed = 0; handed < 2; handed++)
 				check_handed_over(peer, writable, arrives, handed);
+	for (int held = 0; held < 2; held++)
+		for (int handed = 0; handed < 3; handed++) check_handed_over_in_read(peer, held, handed);
 }
 
 int main(void)
