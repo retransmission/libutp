@@ -331,6 +331,9 @@ int				utp_connect						(utp_socket *s, const struct sockaddr *to, socklen_t tol
 //   utp_write() and utp_writev() return -1.
 //
 // The stream offset of a byte is the number of bytes written to the socket before it.
+//
+// UTP_SENDTO may write to any socket. If it writes to the socket whose write called it, the new
+// bytes can land between the bytes of that write.
 ssize_t			utp_write						(utp_socket *s, void *buf, size_t count);
 ssize_t			utp_writev						(utp_socket *s, struct utp_iovec *iovec, size_t num_iovecs);
 // Callers test it to use utp_write_ref*(), UTP_WRITE_REF and UTP_UDP_BY_REFERENCE.
