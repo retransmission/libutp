@@ -4,6 +4,7 @@
 #include "utp_test.h"
 
 #include <stdarg.h>
+#include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -159,7 +160,10 @@ static void init_peers(void)
 struct test_peer test_other_port(const struct test_peer *peer)
 {
 	struct test_peer other = *peer;
-	((struct sockaddr_in *)&other.ss)->sin_port ^= 0x0101; // sin_port and sin6_port share their offset
+	// sin_port and sin6_port share their offset; bytes, as other.ss is not a sockaddr_in
+	unsigned char *port = (unsigned char *)&other.ss + offsetof(struct sockaddr_in, sin_port);
+	port[0] ^= 1;
+	port[1] ^= 1;
 	return other;
 }
 
