@@ -205,65 +205,110 @@ static void check_initial_window_tlp_loss(const struct test_peer *peer)
 	utp_destroy(c.ctx);
 }
 
-// A loss at the 1-packet window a timeout leaves cuts nothing, but still ends slow
-// start and sets ssthresh to max_window.
-static void check_loss_after_timeout_updates_cc_state(void)
+// With nothing in flight, timeouts decay the window to one packet, and the next one starts slow
+// start again. 8 of them take 510 s, less than the 30 minutes after which the MTU search restarts.
+static void idle_to_one_packet(struct test_conn *c)
 {
-	enum { JUMBO_MTU = 9000, JUMBO_PAYLOAD = JUMBO_MTU - TEST_HEADER };
-	struct test_conn c = test_connected(&test_ipv4, JUMBO_MTU, RTT_MS, SYN_SEQ);
-	(void)test_write_until_probe(&c, sizeof test_data, 1);
+	for (int i = 0; i < 8; ++i) {
+		test_now_ms += 1000u << (i + 1); // each timeout doubles the RTO
+		utp_check_timeouts(c->ctx);
+	}
+}
+
+// A timeout with one packet in flight leaves a window of one packet, in slow start, and an
+// ssthresh of 2. The ACK of the resend has no delay sample, so it does not change them.
+static void time_out_to_one_packet(struct test_conn *c)
+{
+	size_t const payload = full_payload(c->peer);
+	size_t const before = test_timeouts;
+	test_expect(utp_write(c->s, test_data, payload) == (ssize_t)payload,
+		"%s: send the packet to time out", c->peer->name);
+	for (int i = 0; i < 2; ++i) { // the tail loss probe, then the timeout
+		test_now_ms += 500;
+		utp_check_timeouts(c->ctx);
+	}
+	test_expect(test_timeouts == before + 1, "%s: the packet times out once", c->peer->name);
 	test_now_ms += RTT_MS;
-	test_conn_ack(&c, test_seq_of(test_sent));
-	test_expect_mtu("jumbo ceiling", &test_ipv4, "DONE", JUMBO_MTU, JUMBO_MTU, JUMBO_MTU);
+	receive_state(c, test_seq_of(test_sent), 0, 0);
+}
 
-	test_expect(utp_write(c.s, test_data, JUMBO_PAYLOAD) == JUMBO_PAYLOAD,
-		"cc state: send one jumbo packet before RTO");
-	uint16 const rto_pkt = test_seq_of(test_sent);
+// Send `len` bytes, which fit in the window, and ACK them a round trip later.
+static void send_and_ack(struct test_conn *c, size_t len, const char *what)
+{
+	test_expect(utp_write(c->s, test_data, len) == (ssize_t)len, "%s %s: send %zu bytes",
+		what, c->peer->name, len);
+	test_now_ms += RTT_MS;
+	test_conn_ack(c, test_seq_of(test_sent));
+}
 
-	// TLP + RTO cuts max_window to JUMBO_PAYLOAD (8980) with slow_start = true, ssthresh = 2 * 8980.
-	test_now_ms += 500;
-	utp_check_timeouts(c.ctx);
-	test_now_ms += 500;
-	utp_check_timeouts(c.ctx);
+// After an idle period, slow start doubles the window from one packet of `payload` bytes to 2, and
+// ends there. LEDBAT adds nothing: is_full() held back no write in the last second.
+static void expect_restart_to_two_packets(struct test_conn *c, size_t payload, const char *what)
+{
+	idle_to_one_packet(c);
+	send_and_ack(c, payload, what);
+	expect_window(c, 2 * payload, what);
+	send_and_ack(c, 2 * payload, what);
+	expect_window(c, 2 * payload, what);
+}
+
+// A loss at the 1-packet window that a timeout or an idle period leaves cuts nothing, but still
+// ends slow start and sets ssthresh to max_window.
+static void check_loss_at_one_packet(const struct test_peer *peer, int after_timeout)
+{
+	const char *const what = after_timeout ? "loss after timeout" : "loss after idle";
+	size_t const payload = full_payload(peer);
+	struct test_conn c = test_connected(peer, payload + TEST_HEADER, RTT_MS, SYN_SEQ);
+	if (after_timeout)
+		time_out_to_one_packet(&c);
+	else
+		idle_to_one_packet(&c);
 	uint32 const cuts = utp_get_stats(c.s)->loss_cuts;
 	uint64 const cut_bytes = utp_get_stats(c.s)->loss_cut_bytes;
 
-	// ACK rto_pkt with reply_micro = 0 so apply_ccontrol() is skipped, draining
-	// the flight while preserving max_window == JUMBO_PAYLOAD and slow_start == true.
+	test_expect(utp_write(c.s, test_data, payload) == (ssize_t)payload,
+		"%s %s: send the packet to lose", what, peer->name);
+	uint16 const lost = test_seq_of(test_sent);
+	lose_by_dupacks(&c, lost, RTT_MS, 1000, what);
+	expect_cuts(&c, cuts, cut_bytes, what);
 	test_now_ms += RTT_MS;
-	receive_state(&c, rto_pkt, 0, 0);
+	test_conn_ack(&c, lost);
+	expect_window(&c, payload, what);
 
-	// Send a fresh jumbo packet (requesting 2 packets so is_full() records
-	// last_maxed_out_window) and lose it.
-	test_expect(utp_write(c.s, test_data, 2 * JUMBO_PAYLOAD) == JUMBO_PAYLOAD,
-		"cc state: send jumbo packet at 1-packet slow-start window");
-	uint16 const floor_pkt = test_seq_of(test_sent);
-	lose_by_dupacks(&c, floor_pkt, 150, 1000, "cc state 1->1");
-	expect_cuts(&c, cuts, cut_bytes, "cc state 1->1");
+	// Once the window holds back a write, LEDBAT grows it, by at most 3000 bytes per round trip.
+	long const grown = test_conn_round_trip(&c, RTT_MS, 1000);
+	test_expect(grown > (long)payload && grown <= (long)payload + 3000,
+		"%s %s: LEDBAT grows max_window to %ld", what, peer->name, grown);
 
-	// ACK floor_pkt at 1 ms delay: with slow_start and ssthresh as the RTO left them, max_window
-	// would double to 17960. The loss changed both, and either is enough: only LEDBAT grows
-	// the window (<= 3000).
-	test_now_ms += RTT_MS;
-	test_conn_ack(&c, floor_pkt);
-	test_expect(test_max_window > JUMBO_PAYLOAD && test_max_window <= JUMBO_PAYLOAD + 3000,
-		"cc state: slow start ended at 1-packet window (max_window %ld, want in (%d, %d])",
-		test_max_window, JUMBO_PAYLOAD, JUMBO_PAYLOAD + 3000);
+	expect_restart_to_two_packets(&c, payload, what);
+	utp_destroy(c.ctx);
+}
 
-	// With nothing in flight, decay back to JUMBO_PAYLOAD on the first idle timeout, then
-	// enter the idle-restart branch on the second (it keeps ssthresh and sets slow_start = true):
-	// ACKing 1 jumbo packet while last_maxed_out_window is >1 s old (0 LEDBAT gain)
-	// doubles max_window unless ssthresh <= JUMBO_PAYLOAD.
-	test_now_ms += 1100;
-	utp_check_timeouts(c.ctx);
-	test_now_ms += 600;
-	utp_check_timeouts(c.ctx);
-	test_expect(utp_write(c.s, test_data, JUMBO_PAYLOAD) == JUMBO_PAYLOAD,
-		"cc state: send one jumbo packet after idle restart");
-	test_now_ms += RTT_MS;
-	test_conn_ack(&c, test_seq_of(test_sent));
-	expect_window(&c, JUMBO_PAYLOAD, "cc state: ssthresh at 1-packet window");
+// A high delay at a 1-packet window ends slow start too, and sets ssthresh to max_window.
+static void check_delay_exit_at_one_packet(const struct test_peer *peer)
+{
+	const char *const what = "delay exit";
+	size_t const payload = full_payload(peer);
+	struct test_conn c = conn_at_delay_floor(peer);
+	idle_to_one_packet(&c);
+	ack_high_delay(&c, expect_full_packets(&c, 1, what));
+	expect_window(&c, payload, what);
 
+	expect_restart_to_two_packets(&c, payload, what);
+	utp_destroy(c.ctx);
+}
+
+// The MTU search raises the packet size after a timeout set ssthresh to 2 of the smaller packets.
+static void check_packet_growth_after_timeout(const struct test_peer *peer)
+{
+	enum { MTU = 1452 };
+	struct test_conn c = test_connected(peer, MTU, RTT_MS, SYN_SEQ);
+	time_out_to_one_packet(&c);
+	test_conn_ack(&c, test_write_until_probe(&c, sizeof test_data, 1));
+	(void)test_ack_old_packets(&c);
+	test_expect_mtu("packet growth", peer, "DONE", MTU, MTU, MTU);
+
+	expect_restart_to_two_packets(&c, MTU - TEST_HEADER, "packet growth");
 	utp_destroy(c.ctx);
 }
 
@@ -412,6 +457,10 @@ static void check_family(const struct test_peer *peer)
 	check_three_sack_near_floor(peer, 2);
 	check_three_sack_near_floor(peer, 1);
 	check_initial_window_tlp_loss(peer);
+	check_loss_at_one_packet(peer, 0);
+	check_loss_at_one_packet(peer, 1);
+	check_delay_exit_at_one_packet(peer);
+	check_packet_growth_after_timeout(peer);
 	check_uncut_loss_limits_next_cut(peer);
 	check_small_sndbuf(peer, 200, 200);
 	check_small_sndbuf(peer, 4, 10); // below MIN_WINDOW_SIZE (10)
@@ -420,7 +469,6 @@ static void check_family(const struct test_peer *peer)
 int main(void)
 {
 	(void)test_each_family(check_family);
-	check_loss_after_timeout_updates_cc_state();
 	check_tiny_mtu_min_window_floor();
 	return test_result();
 }

@@ -2065,8 +2065,12 @@ void UTPSocket::check_timeouts()
 					// window is already one packet, and halving that would end the next
 					// slow start after two. cur_window > 0, so there is an oldest packet.
 					if (cur_window > 0 && first_timeout) {
-						ssthresh = std::max<size_t>(cur_window / 2, 2 * size_t(packet_size));
+						ssthresh = cur_window / 2;
 					}
+					// In each case, keep it at two packets of the current size or more (RFC
+					// 5681, equation 4): with less, the first ACK ends slow start before the
+					// window doubles.
+					ssthresh = std::max<size_t>(ssthresh, 2 * size_t(packet_size));
 					if ((size_t)packet_size < max_window) {
 						++_stats.loss_cuts;
 						_stats.loss_cut_bytes += max_window - packet_size;
