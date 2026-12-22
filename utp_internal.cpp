@@ -1092,6 +1092,16 @@ struct UTPSocket {
 	// returns the max number of bytes of payload the uTP
 	// connection is allowed to send
 	size_t get_packet_size() const { return mtu_floor - get_header_size(); }
+	// The congestion window when the handshake completes: TCP's initial window (RFC 5681, 3.1), the
+	// most RFC 6817 allows LEDBAT. One packet if a SYN or a SYN-ACK was resent. The family's floor
+	// keeps the packets below the size, over 2190 bytes, for which TCP's window is two.
+	[[nodiscard]] size_t initial_window() const noexcept
+	{
+		constexpr size_t FOUR_PACKETS_MAX_SIZE = 1095;
+		const size_t packet_size = get_packet_size();
+		if (retransmit_count > 0) return packet_size;
+		return (packet_size <= FOUR_PACKETS_MAX_SIZE ? 4 : 3) * packet_size;
+	}
 };
 
 static void removeSocketFromAckList(UTPSocket *conn)
@@ -1459,8 +1469,8 @@ void UTPSocket::send_packet(OutgoingPacket *pkt)
 // packets after it to raise duplicate ACKs, so its loss is seen in a round
 // trip rather than at a timeout. A window that stays too small for that, out
 // of slow start or capped by the peer or UTP_SNDBUF, sends the probe when
-// nothing else is in flight: a timeout then blames the probe alone, without
-// a congestion response.
+// nothing else is in flight, once there is an RTT sample: a timeout then
+// blames the probe alone, without a congestion response.
 size_t UTPSocket::mtu_probe_size_for(const OutgoingPacket *pkt) const
 {
 	const PacketFormatV1 *p1 = (const PacketFormatV1*)pkt->data;
@@ -1509,7 +1519,8 @@ size_t UTPSocket::mtu_probe_size_wanted(size_t length, bool &lone) const
 	// duplicate ACKs
 	size_t const probe_window = (DUPLICATE_ACKS_BEFORE_RESEND + 1) * get_packet_size() + padding;
 	bool const window_stays_small = !slow_start || room < probe_window;
-	if (max_send() < probe_window && !window_stays_small) return 0;
+	// Before the first RTT sample, a timeout takes seconds to show a lone probe lost.
+	if (max_send() < probe_window && !(window_stays_small && got_rtt)) return 0;
 	// A lone probe must fit once the window drains: otherwise is_full()
 	// holds every new packet for a probe mtu_probe_size_for() never sends
 	if (max_send() < probe_size - get_header_size()) return 0;
@@ -3658,6 +3669,7 @@ size_t utp_process_incoming(UTPSocket *conn, const byte *packet, size_t len, boo
 		if (conn->state == CS_SYN_RECV && (pk_flags == ST_DATA
 			|| (pk_flags == ST_FIN && pk_ack_nr == ((conn->seq_nr - 1) & ACK_NR_MASK)))) {
 			conn->state = CS_CONNECTED;
+			conn->max_window = conn->initial_window();
 			// it counted the SYN-ACKs resent
 			conn->retransmit_count = 0;
 			conn->timeout_resent = false;
@@ -3668,6 +3680,7 @@ size_t utp_process_incoming(UTPSocket *conn, const byte *packet, size_t len, boo
 		// Outgoing connection completion
 		if (pk_flags == ST_STATE && conn->state == CS_SYN_SENT)	{
 			conn->state = CS_CONNECTED;
+			conn->max_window = conn->initial_window();
 			connected = true;
 
 		// We've sent a fin, and everything was ACKed (including the FIN),

@@ -176,18 +176,16 @@ static void check_dupacks_at_delay_floor(const struct test_peer *peer)
 	utp_destroy(c.ctx);
 }
 
-// Fresh connection starting at max_window == get_packet_size() with no prior
-// loss cuts: a tail loss probe's repair of the first packet calls
-// maybe_decay_win(), which ends slow start. The ACK then leaves the window at
-// 1 packet instead of doubling it (LEDBAT adds nothing either: is_full() held
-// back no write in the last second), and a full packet still goes out at once.
+// A tail loss probe repairs the first packet of a connection. maybe_decay_win() cuts the initial
+// window, less than 5 packets, to 2 and ends slow start. LEDBAT adds nothing either: is_full()
+// held back no write in the last second.
 static void check_initial_window_tlp_loss(const struct test_peer *peer)
 {
 	size_t const payload = full_payload(peer);
 	struct test_conn c = test_connected(peer, payload + TEST_HEADER, RTT_MS, SYN_SEQ);
 
 	test_expect(utp_write(c.s, test_data, payload) == (ssize_t)payload,
-		"initial 1-pkt %s: send first packet", peer->name);
+		"initial window %s: send first packet", peer->name);
 	uint16 const first = test_seq_of(test_sent);
 
 	// Advance past probe_timeout (2 * RTT_MS + 10 = 50 ms) while below MIN_RTO (250 ms)
@@ -196,14 +194,14 @@ static void check_initial_window_tlp_loss(const struct test_peer *peer)
 	test_now_ms += 100;
 	utp_check_timeouts(c.ctx);
 	test_expect(test_sent_count == before_probe + 1 && test_seq_of(test_sent) == first,
-		"initial 1-pkt %s: tail loss probe resends first packet", peer->name);
+		"initial window %s: tail loss probe resends first packet", peer->name);
 
 	test_now_ms += RTT_MS;
 	test_conn_ack(&c, first);
-	expect_window(&c, payload, "initial 1-pkt");
-	expect_cuts(&c, 0, 0, "initial 1-pkt");
+	expect_window(&c, 2 * payload, "initial window");
+	expect_cuts(&c, 1, (test_initial_packets(peer) - 2) * payload, "initial window");
 
-	(void)expect_full_packets(&c, 1, "initial 1-pkt");
+	(void)expect_full_packets(&c, 2, "initial window");
 	utp_destroy(c.ctx);
 }
 
@@ -274,15 +272,15 @@ static void check_loss_after_timeout_updates_cc_state(void)
 static void check_uncut_loss_limits_next_cut(const struct test_peer *peer)
 {
 	size_t const payload = full_payload(peer);
-	struct test_conn c = test_connected(peer, payload + TEST_HEADER, RTT_MS, SYN_SEQ);
+	struct test_conn c = conn_at_delay_floor(peer);
 
 	// Offer more than the window holds, so that LEDBAT grows it.
-	test_expect(utp_write(c.s, test_data, 2 * payload) == (ssize_t)payload,
-		"decay limit %s: fill the 1-packet window", peer->name);
-	uint16 const first = test_seq_of(test_sent);
+	uint16 first;
+	(void)test_conn_fill(&c, &first);
 	lose_by_dupacks(&c, first, RTT_MS, 1000, "decay limit, first loss");
+	expect_cuts(&c, 0, 0, "decay limit, first loss");
 	test_now_ms += RTT_MS;
-	test_conn_ack(&c, first);
+	test_conn_ack(&c, (uint16)(first + 1));
 	test_expect(test_max_window > (long)(2 * payload), "decay limit %s: max_window %ld grew past %zu",
 		peer->name, test_max_window, 2 * payload);
 

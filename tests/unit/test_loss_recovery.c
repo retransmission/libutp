@@ -14,21 +14,11 @@ static struct test_conn connect_with_rtt(void)
 	return c;
 }
 
-// 18 round trips of one packet, each ACKed a round trip later.
-static void grow_window(struct test_conn *c)
-{
-	for (unsigned i = 0; i < 18; ++i) {
-		test_expect(utp_write(c->s, test_data, DATA_SIZE) == DATA_SIZE, "grow the send window");
-		test_now_ms += RTT_MS;
-		test_conn_ack(c, test_seq_of(test_sent));
-	}
-}
-
 // A connection whose window has grown to `grown` bytes.
 static struct test_conn connect_grown(long *grown)
 {
 	struct test_conn c = connect_with_rtt();
-	grow_window(&c);
+	test_conn_grow(&c, 2);
 	*grown = test_max_window;
 	return c;
 }
@@ -94,10 +84,6 @@ static void check_selective_ack(void)
 static void check_spurious_timeout(int repeat_sack, int timeouts)
 {
 	struct test_conn c = connect_with_rtt();
-	if (repeat_sack) {
-		// Grow past three packets before leaving a gap and SACKing the tail.
-		grow_window(&c);
-	}
 	test_expect(utp_write(c.s, test_data, DATA_SIZE) == DATA_SIZE, "send first packet");
 	uint16 const first = test_seq_of(test_sent);
 	uint64 const first_sent_ms = test_now_ms;
@@ -171,9 +157,7 @@ static void check_probe_then_timeout(void)
 	ack.ack_nr = first;
 	ack.reply_micro = (uint32)((test_now_ms - probe_sent_ms) * 1000);
 	test_receive_pkt(c.ctx, c.peer, &ack);
-	// The timeout left one packet, and slow start doubles that on this ACK. grow_window() sends
-	// one packet per round trip, so slow start, which grows only while half the window is in
-	// flight, left it at a few packets. An undo would restore exactly that.
+	// The timeout left one packet, which this ACK grows. An undo would restore the grown window.
 	test_expect(test_max_window > 0 && test_max_window < grown,
 		"the ACK of the probe keeps the timeout: window %ld, %ld before", test_max_window, grown);
 	utp_destroy(c.ctx);
@@ -187,9 +171,6 @@ static void check_no_undo_after_two_resends(void)
 	long grown;
 	struct test_conn c = connect_grown(&grown);
 	uint16 first;
-	// Slow start leaves grow_window()'s window at a few packets: grow it until the fill sends the
-	// four packets the selective ACK names.
-	test_conn_grow(&c, 2);
 	(void)test_conn_fill(&c, &first);
 	test_now_ms += RTT_MS;
 	size_t const before = test_sent_count;
@@ -379,13 +360,13 @@ static void check_lost_burst(void)
 static size_t lost_window_size;
 static uint16 lose_grown_window(struct test_conn *c)
 {
-	test_conn_grow(c, 4);
-	// Slow start doubles the window each round: four leave it at 48 packets, so the window limits
-	// the flight. The halved window after the loss holds only part of it, and once a selective ACK
+	test_conn_grow(c, 3);
+	// Three rounds of slow start leave the window at 36 packets, so the window limits the
+	// flight. The halved window after the loss holds only part of it, and once a selective ACK
 	// of 28 packets drains it, it has room for the packets that ACK reports lost.
 	uint16 first, second;
 	size_t const n = test_conn_fill(c, &first) + test_conn_fill(c, &second);
-	test_expect(n > 40, "fill a window of more than 40 packets (%zu)", n);
+	test_expect(n > 33, "fill a window of more than 33 packets (%zu)", n);
 	lost_window_size = n;
 	size_t const before = test_sent_count;
 	test_now_ms += 100;
@@ -614,13 +595,8 @@ static void check_undo_keeps_rack_losses(void)
 static void check_rack_probe_loss(void)
 {
 	// The peer's window holds three packets, too few for a probe with followers: the probe goes
-	// alone. Two round trips of one packet first open our window for a packet after the probe.
+	// alone. Our initial window has room for a packet after it.
 	struct test_conn c = test_connected(&test_ipv4, 1000, RTT_MS, 0x9000);
-	for (int round = 0; round < 2; ++round) {
-		test_expect(utp_write(c.s, test_data, DATA_SIZE) == DATA_SIZE, "send one packet a round trip");
-		test_now_ms += RTT_MS;
-		test_conn_ack(&c, test_seq_of(test_sent));
-	}
 	test_peer_window = 3 * DATA_SIZE;
 	uint16 const probe = test_write_until_probe(&c, DATA_SIZE, 1);
 	long const before = test_max_window;
@@ -834,8 +810,7 @@ static void check_flush_after_timeout(void)
 	test_conn_ack(&c, tail);
 
 	// The timeout set ssthresh to two packets, as only one was in flight: the window grows
-	// linearly from there. Four rounds more bring it to the 48 packets lose_grown_window() fills
-	// on a new connection.
+	// linearly from there, and needs these rounds to hold what lose_grown_window() fills.
 	test_conn_grow(&c, 4);
 	uint16 const first = lose_grown_window(&c);
 	test_now_ms += RTT_MS;
@@ -995,8 +970,6 @@ static void check_probe_repair_other_resend(int first_resend_lost)
 {
 	long grown;
 	struct test_conn c = connect_grown(&grown);
-	// Slow start leaves grow_window()'s window at a few packets: grow it until it holds the five.
-	test_conn_grow(&c, 1);
 	test_expect(utp_write(c.s, test_data, 5 * DATA_SIZE) == 5 * DATA_SIZE, "send five packets");
 	uint16 const last = test_seq_of(test_sent);
 	uint16 const first = (uint16)(last - 4), before = (uint16)(first - 1);
@@ -1039,15 +1012,7 @@ static void check_resends_skip_lone_probe(void)
 {
 	enum { PAYLOAD = 1232 - HEADER };
 	struct test_conn c = test_connected(&test_ipv6, 1452, RTT_MS, 0x9000);
-	test_expect(utp_write(c.s, test_data, 1000) == 1000, "send RTT sample");
-	for (int i = 0; i < 2; ++i) {
-		uint16 grow;
-		test_now_ms += RTT_MS;
-		test_conn_ack(&c, test_seq_of(test_sent));
-		(void)test_conn_fill(&c, &grow);
-	}
-	test_now_ms += RTT_MS;
-	test_conn_ack(&c, test_seq_of(test_sent));
+	(void)test_conn_round_trip(&c, RTT_MS, 1000);
 	size_t const probes = test_dontfrag_count;
 	test_expect(utp_write(c.s, test_data, 4 * PAYLOAD) == 4 * PAYLOAD, "send the packets to lose");
 	uint16 const first = (uint16)(test_seq_of(test_sent) - 3);

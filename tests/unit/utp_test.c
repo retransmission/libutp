@@ -398,7 +398,7 @@ int test_common_size(int ipv6, int lo, int hi)
 
 int test_first_probe(int floor) { return floor == 1232 ? 1412 : 1252; }
 
-struct test_conn test_connected(const struct test_peer *peer, uint64 udp_mtu, uint64 rtt_ms, uint16 syn_seq)
+struct test_conn test_syn_sent(const struct test_peer *peer, uint64 udp_mtu, uint16 syn_seq)
 {
 	struct test_conn c;
 	memset(&c, 0, sizeof c);
@@ -413,8 +413,14 @@ struct test_conn test_connected(const struct test_peer *peer, uint64 udp_mtu, ui
 	// a STATE packet's seq_nr is the peer's next one, so its first DATA
 	// carries the SYN-ACK's seq_nr
 	c.peer_seq = 100;
+	return c;
+}
+
+struct test_conn test_connected(const struct test_peer *peer, uint64 udp_mtu, uint64 rtt_ms, uint16 syn_seq)
+{
+	struct test_conn c = test_syn_sent(peer, udp_mtu, syn_seq);
 	test_now_ms += rtt_ms;
-	test_conn_ack(&c, test_seq_of(c.syn));
+	test_conn_ack(&c, syn_seq);
 	return c;
 }
 
@@ -576,6 +582,11 @@ int test_family_floor(const struct test_peer *peer)
 	for (int i = 0; i < TEST_FAMILIES; i++)
 		if (test_families[i].peer == peer) return test_families[i].floor;
 	abort();
+}
+
+size_t test_initial_packets(const struct test_peer *peer)
+{
+	return peer == &test_ipv6 ? 3 : 4;
 }
 
 int test_each_family(void (*checks)(const struct test_peer *peer))

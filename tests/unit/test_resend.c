@@ -1,6 +1,6 @@
 #include "utp_test.h"
 
-enum { UDP_MTU = 1452, FLIGHT = 5 };
+enum { UDP_MTU = 576, FLIGHT = 5 }; // the IPv4 floor: no MTU probes
 
 struct flight {
 	struct test_conn c;

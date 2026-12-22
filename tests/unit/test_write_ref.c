@@ -217,7 +217,7 @@ static void check_resends(void)
 
 static void check_write_modes(void)
 {
-	// one packet: the start window holds one
+	// less than a packet
 	enum { N = 500 };
 	struct utp_iovec iov = { stream, N };
 
@@ -254,7 +254,6 @@ static void check_write_modes(void)
 	struct utp_iovec rest = { stream + acked, (size_t)(N - acked) };
 	test_expect(utp_write_ref_copy(sock, &rest, 1) == 0, "modes: utp_write_ref_copy() takes the rest");
 	test_expect(utp_getsockopt(sock, UTP_WRITE_REF) == 0, "modes: the socket copies after utp_write_ref_copy()");
-	ack_all(); // the start window holds only the first write
 	ssize_t const after = utp_write(sock, stream + N, N);
 	test_expect(after == N, "modes: utp_write() takes bytes after the copy (%zd)", after);
 	drain();

@@ -120,6 +120,9 @@ enum { TEST_FAMILIES = 3 };
 extern const struct test_family test_families[TEST_FAMILIES];
 // The floor test_families gives `peer`.
 int test_family_floor(const struct test_peer *peer);
+// The packets of a first flight at that floor (RFC 5681, 3.1): 3 of more than 1095 bytes for
+// test_ipv6, 4 otherwise.
+size_t test_initial_packets(const struct test_peer *peer);
 
 // The IP and UDP headers of a datagram to `peer`: 28 bytes, 48 for test_ipv6.
 int test_ip_overhead(const struct test_peer *peer);
@@ -191,9 +194,10 @@ struct test_conn {
 };
 
 
-// A connection libutp opened to `peer`, on a context with test_track(): its
-// SYN has seq_nr `syn_seq` and receive id syn_seq - 1, and `rtt_ms` later
-// the peer's SYN-ACK (seq_nr 100) acks it.
+// A connection libutp opens to `peer`, on a context with test_track(): its
+// SYN has seq_nr `syn_seq` and receive id syn_seq - 1.
+struct test_conn test_syn_sent(const struct test_peer *peer, uint64 udp_mtu, uint16 syn_seq);
+// The same, and `rtt_ms` later the peer's SYN-ACK (seq_nr 100) acks it.
 struct test_conn test_connected(const struct test_peer *peer, uint64 udp_mtu, uint64 rtt_ms, uint16 syn_seq);
 
 // A connection `peer` opened to libutp, on a context with test_track() and

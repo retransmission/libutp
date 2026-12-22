@@ -501,7 +501,7 @@ static void check_rack_flushed_resend_ignores_pre_cut_sack(const struct test_pee
 static void check_empty_sack_resends_lost_oldest_resend(const struct test_peer *peer)
 {
 	struct test_conn c = test_connected(peer, (uint64)test_family_floor(peer), 10, SYN_SEQ);
-	test_conn_grow(&c, 6);
+	test_conn_grow(&c, 5);
 
 	uint16 const first = send_full(&c, 35);
 	uint16 const before = (uint16)(first - 1);
@@ -535,7 +535,7 @@ static void check_empty_sack_resends_lost_oldest_resend(const struct test_peer *
 static void check_old_empty_sacks_without_timestamps(const struct test_peer *peer, uint32 reply_micro)
 {
 	struct test_conn c = test_connected(peer, (uint64)test_family_floor(peer), 50, SYN_SEQ);
-	test_conn_grow(&c, 6);
+	test_conn_grow(&c, 5);
 	uint16 const first = send_full(&c, 40);
 	struct test_pkt p = sack_pkt(&c, (uint16)(first - 1), 0);
 	p.tv_usec = 0;
@@ -562,7 +562,7 @@ static void check_old_empty_sacks_without_timestamps(const struct test_peer *pee
 static void check_empty_sacks_need_packets_past_mask(const struct test_peer *peer)
 {
 	struct test_conn c = test_connected(peer, (uint64)test_family_floor(peer), 10, SYN_SEQ);
-	test_conn_grow(&c, 6);
+	test_conn_grow(&c, 5);
 	uint16 const first = send_full(&c, 32); // the oldest, the 30 the mask reports on, and one more
 	test_now_ms += 10;
 	size_t const sent = test_sent_count;
@@ -819,7 +819,7 @@ static void check_sacks_sent_before_resend(const struct test_peer *peer)
 static void check_empty_and_set_sacks_count_together(const struct test_peer *peer)
 {
 	struct test_conn c = test_connected(peer, (uint64)test_family_floor(peer), 20, SYN_SEQ);
-	test_conn_grow(&c, 6);
+	test_conn_grow(&c, 5);
 	uint16 const first = send_full(&c, 34);
 	uint16 const before = (uint16)(first - 1);
 
