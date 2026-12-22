@@ -145,6 +145,25 @@ static void check_keepalive_sack(const struct test_peer *peer)
 	}
 }
 
+// DATA arrives after 29 s without a send, and the timer runs before the
+// application asks for the deferred ACKs: the ACK goes out in place of the
+// keepalive, which would ack one packet less.
+static void check_keepalive_with_ack_due(const struct test_peer *peer)
+{
+	struct test_conn c = test_accept(peer, ID, 1000);
+	test_send_seq(&c, 1001, 10);
+	(void)test_flush_ack(&c);
+	test_now_ms += 29000;
+	test_send_seq(&c, 1002, 10);
+	size_t const before = test_sent_count;
+	utp_check_timeouts(c.ctx);
+	(void)test_flush_ack(&c);
+	test_expect(test_sent_count == before + 1 && test_ack_of(test_sent) == 1002,
+		"keepalive with an ACK due %s: %zu packets, ack_nr %u, want 1 packet with 1002", peer->name,
+		test_sent_count - before, test_ack_of(test_sent));
+	utp_destroy(c.ctx);
+}
+
 // libutp's own DATA carries ack_nr, so it replaces a scheduled ACK. Not while
 // packets are held past a hole: DATA has no selective ACK, and without the
 // STATE the peer would not learn which packets to resend.
@@ -313,6 +332,7 @@ static void check_all(const struct test_peer *peer)
 	check_out_of_order(peer);
 	check_sack_length(peer);
 	check_keepalive_sack(peer);
+	check_keepalive_with_ack_due(peer);
 	check_sack_after_data(peer);
 	check_data_past_eof_before_fin(peer);
 	check_duplicates(peer);

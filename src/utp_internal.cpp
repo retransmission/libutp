@@ -1299,6 +1299,12 @@ void UTPSocket::send_ack()
 
 void UTPSocket::send_keep_alive()
 {
+	// A due ACK does the job of the keepalive too, and the peer needs its ack_nr.
+	if (ida != -1) {
+		send_ack();
+		return;
+	}
+
 	const uint16 ack = ack_nr - 1;
 
 	#if UTP_DEBUG_LOGGING
@@ -5044,11 +5050,9 @@ int utp_process_icmp(utp_context *ctx, const utp_icmp_report *r)
 	conn->log(UTP_LOG_NORMAL, "ICMP %s%u/%u about seq_nr:%u: %s", (r->flags & UTP_ICMP_V6) ? "v6 " : "", r->type,
 		r->code, (uint)(uint16)pf->seq_nr, what);
 
-	// A due ACK asks too and is no duplicate: send it in place of the keep-alive
 	if (ask) {
 		utp_update_clock(ctx, conn);
-		if (conn->ida != -1) conn->send_ack();
-		else conn->send_keep_alive();
+		conn->send_keep_alive();
 	}
 	if (!in_flight) return 1;
 	if (kind == ICMP_TOO_BIG)
