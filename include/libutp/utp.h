@@ -254,6 +254,8 @@ typedef struct {
 
 // Public Functions
 utp_context*	utp_init						(int version);
+// Not from a callback: it frees the context and its sockets, which libutp still uses after the
+// callback returns.
 void			utp_destroy						(utp_context *ctx);
 void			utp_set_callback				(utp_context *ctx, int callback_name, utp_callback_t *proc);
 // A UTP_GET_UDP_MTU callback: where the system tells it, the MTU of the
@@ -287,6 +289,8 @@ int				utp_process_icmp_error			(utp_context *ctx, const byte *buffer, size_t le
 // next_hop_mtu: the MTU an ICMP "fragmentation needed" or ICMPv6 "packet too big" reports, an IP size
 int				utp_process_icmp_fragmentation	(utp_context *ctx, const byte *buffer, size_t len, const struct sockaddr *to, socklen_t tolen, uint16 next_hop_mtu);
 int				utp_process_icmp				(utp_context *ctx, const utp_icmp_report *report);
+// Not from a callback: it frees closed sockets, which libutp may still use after the callback
+// returns.
 void			utp_check_timeouts				(utp_context *ctx);
 void			utp_issue_deferred_acks			(utp_context *ctx);
 // Until utp_context_clear_time(), libutp takes now_ms and now_us as the current time instead of
