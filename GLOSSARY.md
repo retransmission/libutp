@@ -73,8 +73,18 @@ The bytes a receiver can still take. Each packet advertises it. The sender's
 copy of the peer's value is **peer window** (max_window_user).
 
 **Zero window**:
-A receive window of 0. The sender then waits, and after a time tries one
-packet.
+A receive window of 0. The sender then waits for it to open, or for the time
+of a window probe.
+
+**Window probe**:
+What a sender with data to send sends behind a peer window too small for a full
+packet, in case the ACK that opened the window was lost. It is due 15 s after the
+latest of these: the window became too small, a packet was acked, or the peer
+advertised 0. Behind a small window it is a new packet cut to fit. Behind a zero
+window it is an ACK and a copy of the last packet acked, with one byte in place
+of the payload: the peer drops the copy and acks it again. Without an answer, it
+goes out again with the backoff of the RTO. The first data of the side that
+connects is one new byte instead: until then the peer may be half open.
 
 **LEDBAT**:
 Congestion control that keeps the queueing delay that a connection adds

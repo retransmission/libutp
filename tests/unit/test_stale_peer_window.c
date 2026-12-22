@@ -62,8 +62,8 @@ static void stale_data_packet(void)
 }
 
 // A keepalive acks one packet less than the peer has (send_keep_alive()).
-// When the ACK that opened the peer's window was lost, it is the only
-// packet that tells us: the peer does not advertise the window again.
+// When the ACK that opened the peer's window was lost and the application does
+// not write, so that no window probe goes out, only the keepalive tells us.
 static void keepalive_reopens_window(void)
 {
 	struct test_conn c = connected();
@@ -71,7 +71,7 @@ static void keepalive_reopens_window(void)
 	test_expect(utp_write(c.s, test_data, DATA_SIZE) == DATA_SIZE, "the first packet goes out");
 	uint16 const last = test_seq_of(test_sent);
 	// The peer's buffer is full: it acks all we sent, with room for less
-	// than one packet. A non-zero window starts no zero-window timer.
+	// than one packet.
 	receive_window(&c, last, 100);
 	size_t const before = test_sent_count;
 	test_expect(utp_write(c.s, test_data, DATA_SIZE) == 0 && test_sent_count == before,

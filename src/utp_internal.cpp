@@ -60,7 +60,7 @@
 // Lower bound of the retransmission timeout, in ms. TCP's is 200 ms (RFC 6298 allows it); the
 // margin covers an ACK held until the end of the peer's receive batch.
 #define MIN_RTO 250
-// A connection is reset after 4 consecutive timeouts, but not before the backed-off timeout has
+// A connection is reset after 4 unanswered resends, but not before the backed-off timeout has
 // reached this many ms: about 31 s without an ACK, however low the RTO is.
 #define MIN_GIVE_UP_TIMEOUT 16000
 // An idle connection's window decays at a timeout only after this many ms without an ACK: the old
@@ -146,6 +146,9 @@ static const uint16 MTU_COMMON_SIZES[] = {
 #define RST_INFO_LIMIT 1000
 // 29 seconds determined from measuring many home NAT devices
 #define KEEPALIVE_INTERVAL 29000
+// How long (ms) a peer window too small for a full packet holds new packets before one window
+// probe goes out: the ACK that opened the window may be lost.
+#define WINDOW_PROBE_DELAY 15000
 // How much older (µs) a peer's ACK with the same ack_nr may be and still count as one the
 // network reordered. Far longer than two ACKs sent close together get swapped by; far shorter
 // than the 71.6 minutes after which the 32-bit timestamp wraps and a newer one looks older.
@@ -763,8 +766,11 @@ struct UTPSocket {
 	uint retransmit_timeout;
 	// The RTO timer will timeout here.
 	uint64 rto_timeout;
-	// When the window size is set to zero, start this timer. It will send a new packet every 30secs.
+	// When a window probe is due, unless the peer acks a packet, advertises a window of 0, or opens
+	// its window and closes it again before
 	uint64 zerowindow_time;
+	// Probes of a window of 0 sent since the peer last advertised it
+	byte window_probes;
 
 	// Connection IDs are 16 bits, as on the wire. The two IDs of a
 	// connection are one apart, so they can be 0xffff and 0.
@@ -1074,16 +1080,25 @@ struct UTPSocket {
 
 	void send_keep_alive();
 
+	void send_window_probe();
+
 	static void send_rst(utp_context *ctx,
 						 const PackedSockAddr &addr, uint32 conn_id_send,
 						 uint16 ack_nr, uint16 seq_nr);
 
 	void send_packet(OutgoingPacket *pkt);
 
+	// Whether to give up on a peer that answered neither a packet nor the `resends` copies after
+	// it, the last of which waited `timeout` ms.
+	[[nodiscard]] static constexpr bool gives_up(const uint resends, const uint timeout) noexcept
+	{
+		return resends >= 4 && timeout >= MIN_GIVE_UP_TIMEOUT;
+	}
+	// Whether the window has no room for `bytes` of payload.
 	// `resend`: the packet to send is a resend, which never waits for a lone MTU probe
-	bool is_full(int bytes, bool resend = false);
+	bool is_full(size_t bytes, bool resend = false);
 	// Whether a write must wait: the window is full, or MAX_FLIGHT_PACKETS are queued
-	[[nodiscard]] bool is_write_full(int bytes = -1);
+	[[nodiscard]] bool is_write_full(size_t bytes);
 	// Mark the socket writable if a write need not wait any more
 	void notify_writable();
 	// the most bytes in flight: the congestion window, the peer's receive
@@ -1122,6 +1137,34 @@ struct UTPSocket {
 	// returns the max number of bytes of payload the uTP
 	// connection is allowed to send
 	size_t get_packet_size() const { return mtu_floor - get_header_size(); }
+	// The application's clock may be a 32-bit counter, and wrap (utp_clock_floor()).
+	[[nodiscard]] bool window_probe_due() const noexcept
+	{
+		return (int)(ctx->current_ms - zerowindow_time) >= 0;
+	}
+	// The most payload of a new packet. A peer window below a full packet holds new packets, so
+	// that they do not shrink to each small opening (RFC 9293, 3.8.6.2.1), until a window probe
+	// is due: a packet that fits the window. Only with no packet before it, which would take some
+	// of the window.
+	[[nodiscard]] size_t new_packet_size() const noexcept
+	{
+		const size_t packet_size = get_packet_size();
+		return cur_window_packets == 0 && max_window_user > 0 && window_probe_due()
+			? std::min(packet_size, max_window_user) : packet_size;
+	}
+	// Whether the peer may still be half open: it accepted this connection, and we have written no
+	// data. A copy of the SYN's number does not complete the connection (BEP 29: CS_SYN_RECV).
+	[[nodiscard]] bool peer_half_open() const noexcept
+	{
+		return write_offset == 0 && conn_id_send == (uint16)(conn_id_recv + 1);
+	}
+	// The payload of the last packet while it waits to go out: the next write joins it if it has room.
+	[[nodiscard]] size_t unsent_payload() const noexcept
+	{
+		const OutgoingPacket *const pkt = cur_window_packets > 0
+			? (const OutgoingPacket*)outbuf.get(seq_nr - 1) : NULL;
+		return pkt != NULL && pkt->transmissions == 0 ? pkt->payload : 0;
+	}
 	// The congestion window when the handshake completes: TCP's initial window (RFC 5681, 3.1), the
 	// most RFC 6817 allows LEDBAT. One packet if a SYN or a SYN-ACK was resent. The family's floor
 	// keeps the packets below the size, over 2190 bytes, for which TCP's window is two.
@@ -1327,6 +1370,36 @@ void UTPSocket::send_keep_alive()
 	#endif
 
 	send_state(ack);
+}
+
+// Ask the peer for its window, with nothing in flight: a copy of the last packet it acked, with
+// one byte in place of the payload (BEP 29: ST_DATA always has one). The peer drops the byte as a
+// duplicate, and its ACK carries the window. A new byte would be past the window: a peer that
+// drops it never acks it, and the timeouts would end a connection whose peer is alive.
+// An ACK goes first: a libutp peer reads no ack_nr or window from a duplicate, and an ICMP error
+// about one counts as late (icmp_in_flight()).
+void UTPSocket::send_window_probe()
+{
+	assert(cur_window_packets == 0);
+
+	send_ack();
+	// A callback of the ACK's may have queued a packet: seq_nr - 1 is then not an acked one, and
+	// the peer would take the byte for data.
+	if (cur_window_packets > 0) return;
+
+	byte packet[sizeof(PacketFormatV1) + 1] = {};
+	PacketFormatV1 *const p1 = (PacketFormatV1*)packet;
+	p1->set_version_and_type(1, ST_DATA);
+	p1->connid = conn_id_send;
+	p1->windowsize = (uint32)last_rcv_win;
+	p1->seq_nr = (uint16)(seq_nr - 1);
+	p1->ack_nr = ack_nr;
+
+	#if UTP_DEBUG_LOGGING
+	log(UTP_LOG_DEBUG, "Sending window probe %u [%u]", (uint)window_probes, conn_id_send);
+	#endif
+
+	send_data(packet, sizeof(packet), ack_overhead);
 }
 
 void UTPSocket::send_rst(utp_context *ctx,
@@ -1560,11 +1633,9 @@ size_t UTPSocket::mtu_probe_size_wanted(size_t length, bool &lone) const
 	return probe_size;
 }
 
-bool UTPSocket::is_full(int bytes, bool resend)
+bool UTPSocket::is_full(size_t bytes, const bool resend)
 {
-	size_t packet_size = get_packet_size();
-	if (bytes < 0) bytes = packet_size;
-	else if (bytes > (int)packet_size) bytes = (int)packet_size;
+	bytes = std::min(bytes, get_packet_size());
 	size_t const max_send = this->max_send();
 
 	#if UTP_DEBUG_LOGGING
@@ -1602,7 +1673,7 @@ bool UTPSocket::is_full(int bytes, bool resend)
 	return false;
 }
 
-bool UTPSocket::is_write_full(int const bytes)
+bool UTPSocket::is_write_full(size_t const bytes)
 {
 	if (cur_window_packets < MAX_FLIGHT_PACKETS) return is_full(bytes);
 
@@ -1617,7 +1688,7 @@ bool UTPSocket::is_write_full(int const bytes)
 
 void UTPSocket::notify_writable()
 {
-	if (state == CS_CONNECTED_FULL && !is_write_full()) {
+	if (state == CS_CONNECTED_FULL && !is_write_full(new_packet_size())) {
 		state = CS_CONNECTED;
 		#if UTP_DEBUG_LOGGING
 		log(UTP_LOG_DEBUG, "Socket writable. max_window:%u cur_window:%u packet_size:%u",
@@ -1663,11 +1734,13 @@ bool UTPSocket::flush_packets()
 			if (flush_from == i) flush_from = i + 1;
 			continue;
 		}
-		// have we run out of quota? With nothing in flight, one resend goes out even past the
-		// window: the peer's window may stay under one packet, and in CS_GOT_FIN no timeout
-		// resends.
+		// have we run out of quota? Each packet waits for the room of a full one, until a window
+		// probe is due: then one that fits the window goes. With nothing in flight, one resend
+		// goes out even past the window: the peer's window may stay under one packet, and in
+		// CS_GOT_FIN no timeout resends.
 		const bool resend = pkt->transmissions > 0;
-		if (is_full(-1, resend) && !(resend && cur_window == 0)) return true;
+		const size_t room = window_probe_due() ? pkt->payload : packet_size;
+		if (is_full(room, resend) && !(resend && cur_window == 0)) return true;
 
 		// Nagle check
 		// don't send the last packet if we have one packet in-flight
@@ -1962,9 +2035,23 @@ void UTPSocket::check_timeouts()
 	case CS_CONNECTED_FULL:
 	case CS_CONNECTED: {
 
-		// Reset max window...
-		if ((int)(ctx->current_ms - zerowindow_time) >= 0 && max_window_user == 0) {
-			max_window_user = PACKET_SIZE;
+		// No data fits a window of 0: while a write waits for it to open, ask the peer for it.
+		// Without an answer, ask again, and give up, when the timeouts below would for a packet.
+		if (state == CS_CONNECTED_FULL && max_window_user == 0 && cur_window_packets == 0
+			&& window_probe_due()) {
+			if (window_probes > 0 && gives_up(window_probes - 1U, rto << (window_probes - 1U))) {
+				abort_connection(icmp_error >= 0 ? icmp_error : (int)UTP_ETIMEDOUT);
+				return;
+			}
+			if (peer_half_open()) {
+				// A half-open peer gives up after a while: one new byte goes past its window.
+				max_window_user = 1;
+			} else {
+				send_window_probe();
+				const uint answer_timeout = rto << window_probes;
+				zerowindow_time = ctx->current_ms + answer_timeout;
+				++window_probes;
+			}
 		}
 
 		// Tail loss probe. The peer ACKs what arrives, so two round trips without an ACK for
@@ -1983,9 +2070,8 @@ void UTPSocket::check_timeouts()
 		const uint probe_timeout = 2U * rtt_ms() + 10U;
 		const bool rto_due = (int)(ctx->current_ms - rto_timeout) >= 0 && rto_timeout > 0;
 		const uint16 oldest = (seq_nr - cur_window_packets) & ACK_NR_MASK;
-		// Not while the peer's window is closed: it holds back on purpose, and the zero-window
-		// timer reopens it. Not while the oldest packet is the MTU probe: its ACK may only be
-		// late, and the timeout judges its size, as before.
+		// Not while the peer's window is closed: it holds back on purpose. Not while the oldest
+		// packet is the MTU probe: its ACK may only be late, and the timeout judges its size.
 		if (cur_window_packets > 0 && !probe_sent && !timeout_resent && got_rtt && state != CS_FIN_SENT
 			&& max_window_user > 0 && (mtu_probe == NULL || outbuf.get(oldest) != mtu_probe)
 			&& (rto_due || (int)(ctx->current_ms - last_acked) >= (int)probe_timeout)) {
@@ -2029,12 +2115,9 @@ void UTPSocket::check_timeouts()
 			// Increase RTO
 			const uint new_timeout = ignore_loss ? retransmit_timeout : retransmit_timeout * 2;
 
-			// We initiated the connection but the other side failed to respond before the rto
-			if ((retransmit_count >= 4 && retransmit_timeout >= MIN_GIVE_UP_TIMEOUT)
+			// A SYN gets only 2 resends.
+			if (gives_up(retransmit_count, retransmit_timeout)
 				|| (state == CS_SYN_SENT && retransmit_count >= 2)) {
-				// 4 consecutive transmissions have timed out, the last after at least
-				// MIN_GIVE_UP_TIMEOUT. Kill it. If we haven't even connected yet, give up
-				// after only 2 consecutive failed transmissions.
 				abort_connection(icmp_error >= 0 ? icmp_error : (int)UTP_ETIMEDOUT);
 				return;
 			}
@@ -3719,16 +3802,18 @@ size_t utp_process_incoming(UTPSocket *conn, const byte *packet, size_t len, boo
 			: !overtaken && !wrapping_compare_less(pk_seq_nr, conn->window_seq_nr, SEQ_NR_MASK)
 				&& (pk_seq_nr != conn->window_seq_nr || newer_ack);
 		if (current) {
+			// The window probe is due this long after the window falls below a full packet. An ACK
+			// of a packet puts it off whatever the window: ack_packet() below may raise the packet
+			// size above it. A small window that repeats does not: a peer that sends it with data
+			// of its own would hold ours for good.
+			if (acks > 0 || pf1->windowsize == 0 || conn->max_window_user >= conn->get_packet_size())
+				conn->zerowindow_time = conn->ctx->current_ms + WINDOW_PROBE_DELAY;
+			conn->window_probes = 0;
 			conn->max_window_user = pf1->windowsize;
 			conn->window_seq_nr = pk_seq_nr;
 			if (!keepalive)
 				conn->window_ack_nr = pk_ack_nr;
 			conn->window_usec = pk_usec;
-
-			// A zero window starts a timer that reopens it to one packet (PACKET_SIZE)
-			// after 15 seconds, so the sender probes whether it has opened.
-			if (conn->max_window_user == 0)
-				conn->zerowindow_time = conn->ctx->current_ms + 15000;
 		}
 
 		// Respond to connect message
@@ -4333,6 +4418,7 @@ utp_socket*	utp_create_socket(utp_context *ctx)
 	conn->retransmit_timeout	= 0;
 	conn->rto_timeout			= 0;
 	conn->zerowindow_time		= 0;
+	conn->window_probes			= 0;
 	conn->average_delay			= 0;
 	conn->current_delay_samples	= 0;
 	conn->cur_window			= 0;
@@ -5221,9 +5307,13 @@ static ssize_t write_bytes(utp_socket *conn, struct utp_iovec *iovec, size_t num
 	utp_update_clock(conn->ctx, conn);
 
 	// don't send unless it will all fit in the window
-	size_t packet_size = conn->get_packet_size();
+	size_t packet_size = conn->new_packet_size();
 	size_t num_to_send = std::min(bytes, packet_size);
-	while (!conn->is_write_full(num_to_send)) {
+	// Behind a peer window below a full packet, count the bytes that wait too: is_write_full() does
+	// not, and the packet they are in would outgrow the window.
+	while (!conn->is_write_full(num_to_send)
+		&& (conn->max_window_user >= packet_size
+			|| conn->cur_window + conn->unsent_payload() + num_to_send <= conn->max_window_user)) {
 		// Send an outgoing packet.
 		// Also add it to the outgoing of packets that have been sent but not ACKed.
 
@@ -5257,7 +5347,7 @@ static ssize_t write_bytes(utp_socket *conn, struct utp_iovec *iovec, size_t num
 		// After a close, the next packet written would take the place of the queued FIN.
 		if (conn->state != CS_CONNECTED) return sent;
 		// sending them may have lowered the floor (mtu_reset())
-		packet_size = conn->get_packet_size();
+		packet_size = conn->new_packet_size();
 		num_to_send = std::min(bytes, packet_size);
 
 		if (num_to_send == 0) {
@@ -5268,7 +5358,7 @@ static ssize_t write_bytes(utp_socket *conn, struct utp_iovec *iovec, size_t num
 		}
 	}
 
-	bool full = conn->is_write_full();
+	bool full = conn->is_write_full(packet_size);
 	if (full) {
 		// mark the socket as not being writable.
 		conn->state = CS_CONNECTED_FULL;

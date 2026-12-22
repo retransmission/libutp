@@ -3,7 +3,7 @@
  * order, within the send limit, also when a UTP_SENDTO callback lowers
  * UTP_SNDBUF in the middle of a run of packets, when a write fills a
  * partial packet that Nagle holds, when a run reaches the most packets in
- * flight, and when as many wait for the peer's window; after a timeout,
+ * flight, and when as many wait for room in UTP_SNDBUF; after a timeout,
  * every lost packet goes out again.
  */
 #include "utp_test.h"
@@ -335,8 +335,9 @@ static void check_full_flight(void)
 	utp_destroy(ctx);
 }
 
-// The peer's window has room for a small write, but not for a full packet: MAX_FLIGHT packets are
-// written and none is sent. They are not in flight, so they go out as soon as the window opens.
+// UTP_SNDBUF has room for a small write, but not for a full packet: MAX_FLIGHT packets are
+// written and none is sent. They are not in flight, so they go out as soon as there is room.
+// Not a small peer window: a write counts the bytes that wait behind one.
 static void check_full_unsent_queue(void)
 {
 	utp_context *ctx;
@@ -350,20 +351,19 @@ static void check_full_unsent_queue(void)
 		test_conn_ack(&conn, acked);
 	}
 
-	uint32 const open_window = test_peer_window;
-	test_peer_window = 300;
-	test_conn_ack(&conn, acked);
+	int const sndbuf = utp_getsockopt(s, UTP_SNDBUF);
+	utp_setsockopt(s, UTP_SNDBUF, 300);
 	size_t const sent_before = payload_sent;
 	while (write_stream_bytes(s, 100) > 0) {
 	}
 	test_expect(payload_sent == sent_before && stream_written - sent_before > (MAX_FLIGHT - 1) * packet,
 		"unsent queue: %zu bytes wait, %zu sent", stream_written - payload_sent, payload_sent - sent_before);
 
-	test_peer_window = open_window;
+	utp_setsockopt(s, UTP_SNDBUF, sndbuf);
 	test_conn_ack(&conn, acked);
 	// Nagle holds the last packet, which is not full, while others are in flight
 	test_expect((uint16)(last_seq - acked) == MAX_FLIGHT - 1,
-		"unsent queue: %u packets go out when the window opens", (uint16)(last_seq - acked));
+		"unsent queue: %u packets go out when there is room", (uint16)(last_seq - acked));
 	ack_all();
 	test_expect(payload_sent == stream_written,
 		"unsent queue: %zu bytes sent for %zu accepted", payload_sent, stream_written);

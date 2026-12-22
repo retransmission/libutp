@@ -141,6 +141,34 @@ static void check_hard_on_ack(const struct test_peer *peer)
 	utp_destroy(c.ctx);
 }
 
+// A connection with a window of 0, a write that waits, and a report `r` on each
+// packet of the window probe.
+static struct test_conn window_probe_reported(const struct test_peer *peer, struct icmp_report r)
+{
+	struct test_conn c = test_connected(peer, 1452, 0, 1000);
+	(void)utp_write(c.s, test_data, 1);
+	test_peer_window = 0;
+	test_conn_ack(&c, test_seq_of(test_sent));
+	test_expect(utp_write(c.s, test_data, 1) == 0, "window probe %s: a write waits", peer->name);
+	size_t const first = test_sent_count;
+	test_now_ms += 15000;
+	utp_check_timeouts(c.ctx);
+	size_t const end = test_sent_count;
+	test_expect(end > first, "window probe %s: it goes out", peer->name);
+	for (size_t i = first; i < end; i++) report(c.ctx, peer, test_sent_nth(i)->head, r, 0);
+	return c;
+}
+
+// The peer's port closes while its window is 0: the reports on a window probe
+// end the connection.
+static void check_hard_on_window_probe(const struct test_peer *peer)
+{
+	struct test_conn c = window_probe_reported(peer, port_unreachable(peer));
+	test_expect(test_error == UTP_ECONNRESET, "hard on window probe %s: error %d, want ECONNRESET",
+		peer->name, test_error);
+	utp_destroy(c.ctx);
+}
+
 // A receiving connection; its first ACK, two behind the latest, goes to `ack`.
 static struct test_conn older_ack(const struct test_peer *peer, byte *ack)
 {
@@ -578,6 +606,17 @@ static void check_open_timeout(const struct test_peer *peer, int peer_sends)
 	utp_destroy(c.ctx);
 }
 
+// Host unreachable for a window probe, and no answer to the ones after it.
+static void check_window_probe_timeout(const struct test_peer *peer)
+{
+	struct test_conn c = window_probe_reported(peer, host_unreachable(peer));
+	time_out(c.ctx);
+	test_expect(test_error == UTP_EHOSTUNREACH,
+		"window probe timeout %s: error %d, want UTP_EHOSTUNREACH",
+		peer->name, test_error);
+	utp_destroy(c.ctx);
+}
+
 static void check_soft_error(const struct test_peer *peer)
 {
 	check_connect_timeout(peer, "host unreachable", host_unreachable(peer), 0, UTP_EHOSTUNREACH);
@@ -586,6 +625,7 @@ static void check_soft_error(const struct test_peer *peer)
 	check_router_timeout(peer);
 	check_open_timeout(peer, 0);
 	check_open_timeout(peer, 1);
+	check_window_probe_timeout(peer);
 }
 
 // utp_process_icmp_error() resets on any report about a packet in flight.
@@ -669,6 +709,7 @@ static void checks(const struct test_peer *peer)
 {
 	check_hard(peer);
 	check_hard_on_ack(peer);
+	check_hard_on_window_probe(peer);
 	check_stale_ack(peer);
 	check_hard_on_older_ack(peer);
 	check_hard_on_older_ack_with_ack_due(peer);
