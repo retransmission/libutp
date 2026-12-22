@@ -138,6 +138,75 @@ static void check_round_trip_rises(void)
 	utp_destroy(c.ctx);
 }
 
+// The peer misses two packets of a flight, and acks at most the 30 packets past the first: it sends
+// a 4-byte selective ACK, as an older libutp does. The rest wait at the peer for the resends, which
+// take 5 s each. Their late ACK gives no RTT sample, whether by ack_nr or by the selective ACK. The
+// next packets give samples again.
+static void check_held_packets(void)
+{
+	enum { FLIGHT = 80, REPORTED = 30, AFTER_SECOND = 20, RTT_MS = 20, HELD_MS = 5000 };
+	struct test_conn c = test_connected(&test_ipv4, 576, RTT_MS, 0x1001);
+	uint16 first = 0;
+	size_t sent = 0;
+	for (int round = 0; round < 50; round++) {
+		sent = test_conn_fill(&c, &first);
+		if (sent >= FLIGHT) break;
+		test_now_ms += RTT_MS;
+		test_conn_ack(&c, test_seq_of(test_sent));
+	}
+	test_expect(sent >= FLIGHT, "held packets: a flight of %d, got %zu", (int)FLIGHT, sent);
+	uint16 const last = test_seq_of(test_sent);
+	uint16 const second = (uint16)(last - AFTER_SECOND);
+
+	test_now_ms += RTT_MS;
+	test_conn_sack(&c, (uint16)(first - 1), (1u << REPORTED) - 1);
+	long const rtt = rtt_of(c.s);
+	test_expect(rtt == RTT_MS * 1000, "held packets: %d ms before the loss, got %ld us",
+		(int)RTT_MS, rtt);
+
+	// The resend of `first` arrives
+	test_now_ms += HELD_MS;
+	test_conn_sack(&c, (uint16)(second - 1), (1u << AFTER_SECOND) - 1);
+	test_expect(rtt_of(c.s) == rtt, "held packets: the late ACK leaves the RTT at %ld us, got %ld",
+		rtt, rtt_of(c.s));
+
+	// The resend of `second` arrives
+	test_now_ms += HELD_MS;
+	test_conn_ack(&c, last);
+	test_expect(rtt_of(c.s) == rtt, "held packets: the last ACK leaves the RTT at %ld us, got %ld",
+		rtt, rtt_of(c.s));
+
+	round_trip(&c, 2 * RTT_MS * 1000);
+	test_expect(rtt_of(c.s) > rtt, "held packets: the next packets give samples, got %ld us",
+		rtt_of(c.s));
+	utp_destroy(c.ctx);
+}
+
+// A round trip longer than the timeout: the oldest packet goes out again, and then the ACK of the
+// first copies comes. The peer held nothing, so the packets sent once give RTT samples.
+static void check_late_ack_of_first_copies(void)
+{
+	enum { LATE_MS = 1000 };
+	struct test_conn c = test_connected(&test_ipv4, 576, 20, 0x1001);
+	uint16 first = 0;
+	size_t const sent = test_conn_fill(&c, &first);
+	uint16 const last = test_seq_of(test_sent);
+	uint32 const stamp = test_be32(test_sent + 4);
+	size_t const before = test_sent_count;
+	test_now_ms += LATE_MS;
+	utp_check_timeouts(c.ctx);
+	test_expect(sent > 1 && test_sent_count > before && test_seq_of(test_sent_nth(before)->head) == first,
+		"late ACK: %zu packets, then the oldest again (%zu sends)", sent, test_sent_count - before);
+
+	test_now_ms += 1;
+	c.peer_ack = last;
+	struct test_pkt ack = test_conn_pkt(&c, TEST_ST_STATE, c.peer_seq);
+	ack.reply_micro = ack.tv_usec - stamp;
+	test_receive_pkt(c.ctx, c.peer, &ack);
+	test_expect(rtt_of(c.s) > 100000, "late ACK: the RTT rises from 20 ms, got %ld us", rtt_of(c.s));
+	utp_destroy(c.ctx);
+}
+
 static int max_delay_sample;
 static uint64 on_delay_sample(utp_callback_arguments *a)
 {
@@ -178,5 +247,7 @@ int main(void)
 	check_delay_sample_drift();
 	check_clock_back();
 	check_round_trip_rises();
+	check_held_packets();
+	check_late_ack_of_first_copies();
 	return test_result();
 }

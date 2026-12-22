@@ -1083,9 +1083,11 @@ struct UTPSocket {
 		size_t bytes = 0;
 		size_t sent_window = std::numeric_limits<size_t>::max(); // the lowest of its packets
 	};
-	int ack_packet(uint16 seq, uint64 now, uint32 peer_time, uint32 peer_reply_micro, DelayCredit& credit);
+	int ack_packet(uint16 seq, uint64 now, uint32 peer_time, uint32 peer_reply_micro, bool filled_hole,
+		DelayCredit& credit);
 	[[nodiscard]] size_t selective_ack_bytes(uint base, const byte* mask, byte len, int64& min_rtt, uint64 now, uint32 peer_time, uint32 peer_reply_micro, bool& newly_acked, uint64& max_sacked_send_nr) const noexcept;
-	void selective_ack(uint base, const byte *mask, byte len, uint64 now, uint32 peer_time, uint32 peer_reply_micro, uint64 cut_send_nr, DelayCredit& credit);
+	void selective_ack(uint base, const byte *mask, byte len, uint64 now, uint32 peer_time,
+		uint32 peer_reply_micro, uint64 cut_send_nr, bool filled_hole, DelayCredit& credit);
 	void resend_lost(uint16 v, OutgoingPacket *pkt, uint64 cut_send_nr);
 	[[nodiscard]] size_t delay_decrease(const DelayCredit& credit, double overshoot) noexcept;
 	int apply_ccontrol(size_t bytes_acked, const DelayCredit& credit, uint32 actual_delay, int64 min_rtt);
@@ -2566,7 +2568,8 @@ void UTPSocket::undo_spurious_timeout(bool oldest_acked, uint32 peer_time, uint3
 // 0: the packet was acked.
 // 1: it means that the packet had already been acked
 // 2: the packet has not been sent yet
-int UTPSocket::ack_packet(const uint16 seq, const uint64 now, const uint32 peer_time, const uint32 peer_reply_micro, DelayCredit& credit)
+int UTPSocket::ack_packet(const uint16 seq, const uint64 now, const uint32 peer_time,
+	const uint32 peer_reply_micro, const bool filled_hole, DelayCredit& credit)
 {
 	OutgoingPacket *pkt = (OutgoingPacket*)outbuf.get(seq);
 
@@ -2648,8 +2651,8 @@ int UTPSocket::ack_packet(const uint16 seq, const uint64 now, const uint32 peer_
 		mtu_log("ACK");
 	}
 
-	// if we never re-sent the packet, update the RTT estimate
-	if (pkt->transmissions == 1) {
+	// if we never re-sent the packet, and the peer did not hold it, update the RTT estimate
+	if (pkt->transmissions == 1 && !filled_hole) {
 		// Estimate the round trip time. A UTP_GET_MICROSECONDS that steps back
 		// (or an earlier arrival time) gives no sample.
 		if (now >= pkt->time_sent) {
@@ -2831,7 +2834,9 @@ enum { MAX_EACK = 128 };
 	return std::all_of(mask, mask + len, [](const byte b) noexcept { return b == 0; });
 }
 
-void UTPSocket::selective_ack(const uint base, const byte *const mask, const byte len, const uint64 now, const uint32 peer_time, const uint32 peer_reply_micro, const uint64 cut_send_nr, DelayCredit& credit)
+void UTPSocket::selective_ack(const uint base, const byte *const mask, const byte len,
+	const uint64 now, const uint32 peer_time, const uint32 peer_reply_micro, const uint64 cut_send_nr,
+	const bool filled_hole, DelayCredit& credit)
 {
 	if (cur_window_packets == 0) return;
 
@@ -2912,7 +2917,7 @@ void UTPSocket::selective_ack(const uint base, const byte *const mask, const byt
 			if (s > new1) { new3 = new2; new2 = new1; new1 = s; }
 			else if (s > new2) { new3 = new2; new2 = s; }
 			else if (s > new3) { new3 = s; }
-			ack_packet(v, now, peer_time, peer_reply_micro, credit);
+			ack_packet(v, now, peer_time, peer_reply_micro, filled_hole, credit);
 			continue;
 		}
 
@@ -3357,6 +3362,10 @@ size_t utp_process_incoming(UTPSocket *conn, const byte *packet, size_t len, boo
 	// figure out how many bytes were acked
 	size_t acked_bytes = 0;
 	bool newly_acked = false;
+	// Whether the ACK answers a resend that ack_nr passes. The peer can have held the packets after
+	// it until then, and had no way to report them: an older libutp's selective ACK reports on 30.
+	// Their round trips would include the wait, so the ACK gives no RTT sample.
+	bool filled_hole = false;
 
 	// the minimum rtt of all acks
 	// this is the upper limit on the delay we get back
@@ -3382,6 +3391,8 @@ size_t utp_process_incoming(UTPSocket *conn, const byte *packet, size_t len, boo
 				min_rtt = std::min<int64>(min_rtt, time - pkt->time_sent);
 			else
 				min_rtt = std::min<int64>(min_rtt, 50000);
+		} else if (conn->answers_last_send(pkt, time, pf1->tv_usec, pf1->reply_micro)) {
+			filled_hole = true;
 		}
 	}
 
@@ -3699,7 +3710,8 @@ size_t utp_process_incoming(UTPSocket *conn, const byte *packet, size_t len, boo
 		#endif
 
 		for (int i = 0; i < acks; ++i) {
-			int ack_status = conn->ack_packet(conn->seq_nr - conn->cur_window_packets, time, pf1->tv_usec, pf1->reply_micro, credit);
+			int ack_status = conn->ack_packet(conn->seq_nr - conn->cur_window_packets, time,
+				pf1->tv_usec, pf1->reply_micro, filled_hole, credit);
 			// if ack_status is 0, the packet was acked.
 			// if acl_stauts is 1, it means that the packet had already been acked
 			// if it's 2, the packet has not been sent yet
@@ -3801,7 +3813,8 @@ size_t utp_process_incoming(UTPSocket *conn, const byte *packet, size_t len, boo
 
 	// Process selective acknowledgent
 	if (selack_ptr != NULL) {
-		conn->selective_ack(pk_ack_nr + 2, selack_ptr, selack_ptr[-1], time, pf1->tv_usec, pf1->reply_micro, cut_send_nr, credit);
+		conn->selective_ack(pk_ack_nr + 2, selack_ptr, selack_ptr[-1], time, pf1->tv_usec,
+			pf1->reply_micro, cut_send_nr, filled_hole, credit);
 	}
 
 	// Three duplicate ACKs: the oldest packet in flight is lost. It goes out
