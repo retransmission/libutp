@@ -1630,8 +1630,11 @@ bool UTPSocket::flush_packets()
 			if (flush_from == i) flush_from = i + 1;
 			continue;
 		}
-		// have we run out of quota?
-		if (is_full(-1, pkt->transmissions > 0)) return true;
+		// have we run out of quota? With nothing in flight, one resend goes out even past the
+		// window: the peer's window may stay under one packet, and in CS_GOT_FIN no timeout
+		// resends.
+		const bool resend = pkt->transmissions > 0;
+		if (is_full(-1, resend) && !(resend && cur_window == 0)) return true;
 
 		// Nagle check
 		// don't send the last packet if we have one packet in-flight
@@ -2924,9 +2927,13 @@ void UTPSocket::selective_ack(const uint base, const byte *const mask, const byt
 
 		const uint add = pkt->transmissions == 1 ? new_any
 			: (new1 > pkt->send_nr) + (new2 > pkt->send_nr) + (new3 > pkt->send_nr);
+		const bool was_at_limit = pkt->sacked_after >= DUPLICATE_ACKS_BEFORE_RESEND;
 		pkt->sacked_after = std::min<uint>(DUPLICATE_ACKS_BEFORE_RESEND, pkt->sacked_after + add);
 
-		if (pkt->sacked_after >= DUPLICATE_ACKS_BEFORE_RESEND) {
+		// The ACK that takes the count to the limit resends at once (up to four packets), past the
+		// window too: a fast resend. A queued packet is not in cur_window, so a resend of it for
+		// each later ACK would overfill the window: flush_packets() sends it when there is room.
+		if (pkt->sacked_after >= DUPLICATE_ACKS_BEFORE_RESEND && !(pkt->need_resend && was_at_limit)) {
 			// resends is a stack, and we're mostly interested in the top of it
 			// if we're full, just throw away the lower half
 			if (nr >= MAX_EACK - 2) {

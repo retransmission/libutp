@@ -226,10 +226,8 @@ static void check_no_undo_single_send(void)
 
 // After utp_close() no tail loss probe goes. Five packets lost, three after them arrive: the
 // selective ACK resends four of the lost packets and cuts the window. The timeout comes and cuts to
-// one packet, then the same selective ACK again resends the fifth lost packet. That cuts nothing: the
-// packet was sent before the first cut, and the timeout has already queued it. Only drop_mtu can
-// show a wrong cut here, as an ICMP report lowers mtu_floor in between: without it, the window is
-// one packet, which no loss cuts. With drop_mtu, a second timeout cuts to the smaller packet size.
+// one packet. The same selective ACK again shows nothing new: no resend and no cut. With drop_mtu,
+// an ICMP report lowers mtu_floor in between, so a second timeout cuts to the smaller packet size.
 // An ACK echoing the original of the oldest packet shows the timeout was spurious: the undo
 // restores the pre-timeout window and cuts.
 static void check_undo_restores_cuts(int drop_mtu)
@@ -262,9 +260,8 @@ static void check_undo_restores_cuts(int drop_mtu)
 	size_t const after_timeout = test_sent_count;
 	test_now_ms += 1;
 	test_conn_sack(&c, before, sack);
-	test_expect(test_sent_count == after_timeout + 1 && test_seq_of(test_sent) == (uint16)(first + 4)
-		&& utp_get_stats(c.s)->loss_cuts == cuts + 1,
-		"repeated selective ACK (drop_mtu=%d) resends fifth packet without cutting: %u cuts, want %u (%u before)",
+	test_expect(test_sent_count == after_timeout && utp_get_stats(c.s)->loss_cuts == cuts + 1,
+		"repeated selective ACK (drop_mtu=%d): no resend and no cut: %u cuts, want %u (%u before)",
 		drop_mtu, utp_get_stats(c.s)->loss_cuts, cuts + 1, cuts);
 	if (drop_mtu) {
 		size_t const before_second = test_sent_count;
