@@ -864,6 +864,7 @@ struct UTPSocket {
 
 	void undo_spurious_timeout(bool oldest_acked, uint32 peer_time, uint32 peer_reply_micro);
 
+	UTP_PRINTF_FORMAT(3, 4)
 	void log(int level, char const *fmt, ...)
 	{
 		va_list va;
@@ -882,7 +883,7 @@ struct UTPSocket {
 		snprintf(buf2, 4096, "%p %s %06u %s", (void*)this, addrfmt(addr, addrbuf), conn_id_recv, buf);
 		buf2[4095] = '\0';
 
-		ctx->log_unchecked(this, buf2);
+		ctx->log_unchecked(this, "%s", buf2);
 	}
 
 	void schedule_ack();
@@ -1266,7 +1267,7 @@ void UTPSocket::send_ack(bool synack)
 				++held;
 
 				#if UTP_DEBUG_LOGGING
-				log(UTP_LOG_DEBUG, "EACK packet [%u]", ack_nr + i + 2);
+				log(UTP_LOG_DEBUG, "EACK packet [%u]", (uint16)(ack_nr + i + 2));
 				#endif
 			}
 		}
@@ -1550,8 +1551,8 @@ bool UTPSocket::is_full(int bytes, bool resend)
 	#if UTP_DEBUG_LOGGING
 	log(UTP_LOG_DEBUG, "is_full:%s. cur_window:%u pkt:%u max:%u cur_window_packets:%u max_window:%u"
 		, (cur_window + bytes > max_send) ? "true" : "false"
-		, cur_window, bytes, max_send, cur_window_packets
-		, max_window);
+		, (uint)cur_window, (uint)bytes, (uint)max_send, cur_window_packets
+		, (uint)max_window);
 	#endif
 
 	// A probe is due: keep room for its padding. In a full window each ACK
@@ -2895,8 +2896,8 @@ void UTPSocket::selective_ack(const uint base, const byte *const mask, const byt
 		if (!pkt || pkt->transmissions == 0) {
 
 			#if UTP_DEBUG_LOGGING
-			log(UTP_LOG_DEBUG, "skipping %u. pkt:%08x transmissions:%u %s",
-				v, pkt, pkt?pkt->transmissions:0, pkt?"(not sent yet?)":"(already acked?)");
+			log(UTP_LOG_DEBUG, "skipping %u. pkt:%p transmissions:%u %s",
+				v, (void*)pkt, pkt?pkt->transmissions:0, pkt?"(not sent yet?)":"(already acked?)");
 			#endif
 			continue;
 		}
@@ -3158,7 +3159,8 @@ int UTPSocket::apply_ccontrol(const size_t bytes_acked, const DelayCredit& credi
 			"delay_base:%u delay_sum:%d target_delay:%d acked_bytes:%u cur_window:%u "
 			"scaled_gain:%f rtt:%u rate:%u wnduser:%u rto:%u timeout:%d get_microseconds:" I64u " "
 			"cur_window_packets:%u packet_size:%u their_delay_base:%u their_actual_delay:%u "
-			"average_delay:%d clock_drift:%d clock_drift_raw:%d delay_penalty:%d current_delay_sum:" I64u
+			"average_delay:%d clock_drift:%d clock_drift_raw:%d delay_penalty:%d "
+			"current_delay_sum:%" PRId64
 			"current_delay_samples:%d average_delay_base:%d last_maxed_out_window:" I64u " opt_sndbuf:%d "
 			"current_ms:" I64u "",
 			actual_delay, our_delay / 1000, their_hist.get_value() / 1000,
@@ -3998,7 +4000,7 @@ size_t utp_process_incoming(UTPSocket *conn, const byte *packet, size_t len, boo
 		if (seqnr > 0x3ff) {
 
 			#if UTP_DEBUG_LOGGING
-			conn->log(UTP_LOG_DEBUG, "0x%08x: Got an invalid packet sequence number, too far off "
+			conn->log(UTP_LOG_DEBUG, "Got an invalid packet sequence number, too far off "
 				"reorder_count:%u len:%u (rb:%u)",
 				conn->reorder_count, (uint)(packet_end - data), (uint)utp_call_get_read_buffer_size(conn->ctx, conn));
 			#endif
@@ -4444,7 +4446,7 @@ int utp_connect(utp_socket *conn, const struct sockaddr *to, socklen_t tolen)
 	conn->log(UTP_LOG_NORMAL, "UTP_Connect conn_seed:%u packet_size:%u (B) "
 			"target_delay:%u (ms) delay_history:%u "
 			"delay_base_history:%u (minutes)",
-			conn->conn_seed, PACKET_SIZE, conn->target_delay / 1000,
+			conn->conn_seed, PACKET_SIZE, (uint)(conn->target_delay / 1000),
 			CUR_DELAY_SIZE, DELAY_BASE_HISTORY);
 
 	// Setup initial timeout timer.
@@ -4764,7 +4766,8 @@ static UTPSocket* parse_icmp_payload(utp_context *ctx, const byte *buffer, size_
 	// packet to quote 28 bytes.
 	if (len < sizeof(PacketFormatV1)) {
 		#if UTP_DEBUG_LOGGING
-		ctx->log(UTP_LOG_DEBUG, NULL, "Ignoring ICMP from %s: runt length %d", addrfmt(addr, addrbuf), len);
+		ctx->log(UTP_LOG_DEBUG, NULL, "Ignoring ICMP from %s: runt length %u",
+			addrfmt(addr, addrbuf), (uint)len);
 		#endif
 		return NULL;
 	}
@@ -5169,7 +5172,7 @@ static ssize_t write_bytes(utp_socket *conn, struct utp_iovec *iovec, size_t num
 				(uint)i, (uint)packets, conn->seq_nr, conn->ack_nr,
 				(uint)conn->cur_window,
 				(uint)conn->max_window, (uint)conn->max_window_user,
-				(uint)conn->last_rcv_win, num_to_send,
+				(uint)conn->last_rcv_win, (uint)num_to_send,
 				conn->cur_window_packets);
 			#endif
 			conn->write_outgoing_packet(num_to_send, ST_DATA, iovec, num_iovecs, i == packets);

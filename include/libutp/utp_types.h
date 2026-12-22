@@ -77,11 +77,7 @@
 	typedef struct sockaddr_storage SOCKADDR_STORAGE;
 #endif
 
-#ifdef WIN32
-	#define I64u "%I64u"
-#else
-	#define I64u "%Lu"
-#endif
+#define I64u "%" PRIu64
 
 // standard types
 typedef unsigned char byte;

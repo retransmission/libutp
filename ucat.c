@@ -89,6 +89,7 @@ int buf_len = 0;
 unsigned char *buf, *p;
 int eof_flag, quit_flag, exit_code;
 
+__attribute__((format(printf, 1, 2)))
 void die(char *fmt, ...)
 {
 	va_list ap;
@@ -99,6 +100,7 @@ void die(char *fmt, ...)
 	exit(1);
 }
 
+__attribute__((format(printf, 1, 2)))
 void debug(char *fmt, ...)
 {
 	va_list ap;
@@ -173,7 +175,7 @@ void write_data(void)
 				buf_len = 0;
 			}
 		else
-			debug("wrote %zd bytes; %d bytes left in buffer\n", sent, buf+buf_len-p);
+			debug("wrote %zd bytes; %td bytes left in buffer\n", sent, buf+buf_len-p);
 	}
 
 out:
@@ -200,7 +202,7 @@ uint64 callback_on_read(utp_callback_arguments *a)
 		len = write(STDOUT_FILENO, p, left);
 		left -= len;
 		p += len;
-		debug("Wrote %d bytes, %d left\n", len, left);
+		debug("Wrote %zd bytes, %zd left\n", len, left);
 	}
 	utp_read_drained(a->socket);
 	return 0;
@@ -228,7 +230,7 @@ uint64 callback_on_accept(utp_callback_arguments *a)
 {
 	assert(!s);
 	s = a->socket;
-	debug("Accepted inbound socket %p\n", s);
+	debug("Accepted inbound socket %p\n", (void *) s);
 	write_data();
 	return 0;
 }
@@ -435,7 +437,7 @@ void setup(void)
 
 	ctx = utp_init(2);
 	assert(ctx);
-	debug("UTP context %p\n", ctx);
+	debug("UTP context %p\n", (void *) ctx);
 
 	utp_set_callback(ctx, UTP_LOG,				&callback_log);
 	utp_set_callback(ctx, UTP_SENDTO,			&callback_sendto);
@@ -458,7 +460,7 @@ void setup(void)
 	if (! o_listen) {
 		s = utp_create_socket(ctx);
 		assert(s);
-		debug("UTP socket %p\n", s);
+		debug("UTP socket %p\n", (void *) s);
 
 		if ((error = getaddrinfo(o_remote_address, o_remote_port, &hints, &res)))
 			die("getaddrinfo: %s\n", gai_strerror(error));
@@ -626,7 +628,7 @@ void network_loop(void)
 			}
 			else {
 				buf_len += len;
-				debug("Read %d bytes, buffer now %d bytes long\n", len, buf_len);
+				debug("Read %zd bytes, buffer now %d bytes long\n", len, buf_len);
 			}
 			write_data();
 		}

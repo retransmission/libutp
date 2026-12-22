@@ -38,6 +38,18 @@
 #include "utp_templates.h"
 #include "utp_packedsockaddr.h"
 
+// Check the arguments of a printf-like function. `format` and `first` are the positions of the
+// format string and of its first argument; `this` is argument 1 of a member function.
+#if defined(__MINGW_PRINTF_FORMAT)
+	#define UTP_PRINTF_FORMAT(format, first) \
+		__attribute__((__format__(__MINGW_PRINTF_FORMAT, format, first)))
+#elif defined(__GNUC__)
+	#define UTP_PRINTF_FORMAT(format, first) \
+		__attribute__((__format__(__printf__, format, first)))
+#else
+	#define UTP_PRINTF_FORMAT(format, first)
+#endif
+
 /* These originally lived in utp_config.h */
 #define CCONTROL_TARGET (100 * 1000) // us
 
@@ -196,7 +208,9 @@ struct struct_utp_context {
 	struct_utp_context();
 	~struct_utp_context();
 
+	UTP_PRINTF_FORMAT(4, 5)
 	void log(int level, utp_socket *socket, char const *fmt, ...);
+	UTP_PRINTF_FORMAT(3, 4)
 	void log_unchecked(utp_socket *socket, char const *fmt, ...);
 	bool would_log(int level);
 
