@@ -1877,14 +1877,11 @@ void UTPSocket::abort_connection(int err)
 			return;
 
 		case CS_DESTROY_DELAY:
-			state = CS_DESTROY;
-			// as at the end of the close delay: with nothing of ours in
-			// flight, the connection was done
-			if (cur_window_packets == 0) return;
-			break;
-
 		case CS_FIN_SENT:
 			state = CS_DESTROY;
+			// as in check_timeouts(): with nothing of ours in flight, the
+			// connection was done
+			if (cur_window_packets == 0) return;
 			break;
 
 		default:
@@ -1919,11 +1916,19 @@ void UTPSocket::check_timeouts()
 	if (state != CS_DESTROY) flush_packets();
 
 	switch (state) {
+	case CS_FIN_SENT:
+		// The peer acked our FIN: the connection is done. It does not end in
+		// utp_process_incoming(): the packet with that ACK may be the peer's
+		// FIN, which needs an ACK too.
+		if (cur_window_packets == 0) {
+			state = CS_DESTROY;
+			break;
+		}
+		// fall through
 	case CS_SYN_SENT:
 	case CS_SYN_RECV:
 	case CS_CONNECTED_FULL:
-	case CS_CONNECTED:
-	case CS_FIN_SENT: {
+	case CS_CONNECTED: {
 
 		// Reset max window...
 		if ((int)(ctx->current_ms - zerowindow_time) >= 0 && max_window_user == 0) {
@@ -3691,13 +3696,6 @@ size_t utp_process_incoming(UTPSocket *conn, const byte *packet, size_t len, boo
 			conn->state = CS_CONNECTED;
 			conn->max_window = conn->initial_window();
 			connected = true;
-
-		// We've sent a fin, and everything was ACKed (including the FIN),
-		// it's safe to destroy the socket. cur_window_packets == acks
-		// means that this packet acked all the remaining packets that
-		// were in-flight.
-		} else if (conn->state == CS_FIN_SENT && conn->cur_window_packets == acks) {
-			conn->state = CS_DESTROY;
 		}
 
 		// Update fast resend counter
