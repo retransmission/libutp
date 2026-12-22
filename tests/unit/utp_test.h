@@ -12,6 +12,8 @@
 
 #include <libutp/utp.h>
 
+#include <stdio.h> // __MINGW_PRINTF_FORMAT
+
 // BEP 29 packet types, and the size of the header every packet starts with.
 enum {
 	TEST_ST_DATA, TEST_ST_FIN, TEST_ST_STATE, TEST_ST_RESET, TEST_ST_SYN,
@@ -267,6 +269,13 @@ struct test_mtu test_parse_mtu(const char *line);
 // Report one check; -1 means "any value".
 void test_expect_mtu(const char *what, const struct test_peer *peer, const char *tag,
 	int floor, int ceiling, int current);
+// On MinGW, format(printf) can mean MSVCRT's formats, which have no %zu: use the
+// ones that its stdio.h says printf() takes.
+#if defined(__MINGW_PRINTF_FORMAT)
+__attribute__((format(__MINGW_PRINTF_FORMAT, 2, 3)))
+#elif defined(__GNUC__)
+__attribute__((format(printf, 2, 3)))
+#endif
 void test_expect(int ok, const char *format, ...);
 
 // Exit status for main(): 1 if any check failed.
