@@ -449,6 +449,53 @@ struct test_pkt test_conn_pkt(const struct test_conn *c, int type, uint16 seq)
 	return test_pkt(type, c->conn_id, seq, c->peer_ack);
 }
 
+void test_send_seq(struct test_conn *c, uint16 seq, size_t len)
+{
+	static byte payload[sizeof test_data];
+	memset(payload, 'a' + seq % 26, len);
+	struct test_pkt p = test_conn_pkt(c, TEST_ST_DATA, seq);
+	p.data = payload;
+	p.len = len;
+	test_receive_pkt(c->ctx, c->peer, &p);
+}
+
+int test_flush_ack(struct test_conn *c)
+{
+	size_t const before = test_sent_count;
+	utp_issue_deferred_acks(c->ctx);
+	return test_sent_count != before && test_type_of(test_sent) == TEST_ST_STATE;
+}
+
+const byte *test_sent_sack(size_t *len)
+{
+	*len = 0;
+	if (test_sent[1] != 1 || test_sent_len < TEST_HEADER + 2) return NULL;
+	size_t const n = test_sent[TEST_HEADER + 1];
+	if (test_sent_len < TEST_HEADER + 2 + n) return NULL;
+	*len = n;
+	return test_sent + TEST_HEADER + 2;
+}
+
+uint32 test_sack_of_sent(size_t *len)
+{
+	size_t n;
+	const byte *m = test_sent_sack(&n);
+	if (len != NULL) *len = n;
+	if (m == NULL || n < 4) return 0;
+	return (uint32)m[0] | (uint32)m[1] << 8 | (uint32)m[2] << 16 | (uint32)m[3] << 24;
+}
+
+size_t test_sack_bit_count(size_t *len)
+{
+	size_t n;
+	const byte *m = test_sent_sack(&n);
+	if (len != NULL) *len = n;
+	if (m == NULL) return 0;
+	size_t set = 0;
+	for (size_t i = 0; i < n * 8; i++) set += (m[i / 8] >> (i % 8)) & 1;
+	return set;
+}
+
 void test_conn_sack(struct test_conn *c, uint16 ack_nr, uint32 sack)
 {
 	c->peer_ack = ack_nr;

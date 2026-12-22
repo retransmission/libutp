@@ -207,10 +207,25 @@ struct test_conn test_accept(const struct test_peer *peer, uint16 id, uint16 seq
 
 // A packet of `type` the peer sends on the connection, numbered `seq`.
 struct test_pkt test_conn_pkt(const struct test_conn *c, int type, uint16 seq);
+// The peer sends DATA numbered `seq`, of `len` bytes of 'a' + seq % 26, up to
+// sizeof test_data. This does not advance c->peer_seq, and libutp drops a
+// test_conn_ack() as old once it has read the DATA of that number.
+void test_send_seq(struct test_conn *c, uint16 seq, size_t len);
 // A STATE packet from the peer that acks up to `ack_nr` and selectively
 // acks `sack` (4 bytes of bits, 0 for none).
 void test_conn_sack(struct test_conn *c, uint16 ack_nr, uint32 sack);
 void test_conn_ack(struct test_conn *c, uint16 ack_nr);
+
+// Send libutp's deferred ACK; returns whether there was one.
+int test_flush_ack(struct test_conn *c);
+// The selective ACK's mask in the last packet sent, or NULL; its length in
+// bytes, or 0, goes in `len`.
+const byte *test_sent_sack(size_t *len);
+// The first 32 bits of that mask, or 0; its length goes in `len` if that is
+// not NULL.
+uint32 test_sack_of_sent(size_t *len);
+// How many bits of that mask are set; `len` as for test_sack_of_sent().
+size_t test_sack_bit_count(size_t *len);
 
 // Write test_data until the window is full; returns how many packets went
 // out, and the seq_nr of the first in `first` (meaningless if none did).

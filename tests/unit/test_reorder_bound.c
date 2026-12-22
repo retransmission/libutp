@@ -9,8 +9,6 @@
  */
 #include "utp_test.h"
 
-#include <string.h>
-
 #if defined(__has_feature)
 #if __has_feature(address_sanitizer) || __has_feature(thread_sanitizer)
 #define TEST_SANITIZER_HEAP 1
@@ -93,59 +91,6 @@ static struct test_conn accept_verified(const struct test_peer *peer, size_t pkt
 	return c;
 }
 
-// DATA numbered `seq`, of `len` bytes of 'a' + seq % 26.
-static void send_seq(struct test_conn *c, uint16 seq, size_t len)
-{
-	static byte payload[BIG_PKT];
-	memset(payload, 'a' + seq % 26, len);
-	struct test_pkt p = test_conn_pkt(c, TEST_ST_DATA, seq);
-	p.data = payload;
-	p.len = len;
-	test_receive_pkt(c->ctx, c->peer, &p);
-}
-
-// Send libutp's deferred ACK; returns whether there was one.
-static int flush_ack(struct test_conn *c)
-{
-	size_t const before = test_sent_count;
-	utp_issue_deferred_acks(c->ctx);
-	return test_sent_count != before && test_type_of(test_sent) == TEST_ST_STATE;
-}
-
-// Pointer to the selective ACK bitmask of the last packet sent, or NULL.
-// Writes the mask length in bytes to *len if len != NULL.
-static const byte *sent_sack(size_t *len)
-{
-	if (len != NULL) *len = 0;
-	if (test_sent[1] != 1 || test_sent_len < TEST_HEADER + 2) return NULL;
-	size_t const n = test_sent[TEST_HEADER + 1];
-	if (test_sent_len < TEST_HEADER + 2 + n) return NULL;
-	if (len != NULL) *len = n;
-	return test_sent + TEST_HEADER + 2;
-}
-
-// First 32 bits of the selective ACK of the last packet sent, or 0.
-static uint32 sack_of_sent(size_t *len)
-{
-	size_t n;
-	const byte *m = sent_sack(&n);
-	if (len != NULL) *len = n;
-	if (m == NULL || n < 4) return 0;
-	return (uint32)m[0] | (uint32)m[1] << 8 | (uint32)m[2] << 16 | (uint32)m[3] << 24;
-}
-
-// Count total set bits in the selective ACK of the last packet sent.
-static size_t sack_bit_count(size_t *len)
-{
-	size_t n;
-	const byte *m = sent_sack(&n);
-	if (len != NULL) *len = n;
-	if (m == NULL) return 0;
-	size_t set = 0;
-	for (size_t i = 0; i < n * 8; i++) set += (m[i / 8] >> (i % 8)) & 1;
-	return set;
-}
-
 // REORDER_CAP holds 24 packets of 60,000 bytes (1,440,000 bytes); the 25th would
 // exceed the cap and is dropped without being SACKed. Filling the hole delivers the
 // held packets in order, and resending the dropped ones delivers the rest.
@@ -155,42 +100,45 @@ static void check_bounded(const struct test_peer *peer)
 	struct test_conn c = accept_verified(peer, BIG_PKT);
 	utp_setsockopt(c.s, UTP_RCVBUF, SMALL_RCVBUF);
 
-	for (uint16 seq = SEQ + 2; seq < (uint16)(SEQ + 2 + TOTAL); seq++) send_seq(&c, seq, BIG_PKT);
-	int acked = flush_ack(&c);
+	for (uint16 seq = SEQ + 2; seq < (uint16)(SEQ + 2 + TOTAL); seq++)
+		test_send_seq(&c, seq, BIG_PKT);
+	int acked = test_flush_ack(&c);
 	test_expect(acked && test_ack_of(test_sent) == SEQ,
 		"bounded %s: ack_nr still %d", peer->name, SEQ);
 	size_t sack_len;
 	uint32 const expected_mask = (1u << HELD) - 1u;
-	uint32 const mask = sack_of_sent(&sack_len);
+	uint32 const mask = test_sack_of_sent(&sack_len);
 	test_expect(sack_len == 4 && mask == expected_mask,
 		"bounded %s: only %d packets SACKed (len %zu mask 0x%x, want 0x%x)",
 		peer->name, HELD, sack_len, (unsigned)mask, (unsigned)expected_mask);
 
 	// Fill the hole: SEQ + 1 plus the HELD buffered packets are delivered in order.
-	send_seq(&c, SEQ + 1, BIG_PKT);
+	test_send_seq(&c, SEQ + 1, BIG_PKT);
 	test_expect(read_total == (size_t)(HELD + 1) * BIG_PKT && !read_mismatch,
 		"bounded %s: 1001..%d read in order (%zu bytes, mismatch %d)",
 		peer->name, SEQ + 1 + HELD, read_total, read_mismatch);
-	acked = flush_ack(&c);
+	acked = test_flush_ack(&c);
 	test_expect(acked && test_ack_of(test_sent) == (uint16)(SEQ + 1 + HELD) && test_sent[1] == 0,
 		"bounded %s: ack_nr %d with no SACK (%u, ext %u)",
 		peer->name, SEQ + 1 + HELD, test_ack_of(test_sent), (unsigned)test_sent[1]);
 
 	// The peer resends the dropped packets.
-	for (uint16 seq = (uint16)(SEQ + 2 + HELD); seq < (uint16)(SEQ + 2 + TOTAL); seq++) send_seq(&c, seq, BIG_PKT);
+	for (uint16 seq = (uint16)(SEQ + 2 + HELD); seq < (uint16)(SEQ + 2 + TOTAL); seq++)
+		test_send_seq(&c, seq, BIG_PKT);
 	test_expect(read_total == (size_t)(TOTAL + 1) * BIG_PKT && !read_mismatch,
 		"bounded %s: resent packets read (%zu bytes, mismatch %d)",
 		peer->name, read_total, read_mismatch);
-	acked = flush_ack(&c);
+	acked = test_flush_ack(&c);
 	test_expect(acked && test_ack_of(test_sent) == (uint16)(SEQ + 1 + TOTAL),
 		"bounded %s: ack_nr %d (%u)", peer->name, SEQ + 1 + TOTAL, test_ack_of(test_sent));
 
 	// The drain gave back the whole cap: as many packets fit behind a new hole.
-	for (uint16 seq = SEQ + 3 + TOTAL; seq < (uint16)(SEQ + 3 + TOTAL + HELD); seq++) send_seq(&c, seq, BIG_PKT);
-	acked = flush_ack(&c);
-	test_expect(acked && sack_of_sent(NULL) == expected_mask,
+	for (uint16 seq = SEQ + 3 + TOTAL; seq < (uint16)(SEQ + 3 + TOTAL + HELD); seq++)
+		test_send_seq(&c, seq, BIG_PKT);
+	acked = test_flush_ack(&c);
+	test_expect(acked && test_sack_of_sent(NULL) == expected_mask,
 		"bounded %s: %d packets SACKed again after the drain (0x%x)",
-		peer->name, HELD, (unsigned)sack_of_sent(NULL));
+		peer->name, HELD, (unsigned)test_sack_of_sent(NULL));
 	utp_destroy(c.ctx);
 }
 
@@ -201,28 +149,32 @@ static void check_exact_cap(const struct test_peer *peer)
 	struct test_conn c = accept_verified(peer, 0);
 	utp_setsockopt(c.s, UTP_RCVBUF, SMALL_RCVBUF);
 
-	for (uint16 seq = SEQ + 2; seq < (uint16)(SEQ + 2 + HELD); seq++) send_seq(&c, seq, BIG_PKT);
-	(void)flush_ack(&c);
+	for (uint16 seq = SEQ + 2; seq < (uint16)(SEQ + 2 + HELD); seq++)
+		test_send_seq(&c, seq, BIG_PKT);
+	(void)test_flush_ack(&c);
 
 	// 1 byte over the cap is dropped and answered with an ACK without SACKing it.
-	send_seq(&c, (uint16)(SEQ + 2 + HELD), REM + 1);
-	int acked = flush_ack(&c);
-	test_expect(acked && test_ack_of(test_sent) == SEQ && sack_of_sent(NULL) == ((1u << HELD) - 1u),
+	test_send_seq(&c, (uint16)(SEQ + 2 + HELD), REM + 1);
+	int acked = test_flush_ack(&c);
+	test_expect(acked && test_ack_of(test_sent) == SEQ
+		&& test_sack_of_sent(NULL) == ((1u << HELD) - 1u),
 		"exact cap %s: 1 byte over cap dropped and acked", peer->name);
 
 	// Exactly filling the remaining bytes succeeds and is SACKed.
-	send_seq(&c, (uint16)(SEQ + 2 + HELD), REM);
-	acked = flush_ack(&c);
-	test_expect(acked && test_ack_of(test_sent) == SEQ && sack_of_sent(NULL) == ((1u << (HELD + 1)) - 1u),
+	test_send_seq(&c, (uint16)(SEQ + 2 + HELD), REM);
+	acked = test_flush_ack(&c);
+	test_expect(acked && test_ack_of(test_sent) == SEQ
+		&& test_sack_of_sent(NULL) == ((1u << (HELD + 1)) - 1u),
 		"exact cap %s: exact cap held and SACKed", peer->name);
 
 	// A 1-byte packet past the full cap is dropped.
-	send_seq(&c, (uint16)(SEQ + 3 + HELD), 1);
-	acked = flush_ack(&c);
-	test_expect(acked && test_ack_of(test_sent) == SEQ && sack_of_sent(NULL) == ((1u << (HELD + 1)) - 1u),
+	test_send_seq(&c, (uint16)(SEQ + 3 + HELD), 1);
+	acked = test_flush_ack(&c);
+	test_expect(acked && test_ack_of(test_sent) == SEQ
+		&& test_sack_of_sent(NULL) == ((1u << (HELD + 1)) - 1u),
 		"exact cap %s: 1 byte past full cap dropped", peer->name);
 
-	send_seq(&c, SEQ + 1, 10);
+	test_send_seq(&c, SEQ + 1, 10);
 	test_expect(read_total == 10 + REORDER_CAP, "exact cap %s: all %d held bytes delivered (%zu)",
 		peer->name, REORDER_CAP, read_total);
 	utp_destroy(c.ctx);
@@ -235,20 +187,21 @@ static void check_ethernet_full_window(const struct test_peer *peer)
 	struct test_conn c = accept_verified(peer, MAX_ETH_PAYLOAD);
 	utp_setsockopt(c.s, UTP_RCVBUF, SMALL_RCVBUF);
 
-	for (uint16 seq = SEQ + 2; seq <= SEQ + 1 + 1023; seq++) send_seq(&c, seq, MAX_ETH_PAYLOAD);
-	int acked = flush_ack(&c);
+	for (uint16 seq = SEQ + 2; seq <= SEQ + 1 + 1023; seq++)
+		test_send_seq(&c, seq, MAX_ETH_PAYLOAD);
+	int acked = test_flush_ack(&c);
 	test_expect(acked && test_ack_of(test_sent) == SEQ,
 		"ethernet %s: ack_nr still %d", peer->name, SEQ);
 	size_t sack_len;
-	size_t const sent_bits = sack_bit_count(&sack_len);
+	size_t const sent_bits = test_sack_bit_count(&sack_len);
 	test_expect(sack_len == 124 && sent_bits == 992,
 		"ethernet %s: all 992 SACK bits set (len %zu, bits %zu)", peer->name, sack_len, sent_bits);
 
-	send_seq(&c, SEQ + 1, MAX_ETH_PAYLOAD);
+	test_send_seq(&c, SEQ + 1, MAX_ETH_PAYLOAD);
 	test_expect(read_total == (size_t)1024 * MAX_ETH_PAYLOAD && !read_mismatch,
 		"ethernet %s: all 1024 Ethernet packets read (%zu bytes, mismatch %d)",
 		peer->name, read_total, read_mismatch);
-	acked = flush_ack(&c);
+	acked = test_flush_ack(&c);
 	test_expect(acked && test_ack_of(test_sent) == SEQ + 1 + 1023 && test_sent[1] == 0,
 		"ethernet %s: ack_nr %u with no SACK", peer->name, test_ack_of(test_sent));
 	utp_destroy(c.ctx);
@@ -262,15 +215,16 @@ static void check_large_rcvbuf(const struct test_peer *peer)
 	struct test_conn c = accept_verified(peer, BIG_PKT);
 	utp_setsockopt(c.s, UTP_RCVBUF, RCVBUF);
 
-	for (uint16 seq = SEQ + 2; seq < (uint16)(SEQ + 2 + HELD + 4); seq++) send_seq(&c, seq, BIG_PKT);
-	int const acked = flush_ack(&c);
+	for (uint16 seq = SEQ + 2; seq < (uint16)(SEQ + 2 + HELD + 4); seq++)
+		test_send_seq(&c, seq, BIG_PKT);
+	int const acked = test_flush_ack(&c);
 	test_expect(acked && test_ack_of(test_sent) == SEQ,
 		"large rcvbuf %s: ack_nr still %d", peer->name, SEQ);
-	size_t const bits = sack_bit_count(NULL);
+	size_t const bits = test_sack_bit_count(NULL);
 	test_expect(bits == HELD, "large rcvbuf %s: %d packets held and SACKed (got %zu)",
 		peer->name, HELD, bits);
 
-	send_seq(&c, SEQ + 1, BIG_PKT);
+	test_send_seq(&c, SEQ + 1, BIG_PKT);
 	test_expect(read_total == (size_t)(HELD + 1) * BIG_PKT && !read_mismatch,
 		"large rcvbuf %s: %d packets read (%zu bytes)", peer->name, HELD + 1, read_total);
 	utp_destroy(c.ctx);
@@ -281,7 +235,7 @@ static void check_destroy_frees_payload(const struct test_peer *peer)
 {
 	long const before = heap_in_use();
 	struct test_conn c = test_accept(peer, ID, SEQ);
-	for (uint16 seq = SEQ + 2; seq <= SEQ + 16; seq++) send_seq(&c, seq, BIG_PKT);
+	for (uint16 seq = SEQ + 2; seq <= SEQ + 16; seq++) test_send_seq(&c, seq, BIG_PKT);
 	utp_destroy(c.ctx);
 	if (before >= 0) {
 		long const kept = heap_in_use() - before;
@@ -295,9 +249,9 @@ static void check_close(const struct test_peer *peer)
 	struct test_conn c = test_accept(peer, ID, SEQ);
 	utp_setsockopt(c.s, UTP_RCVBUF, SMALL_RCVBUF);
 
-	for (uint16 seq = SEQ + 2; seq <= SEQ + 16; seq++) send_seq(&c, seq, BIG_PKT);
-	(void)flush_ack(&c);
-	uint32 const before_mask = sack_of_sent(NULL);
+	for (uint16 seq = SEQ + 2; seq <= SEQ + 16; seq++) test_send_seq(&c, seq, BIG_PKT);
+	(void)test_flush_ack(&c);
+	uint32 const before_mask = test_sack_of_sent(NULL);
 	test_expect(before_mask == 0x7fff,
 		"close %s: 1002..1016 held (selective ACK 0x%x)", peer->name, (unsigned)before_mask);
 
@@ -305,7 +259,7 @@ static void check_close(const struct test_peer *peer)
 	utp_close(c.s);
 	long const closed = heap_in_use();
 	// More bytes than the cap: none of them count toward it.
-	for (uint16 seq = SEQ + 17; seq <= SEQ + 42; seq++) send_seq(&c, seq, BIG_PKT);
+	for (uint16 seq = SEQ + 17; seq <= SEQ + 42; seq++) test_send_seq(&c, seq, BIG_PKT);
 	long const after = heap_in_use();
 	if (held >= 0) {
 		test_expect(held - closed > 800000,
@@ -314,14 +268,14 @@ static void check_close(const struct test_peer *peer)
 			"close %s: packets after close add almost nothing (%ld bytes)", peer->name, after - closed);
 	}
 
-	int acked = flush_ack(&c);
-	size_t const after_bits = sack_bit_count(NULL);
+	int acked = test_flush_ack(&c);
+	size_t const after_bits = test_sack_bit_count(NULL);
 	test_expect(acked && test_ack_of(test_sent) == SEQ && after_bits == 41,
 		"close %s: SACK still tracks 1002..1042 after close (%zu bits)", peer->name, after_bits);
 
-	send_seq(&c, SEQ + 1, BIG_PKT);
+	test_send_seq(&c, SEQ + 1, BIG_PKT);
 	test_expect(test_read_len == 0, "close %s: nothing read once closed (%zu bytes)", peer->name, test_read_len);
-	acked = flush_ack(&c);
+	acked = test_flush_ack(&c);
 	test_expect(acked && test_ack_of(test_sent) == SEQ + 42 && test_sent[1] == 0,
 		"close %s: ack_nr 1042 with no SACK (%u)", peer->name, test_ack_of(test_sent));
 	utp_destroy(c.ctx);
@@ -337,12 +291,12 @@ static void check_close_during_drain(const struct test_peer *peer)
 
 	// 1005 is missing too, so the drain stops there and the rest stay held
 	for (uint16 seq = SEQ + 2; seq <= SEQ + 16; seq++) {
-		if (seq != SEQ + 5) send_seq(&c, seq, BIG_PKT);
+		if (seq != SEQ + 5) test_send_seq(&c, seq, BIG_PKT);
 	}
-	(void)flush_ack(&c);
+	(void)test_flush_ack(&c);
 	long const held = heap_in_use();
 
-	send_seq(&c, SEQ + 1, BIG_PKT);
+	test_send_seq(&c, SEQ + 1, BIG_PKT);
 	long const closed = heap_in_use();
 	test_expect(read_total == 2 * BIG_PKT && !read_mismatch,
 		"close during drain %s: only 1001 and 1002 read before close (%zu bytes)", peer->name, read_total);
@@ -351,8 +305,8 @@ static void check_close_during_drain(const struct test_peer *peer)
 			"close during drain %s: held payloads freed (%ld bytes)", peer->name, held - closed);
 	}
 
-	send_seq(&c, SEQ + 5, BIG_PKT);
-	int const acked = flush_ack(&c);
+	test_send_seq(&c, SEQ + 5, BIG_PKT);
+	int const acked = test_flush_ack(&c);
 	test_expect(read_total == 2 * BIG_PKT && acked && test_ack_of(test_sent) == SEQ + 16 && test_sent[1] == 0,
 		"close during drain %s: ack_nr 1016 with no SACK (%u)", peer->name, test_ack_of(test_sent));
 	utp_destroy(c.ctx);
@@ -367,29 +321,32 @@ static void check_fin_prunes_trailing(const struct test_peer *peer)
 	utp_setsockopt(c.s, UTP_RCVBUF, SMALL_RCVBUF);
 
 	// Fill the cap with packets numbered past the future eof_pkt (SEQ + 3).
-	for (uint16 seq = SEQ + 4; seq < (uint16)(SEQ + 4 + HELD); seq++) send_seq(&c, seq, BIG_PKT);
+	for (uint16 seq = SEQ + 4; seq < (uint16)(SEQ + 4 + HELD); seq++)
+		test_send_seq(&c, seq, BIG_PKT);
 	long const held = heap_in_use();
 
 	// Out-of-order FIN at SEQ + 3 prunes SEQ + 4.. immediately.
 	struct test_pkt const fin = test_conn_pkt(&c, TEST_ST_FIN, SEQ + 3);
 	test_receive_pkt(c.ctx, c.peer, &fin);
 	long const after_fin = heap_in_use();
-	int acked = flush_ack(&c);
+	int acked = test_flush_ack(&c);
 	// Only SEQ + 3 (bit 1 past ack_nr SEQ) is held now.
-	test_expect(acked && test_ack_of(test_sent) == SEQ && sack_of_sent(NULL) == 0x2u,
-		"fin prune %s: trailing packets dropped from SACK (0x%x)", peer->name, (unsigned)sack_of_sent(NULL));
+	test_expect(acked && test_ack_of(test_sent) == SEQ && test_sack_of_sent(NULL) == 0x2u,
+		"fin prune %s: trailing packets dropped from SACK (0x%x)", peer->name,
+		(unsigned)test_sack_of_sent(NULL));
 	if (held >= 0) {
 		test_expect(held - after_fin > 1000000,
 			"fin prune %s: trailing held payloads freed on FIN (%ld bytes)", peer->name, held - after_fin);
 	}
 
 	// Pre-EOF packet SEQ + 2 now fits despite the earlier trailing packets.
-	send_seq(&c, SEQ + 2, BIG_PKT);
-	acked = flush_ack(&c);
-	test_expect(acked && test_ack_of(test_sent) == SEQ && sack_of_sent(NULL) == 0x3u,
-		"fin prune %s: pre-EOF packet held and SACKed (0x%x)", peer->name, (unsigned)sack_of_sent(NULL));
+	test_send_seq(&c, SEQ + 2, BIG_PKT);
+	acked = test_flush_ack(&c);
+	test_expect(acked && test_ack_of(test_sent) == SEQ && test_sack_of_sent(NULL) == 0x3u,
+		"fin prune %s: pre-EOF packet held and SACKed (0x%x)", peer->name,
+		(unsigned)test_sack_of_sent(NULL));
 
-	send_seq(&c, SEQ + 1, 10);
+	test_send_seq(&c, SEQ + 1, 10);
 	test_expect(test_on_eof == 1 && read_total == 10 + BIG_PKT && test_ack_of(test_sent) == SEQ + 3
 		&& test_sent[1] == 0,
 		"fin prune %s: pre-EOF data read and EOF posted (%zu bytes)", peer->name, read_total);
@@ -400,7 +357,7 @@ static void check_fin_prunes_trailing(const struct test_peer *peer)
 static void check_reset_frees_payload(const struct test_peer *peer)
 {
 	struct test_conn c = test_accept(peer, ID, SEQ);
-	for (uint16 seq = SEQ + 2; seq <= SEQ + 16; seq++) send_seq(&c, seq, BIG_PKT);
+	for (uint16 seq = SEQ + 2; seq <= SEQ + 16; seq++) test_send_seq(&c, seq, BIG_PKT);
 	long const held = heap_in_use();
 
 	struct test_pkt const rst = test_conn_pkt(&c, TEST_ST_RESET, SEQ + 17);
