@@ -2663,6 +2663,10 @@ int UTPSocket::ack_packet(const uint16 seq, const uint64 now, const uint32 peer_
 		mtu_floor = arrived;
 		mtu_ceiling = std::max(mtu_ceiling, mtu_floor);
 		mtu_search_update();
+		// One packet of the new size must fit: with nothing in flight, no ACK would grow the window.
+		// RFC 8899, section 3, forbids a raise in bytes, but LEDBAT's minimum window is a number
+		// of packets (RFC 6817, 2.4.2).
+		max_window = std::max(max_window, get_packet_size());
 		mtu_log("ACK");
 	}
 
