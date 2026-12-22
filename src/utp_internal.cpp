@@ -4001,23 +4001,11 @@ size_t utp_process_incoming(UTPSocket *conn, const byte *packet, size_t len, boo
 			return 0;
 		}
 
-		// if the sequence number is entirely off the expected
-		// one, just drop it. We can't allocate buffer space in
-		// the inbuf entirely based on untrusted input
-		if (seqnr > 0x3ff) {
-
-			#if UTP_DEBUG_LOGGING
-			conn->log(UTP_LOG_DEBUG, "Got an invalid packet sequence number, too far off "
-				"reorder_count:%u len:%u (rb:%u)",
-				conn->reorder_count, (uint)(packet_end - data), (uint)utp_call_get_read_buffer_size(conn->ctx, conn));
-			#endif
-			return 0;
-		}
-
 		// we need to grow the circle buffer before we
 		// check if the packet is already in here, so that
 		// we don't end up looking at an older packet (since
 		// the indices wraps around).
+		// The peer sets seqnr: the REORDER_BUFFER_MAX_SIZE check above limits the growth.
 		conn->inbuf.ensure_size(pk_seq_nr + 1, seqnr + 1);
 
 		// Has this packet already been received? (i.e. a duplicate)
