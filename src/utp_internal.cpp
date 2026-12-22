@@ -3941,7 +3941,8 @@ size_t utp_process_incoming(UTPSocket *conn, const byte *packet, size_t len, boo
 				// that re-entered utp_process_udp() can have left an entry.
 				conn->clear_reorder_buffer();
 
-				if (conn->state != CS_FIN_SENT) {
+				// on_read may have closed or aborted the connection: then no EOF follows
+				if (conn->state == CS_CONNECTED || conn->state == CS_CONNECTED_FULL) {
 					conn->state = CS_GOT_FIN;
 					conn->rto_timeout = conn->ctx->current_ms + std::min<uint>(conn->rto * 3, 60);
 
@@ -5184,6 +5185,9 @@ static ssize_t write_bytes(utp_socket *conn, struct utp_iovec *iovec, size_t num
 			#endif
 			conn->write_outgoing_packet(num_to_send, ST_DATA, iovec, num_iovecs, i == packets);
 		}
+		// The sendto callback may have closed or aborted the connection, or filled the window.
+		// After a close, the next packet written would take the place of the queued FIN.
+		if (conn->state != CS_CONNECTED) return sent;
 		// sending them may have lowered the floor (mtu_reset())
 		packet_size = conn->get_packet_size();
 		num_to_send = std::min(bytes, packet_size);
