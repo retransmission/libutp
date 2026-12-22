@@ -23,6 +23,24 @@
 - `GLOSSARY.md`: when a protocol term is not clear, and before you name a new
   concept.
 
+## Weigh each change against BEP 29
+
+[BEP 29](https://www.bittorrent.org/beps/bep_0029.html) is the specification
+of uTP. For each change, decide where it moves libutp, in the letter and in
+the spirit of BEP 29:
+
+- **Closer to BEP 29:** favor the change.
+- **Away from BEP 29:** the change is still possible, but only for a very
+  compelling reason.
+- **Orthogonal to BEP 29:** use the standard weights: memory use, transfer
+  speed, code complexity and so on.
+
+In the description of the pull request, give:
+
+- the result, and the section of BEP 29 that it comes from;
+- the difference, if the letter and the spirit do not agree;
+- the very compelling reason, if the change moves away.
+
 ## What the reader can see
 
 - Everything you write outlives the context that produced it.
