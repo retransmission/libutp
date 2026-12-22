@@ -251,6 +251,14 @@ static const byte UTP_EXT_PADDING = 255;
 static constexpr size_t SACK_MAX_BYTES = 124;
 static_assert(SACK_MAX_BYTES % 4 == 0 && SACK_MAX_BYTES <= 255, "a multiple of 4 that fits the length byte");
 
+// The most packets in flight: as many as the longest selective ACK libutp writes reports on.
+// That is one for each bit, and the packet before the first bit, which is always missing.
+// The peer could ACK a packet past them only once ack_nr moves, long after it arrived.
+// Its RTT sample would be as long as the recovery, and so would the timeout.
+// A peer that writes shorter masks, such as an older libutp, can still cause such samples.
+static constexpr int MAX_FLIGHT_PACKETS = int(SACK_MAX_BYTES) * 8 + 1;
+static_assert(MAX_FLIGHT_PACKETS < OUTGOING_BUFFER_MAX_SIZE, "room for the FIN");
+
 struct PACKED_ATTRIBUTE PacketFormatAckV1 {
 	PacketFormatV1 pf;
 	byte ext_next;
@@ -834,7 +842,7 @@ struct UTPSocket {
 	utp_socket_stats _stats;
 
 	// What holds data back since send_limit_ms, for the *_limited_ms stats.
-	// is_full() sets it each time it decides.
+	// is_full() and is_write_full() set it each time they decide.
 	enum SendLimit : uint8 { SEND_LIMIT_NONE, SEND_LIMIT_APP, SEND_LIMIT_CWND, SEND_LIMIT_RWND };
 	SendLimit send_limit;
 	uint64 send_limit_ms;
@@ -1055,8 +1063,10 @@ struct UTPSocket {
 	void send_packet(OutgoingPacket *pkt);
 
 	// `resend`: the packet to send is a resend, which never waits for a lone MTU probe
-	bool is_full(int bytes = -1, bool resend = false);
-	// Mark the socket writable if the window has room again
+	bool is_full(int bytes, bool resend = false);
+	// Whether a write must wait: the window is full, or MAX_FLIGHT_PACKETS are queued
+	[[nodiscard]] bool is_write_full(int bytes = -1);
+	// Mark the socket writable if a write need not wait any more
 	void notify_writable();
 	// the most bytes in flight: the congestion window, the peer's receive
 	// window and opt_sndbuf. Not std::min() over an initializer list: that puts
@@ -1536,18 +1546,6 @@ bool UTPSocket::is_full(int bytes, bool resend)
 	else if (bytes > (int)packet_size) bytes = (int)packet_size;
 	size_t const max_send = this->max_send();
 
-	// subtract one to save space for the FIN packet
-	if (cur_window_packets >= OUTGOING_BUFFER_MAX_SIZE - 1) {
-
-		#if UTP_DEBUG_LOGGING
-		log(UTP_LOG_DEBUG, "is_full:false cur_window_packets:%d MAX:%d", cur_window_packets, OUTGOING_BUFFER_MAX_SIZE - 1);
-		#endif
-
-		last_maxed_out_window = ctx->current_ms;
-		set_send_limit(SEND_LIMIT_CWND);
-		return true;
-	}
-
 	#if UTP_DEBUG_LOGGING
 	log(UTP_LOG_DEBUG, "is_full:%s. cur_window:%u pkt:%u max:%u cur_window_packets:%u max_window:%u"
 		, (cur_window + bytes > max_send) ? "true" : "false"
@@ -1583,9 +1581,22 @@ bool UTPSocket::is_full(int bytes, bool resend)
 	return false;
 }
 
+bool UTPSocket::is_write_full(int const bytes)
+{
+	if (cur_window_packets < MAX_FLIGHT_PACKETS) return is_full(bytes);
+
+	#if UTP_DEBUG_LOGGING
+	log(UTP_LOG_DEBUG, "is_write_full:true cur_window_packets:%d MAX:%d", cur_window_packets, MAX_FLIGHT_PACKETS);
+	#endif
+
+	last_maxed_out_window = ctx->current_ms;
+	set_send_limit(SEND_LIMIT_CWND);
+	return true;
+}
+
 void UTPSocket::notify_writable()
 {
-	if (state == CS_CONNECTED_FULL && !is_full()) {
+	if (state == CS_CONNECTED_FULL && !is_write_full()) {
 		state = CS_CONNECTED;
 		#if UTP_DEBUG_LOGGING
 		log(UTP_LOG_DEBUG, "Socket writable. max_window:%u cur_window:%u packet_size:%u",
@@ -5152,23 +5163,21 @@ static ssize_t write_bytes(utp_socket *conn, struct utp_iovec *iovec, size_t num
 	// don't send unless it will all fit in the window
 	size_t packet_size = conn->get_packet_size();
 	size_t num_to_send = std::min(bytes, packet_size);
-	while (!conn->is_full(num_to_send)) {
+	while (!conn->is_write_full(num_to_send)) {
 		// Send an outgoing packet.
 		// Also add it to the outgoing of packets that have been sent but not ACKed.
 
-		// When flush_packets() sends each full packet as soon as it is written, every pass
-		// of this loop adds packet_size bytes and one packet to the window, until is_full().
+		// When flush_packets() sends each full packet as soon as it is written, every pass of
+		// this loop adds packet_size bytes and one packet to the window, until is_write_full().
 		// Count those passes, write their packets, and send them with one flush.
 		size_t packets = 1;
 		if (num_to_send == packet_size && bytes >= 2 * packet_size && conn->sends_each_new_packet()) {
-			// is_full(num_to_send) just returned false: the window has room for a packet, and
-			// the send queue a free slot past the one kept for the FIN
+			// is_write_full() just returned false: the window has room for a packet, and fewer
+			// than MAX_FLIGHT_PACKETS are queued
 			const size_t room = (conn->max_send() - conn->cur_window) / packet_size;
-			// is_full() counts written packets, so flush_packets() does not send the packet
-			// that takes the last slot. Leave that packet to a pass of its own.
-			const size_t slots = OUTGOING_BUFFER_MAX_SIZE - 2 - conn->cur_window_packets;
+			const size_t slots = MAX_FLIGHT_PACKETS - conn->cur_window_packets;
 			// NOLINTNEXTLINE(modernize-min-max-use-initializer-list): see max_send()
-			packets = std::max<size_t>(1, std::min(std::min(bytes / packet_size, room), slots));
+			packets = std::min(std::min(bytes / packet_size, room), slots);
 		}
 		for (size_t i = 1; i <= packets; ++i) {
 			bytes -= num_to_send;
@@ -5196,7 +5205,7 @@ static ssize_t write_bytes(utp_socket *conn, struct utp_iovec *iovec, size_t num
 		}
 	}
 
-	bool full = conn->is_full();
+	bool full = conn->is_write_full();
 	if (full) {
 		// mark the socket as not being writable.
 		conn->state = CS_CONNECTED_FULL;

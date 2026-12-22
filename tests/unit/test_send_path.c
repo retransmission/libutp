@@ -2,8 +2,9 @@
  * The send path of utp_write(): every byte it accepts goes out once, in
  * order, within the send limit, also when a UTP_SENDTO callback lowers
  * UTP_SNDBUF in the middle of a run of packets, when a write fills a
- * partial packet that Nagle holds, and when a run reaches the last free
- * slot of the send queue; after a timeout, every lost packet goes out again.
+ * partial packet that Nagle holds, when a run reaches the most packets in
+ * flight, and when as many wait for the peer's window; after a timeout,
+ * every lost packet goes out again.
  */
 #include "utp_test.h"
 
@@ -11,8 +12,8 @@
 
 enum { HEADER = 20 };
 
-// OUTGOING_BUFFER_MAX_SIZE in utp_internal.cpp: packets the send queue holds
-enum { SEND_QUEUE_SLOTS = 1024 };
+// MAX_FLIGHT_PACKETS in utp_internal.cpp
+enum { MAX_FLIGHT = 1 + 124 * 8 };
 
 // Data packets seen by the hook, by seq_nr; length is the payload.
 static unsigned transmissions[65536];
@@ -286,43 +287,88 @@ static void check_write_onto_held_packet(void)
 	utp_destroy(ctx);
 }
 
-// A run stops one packet short of the last free slot of the send queue. A pass of its own writes
-// the packet for that slot; is_full() counts it, so that pass does not send it. The next ACK
-// does, with nothing more written.
-static void check_last_slot(void)
+// A run stops at MAX_FLIGHT packets in flight, with no packet left waiting. An ACK of one packet
+// makes the socket writable, with room for one more.
+static void check_full_flight(void)
 {
 	utp_context *ctx;
-	// at the 576-byte MTU floor no MTU probe is sent, and a full send queue fits the default
+	// at the 576-byte MTU floor no MTU probe is sent, and a full flight fits the default
 	// UTP_SNDBUF and peer window
 	utp_socket *s = open_connection(&ctx, 576);
 	size_t const packet = 576 - HEADER;
 
-	// ACK after 50 ms: max_send_window() then allows more than a full send queue of packets.
+	// ACK after 50 ms: max_send_window() then allows more than a full flight of packets.
 	// The window grows by a few packets per round trip. Write whole packets, so no partial
 	// packet takes a slot.
-	int queue_full = 0;
-	for (int round = 0; round < 400 && !queue_full; round++) {
+	int flight_full = 0;
+	for (int round = 0; round < 400 && !flight_full; round++) {
 		for (int w = 0; w < 64 && write_stream_bytes(s, 64 * packet) == (ssize_t)(64 * packet); w++) {
 		}
-		queue_full = (uint16)(last_seq - acked) == SEND_QUEUE_SLOTS - 2;
-		if (queue_full) break;
+		flight_full = (uint16)(last_seq - acked) == MAX_FLIGHT;
+		if (flight_full) break;
 		test_now_ms += 50;
 		acked = last_seq;
 		test_conn_ack(&conn, acked);
 	}
-	test_expect(queue_full, "last slot: the send queue fills (%u packets in flight)", (uint16)(last_seq - acked));
-	test_expect(stream_written - payload_sent == packet,
-		"last slot: one full packet waits (%zu bytes unsent, packet %zu)", stream_written - payload_sent, packet);
+	test_expect(flight_full, "full flight: %u packets in flight", (uint16)(last_seq - acked));
+	test_expect(payload_sent == stream_written, "full flight: no packet waits (%zu bytes unsent)",
+		stream_written - payload_sent);
 
 	uint16 const before = last_seq;
+	int const writable = test_on_writable;
+	uint32 const limited_ms = utp_get_stats(s)->cwnd_limited_ms;
 	test_now_ms += 50;
+	test_conn_ack(&conn, acked); // acks nothing new
+	test_expect(test_on_writable == writable, "full flight: not writable");
 	acked = (uint16)(acked + 1);
 	test_conn_ack(&conn, acked);
-	test_expect(last_seq == (uint16)(before + 1), "last slot: the ACK sends the waiting packet");
+	test_expect(test_on_writable == writable + 1, "full flight: writable after an ACK of one packet");
+	uint32 const waited_ms = utp_get_stats(s)->cwnd_limited_ms - limited_ms;
+	test_expect(waited_ms == 50, "full flight: %u ms count as waiting for the send window", waited_ms);
+	ssize_t const n = write_stream_bytes(s, 64 * packet);
+	test_expect(n == (ssize_t)packet && last_seq == (uint16)(before + 1),
+		"full flight: after an ACK of one packet, one more goes out (%zd bytes accepted)", n);
 	test_expect(payload_sent == stream_written,
-		"last slot: %zu bytes sent for %zu accepted", payload_sent, stream_written);
-	test_expect(in_order, "last slot: packets first sent in seq_nr order");
-	test_expect(wrong_bytes == 0, "last slot: the payload is the stream written (%zu bytes differ)", wrong_bytes);
+		"full flight: %zu bytes sent for %zu accepted", payload_sent, stream_written);
+	test_expect(in_order, "full flight: packets first sent in seq_nr order");
+	test_expect(wrong_bytes == 0, "full flight: the payload is the stream written (%zu bytes differ)", wrong_bytes);
+	utp_destroy(ctx);
+}
+
+// The peer's window has room for a small write, but not for a full packet: MAX_FLIGHT packets are
+// written and none is sent. They are not in flight, so they go out as soon as the window opens.
+static void check_full_unsent_queue(void)
+{
+	utp_context *ctx;
+	utp_socket *s = open_connection(&ctx, 576);
+	size_t const packet = 576 - HEADER;
+	for (int round = 0; round < 400 && test_max_window < (long)(MAX_FLIGHT * packet); round++) {
+		while (write_stream_bytes(s, 64 * packet) > 0) {
+		}
+		test_now_ms += 50;
+		acked = last_seq;
+		test_conn_ack(&conn, acked);
+	}
+
+	uint32 const open_window = test_peer_window;
+	test_peer_window = 300;
+	test_conn_ack(&conn, acked);
+	size_t const sent_before = payload_sent;
+	while (write_stream_bytes(s, 100) > 0) {
+	}
+	test_expect(payload_sent == sent_before && stream_written - sent_before > (MAX_FLIGHT - 1) * packet,
+		"unsent queue: %zu bytes wait, %zu sent", stream_written - payload_sent, payload_sent - sent_before);
+
+	test_peer_window = open_window;
+	test_conn_ack(&conn, acked);
+	// Nagle holds the last packet, which is not full, while others are in flight
+	test_expect((uint16)(last_seq - acked) == MAX_FLIGHT - 1,
+		"unsent queue: %u packets go out when the window opens", (uint16)(last_seq - acked));
+	ack_all();
+	test_expect(payload_sent == stream_written,
+		"unsent queue: %zu bytes sent for %zu accepted", payload_sent, stream_written);
+	test_expect(in_order, "unsent queue: packets first sent in seq_nr order");
+	test_expect(wrong_bytes == 0, "unsent queue: the payload is the stream written (%zu bytes differ)", wrong_bytes);
 	utp_destroy(ctx);
 }
 
@@ -362,7 +408,8 @@ int main(void)
 	check_peer_window();
 	check_sndbuf_lowered_in_callback();
 	check_write_onto_held_packet();
-	check_last_slot();
+	check_full_flight();
+	check_full_unsent_queue();
 	check_unsent_run_after_timeout();
 	check_resend_after_timeout();
 	return test_result();

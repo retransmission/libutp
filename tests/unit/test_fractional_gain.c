@@ -35,7 +35,7 @@ static void receive_ack(utp_context *ctx, const byte *syn, uint16 ack_nr)
 	test_receive_pkt(ctx, &test_ipv4, &p);
 }
 
-// Fill the congestion window, or the 1023 packets libutp keeps in flight if that is less, and
+// Fill the congestion window, or the 993 packets libutp keeps in flight if that is less, and
 // return how many packets were sent.
 // Loops because a single utp_write() is bounded by sizeof test_data (64 KiB).
 static size_t send_full_flight(utp_socket *s)

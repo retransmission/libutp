@@ -211,7 +211,7 @@ typedef struct {
 	// Where the time went since the first utp_write(), in ms, up to the
 	// clock libutp read last:
 	uint32 cwnd_limited_ms;	// data waited for the send window: the congestion window,
-				// UTP_SNDBUF or a full send buffer
+				// UTP_SNDBUF or the most packets libutp keeps in flight
 	uint32 rwnd_limited_ms;	// data waited for the receive window the peer advertised
 	uint32 app_limited_ms;	// the window had room: the app had nothing more to send, or nothing
 	uint32 loss_cuts;	// congestion window cuts for a loss, one per window of lost packets. A cut
