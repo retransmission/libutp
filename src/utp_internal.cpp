@@ -1105,6 +1105,13 @@ struct UTPSocket {
 	}
 };
 
+static int32 clamp_to_int32(int64 value)
+{
+	// -INT32_MAX, not INT32_MIN: apply_ccontrol() negates the drift
+	constexpr int64 limit = std::numeric_limits<int32>::max();
+	return int32(std::max(-limit, std::min(limit, value)));
+}
+
 static void removeSocketFromAckList(UTPSocket *conn)
 {
 	const auto ida = conn->ida;
@@ -3532,12 +3539,12 @@ size_t utp_process_incoming(UTPSocket *conn, const byte *packet, size_t len, boo
 
 		if (conn->ctx->current_ms > conn->average_sample_time) {
 
-			int32 prev_average_delay = conn->average_delay;
+			// The peer sends the delay samples, so two slots can be up to 2^32 apart:
+			// their distance needs 64 bits.
+			int64 prev_average_delay = conn->average_delay;
 
-			assert(conn->current_delay_sum / conn->current_delay_samples < INT_MAX);
-			assert(conn->current_delay_sum / conn->current_delay_samples > -INT_MAX);
 			// write the new average
-			conn->average_delay = (int32)(conn->current_delay_sum / conn->current_delay_samples);
+			int64 average_delay = conn->current_delay_sum / conn->current_delay_samples;
 			// each slot represents 5 seconds
 			conn->average_sample_time += 5000;
 
@@ -3551,11 +3558,11 @@ size_t utp_process_incoming(UTPSocket *conn, const byte *packet, size_t len, boo
 			// of the curve formed by the average delay samples,
 			// we can cancel out the actual offset to make sure
 			// we won't have problems with wrapping.
-			int min_sample = std::min<int32>(prev_average_delay, conn->average_delay);
-			int max_sample = std::max<int32>(prev_average_delay, conn->average_delay);
+			const int64 min_sample = std::min(prev_average_delay, average_delay);
+			const int64 max_sample = std::max(prev_average_delay, average_delay);
 
 			// normalize around zero. Try to keep the min <= 0 and max >= 0
-			int adjust = 0;
+			int64 adjust = 0;
 			if (min_sample > 0) {
 				// adjust all samples (and the baseline) down by min_sample
 				adjust = -min_sample;
@@ -3564,11 +3571,12 @@ size_t utp_process_incoming(UTPSocket *conn, const byte *packet, size_t len, boo
 				adjust = -max_sample;
 			}
 			if (adjust) {
-				conn->average_delay_base -= adjust;
-				conn->average_delay += adjust;
+				conn->average_delay_base -= uint32(adjust);
+				average_delay += adjust;
 				prev_average_delay += adjust;
 			}
 //#endif
+			conn->average_delay = clamp_to_int32(average_delay);
 
 			// update the clock drift estimate
 			// the unit is microseconds per 5 seconds
@@ -3579,7 +3587,7 @@ size_t utp_process_incoming(UTPSocket *conn, const byte *packet, size_t len, boo
 			// trend, it will show up in this value
 
 			//int64 slope = 0;
-			int32 drift = conn->average_delay - prev_average_delay;
+			const int32 drift = clamp_to_int32(average_delay - prev_average_delay);
 
 			// clock_drift is a rolling average
 			conn->clock_drift = (int64(conn->clock_drift) * 7 + drift) / 8;
