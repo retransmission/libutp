@@ -1,7 +1,7 @@
 #!/bin/bash
 # Build utp-bench against libutp commits of this repository, one variant per NAME=REF.
 #
-#   build.sh [--shared] NAME=REF[+REF...] ...      e.g. build.sh base=post-3.4-transmission mine=HEAD
+#   build.sh [--shared] NAME=REF[+REF...] ...      e.g. build.sh base=main mine=HEAD
 #
 # Each variant is REF, or REF with the other REFs merged onto it, built into bench/out/NAME/utp-bench
 # (OUT=DIR to change). utp-bench.cc always comes from the working tree, so every variant runs the same

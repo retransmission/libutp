@@ -12,8 +12,8 @@ Measures libutp alone: one sending and one receiving `utp_context` in one proces
 ## Build
 
 ```sh
-bench/build.sh base=post-3.4-transmission mine=HEAD     # -> bench/out/{base,mine}/utp-bench
-bench/build.sh both=post-3.4-transmission+my/branch     # a ref with other refs merged onto it
+bench/build.sh base=main mine=HEAD     # -> bench/out/{base,mine}/utp-bench
+bench/build.sh both=main+my/branch     # a ref with other refs merged onto it
 ```
 
 Each variant is built in a temporary worktree. libutp is linked statically with LTO by default, which is how clients usually embed it. `--shared` builds libutp as a shared library instead, so `perf` shows libutp as its own binary; it overstates per-call costs, so use it for profiles, not for A/B numbers. `utp-bench.cc` always comes from the working tree, so every variant runs the same benchmark. `EXTRA_FLAGS` go to every compile, e.g. `EXTRA_FLAGS="-fsanitize=address,undefined -UNDEBUG -D_DEBUG"` for a sanitizer build with libutp's asserts on.

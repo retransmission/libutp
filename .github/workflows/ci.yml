@@ -2,10 +2,10 @@ name: CI
 on:
   push:
     branches:
-      - "*-transmission"
+      - main
   pull_request:
     branches:
-      - "*-transmission"
+      - main
 permissions:
   contents: read
 concurrency:
