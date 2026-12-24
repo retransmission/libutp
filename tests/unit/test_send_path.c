@@ -3,8 +3,8 @@
  * order, within the send limit, also when a UTP_SENDTO callback lowers
  * UTP_SNDBUF in the middle of a run of packets, when a write fills a
  * partial packet that Nagle holds, when a run reaches the most packets in
- * flight, and when as many wait for room in UTP_SNDBUF; after a timeout,
- * every lost packet goes out again.
+ * flight, and when all but one of as many wait for room in UTP_SNDBUF;
+ * after a timeout, every lost packet goes out again.
  */
 #include "utp_test.h"
 
@@ -335,8 +335,9 @@ static void check_full_flight(void)
 	utp_destroy(ctx);
 }
 
-// UTP_SNDBUF has room for a small write, but not for a full packet: MAX_FLIGHT packets are
-// written and none is sent. They are not in flight, so they go out as soon as there is room.
+// A small packet in flight leaves UTP_SNDBUF room for a small write, but not for a full packet:
+// MAX_FLIGHT packets are queued and only that one is sent. The rest are not in flight, so they go
+// out as soon as there is room.
 // Not a small peer window: a write counts the bytes that wait behind one.
 static void check_full_unsent_queue(void)
 {
@@ -352,11 +353,14 @@ static void check_full_unsent_queue(void)
 	}
 
 	int const sndbuf = utp_getsockopt(s, UTP_SNDBUF);
-	utp_setsockopt(s, UTP_SNDBUF, 300);
+	utp_setsockopt(s, UTP_SNDBUF, (int)packet);
+	write_stream_bytes(s, 100);
+	test_expect(payload_sent == stream_written && last_seq == (uint16)(acked + 1),
+		"unsent queue: one small packet in flight");
 	size_t const sent_before = payload_sent;
 	while (write_stream_bytes(s, 100) > 0) {
 	}
-	test_expect(payload_sent == sent_before && stream_written - sent_before > (MAX_FLIGHT - 1) * packet,
+	test_expect(payload_sent == sent_before && stream_written - sent_before > (MAX_FLIGHT - 2) * packet,
 		"unsent queue: %zu bytes wait, %zu sent", stream_written - payload_sent, payload_sent - sent_before);
 
 	utp_setsockopt(s, UTP_SNDBUF, sndbuf);
