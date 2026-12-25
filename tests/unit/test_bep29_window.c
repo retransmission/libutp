@@ -92,9 +92,17 @@ static void ack_with_window(struct test_conn *c, uint32 window)
 	test_conn_ack(c, test_seq_of(test_sent));
 }
 
-// Behind a peer window too small for a full packet, nothing goes out for 15 s.
+// Whether `ms` is `want`, or up to one interval of utp_check_timeouts() (100 ms) later
+static int on_time(uint64 ms, uint64 want) { return ms >= want && ms <= want + 100; }
+
+// The RTO of these connections, and the longest wait between two window probes, in ms
+enum { RTO = 250, MAX_DELAY = 15000 };
+// The RTO before the first round trip sample, in ms
+enum { INITIAL_RTO = 3000 };
+
+// Behind a peer window too small for a full packet, nothing goes out for `delay` ms.
 // Then the socket is writable, and exactly one packet goes out, of `probe` bytes.
-static void expect_window_probe(struct test_conn *c, const char *what, size_t probe)
+static void expect_window_probe(struct test_conn *c, const char *what, uint64 delay, size_t probe)
 {
 	uint64 const start = test_now_ms;
 	size_t const before = test_sent_count;
@@ -102,11 +110,11 @@ static void expect_window_probe(struct test_conn *c, const char *what, size_t pr
 		"%s: nothing is sent", what);
 	int const writable = test_on_writable;
 	while (test_on_writable == writable && test_now_ms < start + 20000) {
-		test_now_ms += 500;
+		test_now_ms += 50;
 		utp_check_timeouts(c->ctx);
 	}
-	test_expect(test_now_ms - start == 15000 && test_sent_count == before,
-		"%s: writable again after %u ms (want 15000)", what, (unsigned)(test_now_ms - start));
+	test_expect(on_time(test_now_ms - start, delay) && test_sent_count == before,
+		"%s: writable again after %u ms (want %u)", what, (unsigned)(test_now_ms - start), (unsigned)delay);
 	long const written = (long)utp_write(c->s, test_data, sizeof test_data);
 	test_expect(written == (long)probe && test_sent_count == before + 1
 		&& test_type_of(test_sent) == TEST_ST_DATA && test_sent_len == TEST_HEADER + probe,
@@ -133,8 +141,8 @@ static void expect_full_packets(struct test_conn *c, const char *what, size_t mt
 
 static uint64 const mtus[] = { MTU, 1472 };
 
-// Every 15 s, a window too small for a full packet lets out what fits it. Then
-// an open window lets full packets out again.
+// One RTO after each ACK, a window too small for a full packet lets out what fits
+// it. Then an open window lets full packets out again.
 static void check_window_probe(const struct test_peer *peer)
 {
 	static uint32 const windows[] = { 1, 100, MTU - TEST_HEADER - 1 };
@@ -146,7 +154,7 @@ static void check_window_probe(const struct test_peer *peer)
 				(unsigned)mtus[m], peer->name);
 			for (int i = 0; i < 2; i++) {
 				ack_with_window(&c, windows[w]);
-				expect_window_probe(&c, what, windows[w]);
+				expect_window_probe(&c, what, RTO, windows[w]);
 			}
 			ack_with_window(&c, 1 << 20);
 			expect_full_packets(&c, what, (size_t)mtus[m]);
@@ -168,9 +176,6 @@ static uint64 wait_for_packet(struct test_conn *c)
 	return test_now_ms - start;
 }
 
-// Whether `ms` is `want`, or up to one interval of utp_check_timeouts() (100 ms) later
-static int on_time(uint64 ms, uint64 want) { return ms >= want && ms <= want + 100; }
-
 // Whether the last two packets sent are a probe of a window of 0: an ACK, and a
 // copy of `acked`, the last packet the peer acked, with one byte of payload and
 // the connection id, the window and the ack_nr of the ACK.
@@ -185,9 +190,13 @@ static int is_zero_window_probe(uint16 acked)
 		&& test_ack_of(test_sent) == test_ack_of(ack);
 }
 
-// A peer that does not read keeps its window at 0. Every 15 s a probe asks for
-// the window, no new data goes out, and the connection stays open as long as
-// the peer answers.
+// How long the first probes of a window of 0 wait, in ms, while the peer answers each
+static uint64 const delays[] = { RTO, 500, 1000, 2000, 4000, 8000, MAX_DELAY, MAX_DELAY };
+enum { DELAYS = sizeof delays / sizeof delays[0] };
+
+// A peer that does not read keeps its window at 0. Probes ask for the window,
+// less and less often down to every 15 s, no new data goes out, and the
+// connection stays open as long as the peer answers.
 static void check_zero_window(const struct test_peer *peer)
 {
 	for (size_t m = 0; m < 2; m++) {
@@ -196,14 +205,14 @@ static void check_zero_window(const struct test_peer *peer)
 		snprintf(what, sizeof what, "zero window at MTU %u, %s", (unsigned)mtus[m], peer->name);
 		uint16 const acked = test_seq_of(test_sent);
 		ack_with_window(&c, 0);
-		for (int i = 0; i < 8; i++) {
+		for (int i = 0; i < DELAYS; i++) {
 			size_t const before = test_sent_count;
 			test_expect(utp_write(c.s, test_data, sizeof test_data) == 0 && test_sent_count == before,
 				"%s: nothing is sent", what);
 			uint64 const waited = wait_for_packet(&c);
-			test_expect(on_time(waited, 15000) && test_sent_count == before + 2
-				&& is_zero_window_probe(acked), "%s: a probe of %zu bytes after %u ms (want 15000)",
-				what, test_sent_len, (unsigned)waited);
+			test_expect(on_time(waited, delays[i]) && test_sent_count == before + 2
+				&& is_zero_window_probe(acked), "%s: a probe of %zu bytes after %u ms (want %u)",
+				what, test_sent_len, (unsigned)waited, (unsigned)delays[i]);
 			test_conn_ack(&c, acked);
 		}
 		ack_with_window(&c, 1 << 20);
@@ -213,15 +222,63 @@ static void check_zero_window(const struct test_peer *peer)
 	}
 }
 
-// A probe that gets no answer goes out again with the backoff of the RTO, 250 ms
-// here. An answer starts the 15 s over; none for 31 s ends the connection.
+// An ACK of a packet, or a window with room for a full one, starts the backoff of
+// the probes over. The peer's window is 0 again right after.
+static void check_zero_window_backoff_reset(const struct test_peer *peer)
+{
+	for (int data = 0; data < 2; data++) {
+		struct test_conn c = connected_at_mtu(peer, MTU);
+		uint16 acked = test_seq_of(test_sent);
+		for (int round = 0; round < 3; round++) {
+			ack_with_window(&c, 0);
+			(void)utp_write(c.s, test_data, sizeof test_data);
+			for (int i = 0; i < 4; i++) {
+				uint64 const waited = wait_for_packet(&c);
+				test_expect(on_time(waited, delays[i]) && is_zero_window_probe(acked),
+					"backoff %s: round %d, probe %d after %u ms (want %u)", peer->name, round, i,
+					(unsigned)waited, (unsigned)delays[i]);
+				test_conn_ack(&c, acked);
+			}
+			// room for a full packet, but nothing is written before it closes; or a small packet
+			test_peer_window = data ? 100 : 1 << 20;
+			test_conn_ack(&c, acked);
+			if (!data) continue;
+			while (utp_write(c.s, test_data, sizeof test_data) == 0) {
+				test_now_ms += 50;
+				utp_check_timeouts(c.ctx);
+			}
+			acked = test_seq_of(test_sent);
+		}
+		utp_destroy(c.ctx);
+	}
+}
+
+// Ten minutes behind a window of 0: few probes, and the connection stays open.
+static void check_zero_window_long(const struct test_peer *peer)
+{
+	struct test_conn c = connected_at_mtu(peer, MTU);
+	uint16 const acked = test_seq_of(test_sent);
+	ack_with_window(&c, 0);
+	(void)utp_write(c.s, test_data, sizeof test_data);
+	unsigned probes = 0;
+	for (uint64 const start = test_now_ms; test_now_ms < start + 600000 && test_error == -1; probes++) {
+		(void)wait_for_packet(&c);
+		test_conn_ack(&c, acked);
+	}
+	test_expect(probes >= 40 && probes <= 46 && test_error == -1,
+		"long zero window %s: %u probes in 10 minutes, error %d", peer->name, probes, test_error);
+	utp_destroy(c.ctx);
+}
+
+// A probe that gets no answer goes out again with the backoff of the RTO. None
+// for 31 s ends the connection.
 static void check_zero_window_no_answer(const struct test_peer *peer)
 {
 	struct test_conn c = connected_at_mtu(peer, MTU);
 	uint16 const acked = test_seq_of(test_sent);
 	ack_with_window(&c, 0);
 	(void)utp_write(c.s, test_data, sizeof test_data);
-	static uint64 const lost[] = { 15000, 250, 500, 1000 };
+	static uint64 const lost[] = { RTO, RTO, 500, 1000 };
 	for (size_t i = 0; i < sizeof lost / sizeof lost[0]; i++) {
 		uint64 const waited = wait_for_packet(&c);
 		test_expect(on_time(waited, lost[i]) && is_zero_window_probe(acked),
@@ -230,7 +287,7 @@ static void check_zero_window_no_answer(const struct test_peer *peer)
 	}
 	test_conn_ack(&c, acked);
 	uint64 const waited = wait_for_packet(&c);
-	test_expect(on_time(waited, 15000), "no answer %s: %u ms after an answer (want 15000)",
+	test_expect(on_time(waited, 500), "no answer %s: %u ms after an answer (want 500)",
 		peer->name, (unsigned)waited);
 
 	uint64 const first = test_now_ms;
@@ -265,17 +322,17 @@ static void check_zero_window_idle(const struct test_peer *peer)
 }
 
 // The peer accepts a connection with a window of 0. It is half open until data
-// arrives, so the first probe is one new byte, and later ones are not.
+// arrives, so the first probe is one new byte, after 15 s, and later ones are not.
 static void check_zero_window_half_open(const struct test_peer *peer)
 {
 	struct test_conn c = test_connected(peer, MTU, 10, SYN_SEQ);
 	ack_with_window(&c, 0);
-	expect_window_probe(&c, peer->name, 1);
+	expect_window_probe(&c, peer->name, MAX_DELAY, 1);
 	uint16 const first = test_seq_of(test_sent);
 	ack_with_window(&c, 0);
 	(void)utp_write(c.s, test_data, sizeof test_data);
 	uint64 const waited = wait_for_packet(&c);
-	test_expect(first == SYN_SEQ + 1 && on_time(waited, 15000) && is_zero_window_probe(first),
+	test_expect(first == SYN_SEQ + 1 && on_time(waited, RTO) && is_zero_window_probe(first),
 		"half open %s: after packet %u, a probe after %u ms", peer->name, first, (unsigned)waited);
 	utp_destroy(c.ctx);
 }
@@ -294,7 +351,7 @@ static void check_zero_window_accepted(const struct test_peer *peer)
 	utp_issue_deferred_acks(c.ctx);
 	(void)utp_write(c.s, test_data, sizeof test_data);
 	uint64 const waited = wait_for_packet(&c);
-	test_expect(on_time(waited, 15000) && is_zero_window_probe((uint16)(first - 1)),
+	test_expect(on_time(waited, INITIAL_RTO) && is_zero_window_probe((uint16)(first - 1)),
 		"accepted %s: a probe after %u ms", peer->name, (unsigned)waited);
 	utp_destroy(c.ctx);
 }
@@ -307,33 +364,33 @@ static void check_window_probe_clock_wrap(const struct test_peer *peer)
 	test_now_ms = 0xffffff00;
 	ack_with_window(&c, 0);
 	(void)utp_write(c.s, test_data, sizeof test_data);
-	test_now_ms = (uint32)(test_now_ms + 15000);
+	test_now_ms = (uint32)(test_now_ms + RTO);
 	size_t const before = test_sent_count;
 	utp_check_timeouts(c.ctx);
 	test_expect(test_sent_count == before + 2 && is_zero_window_probe(acked),
-		"clock wrap %s: a window probe goes out 15 s later", peer->name);
+		"clock wrap %s: a window probe goes out one RTO later", peer->name);
 	utp_destroy(c.ctx);
 }
 
-// The peer's window stays small while it sends data, more often than every 15 s.
+// The peer's window stays small while it sends data, more often than once per RTO.
 static void check_window_probe_peer_sends(const struct test_peer *peer)
 {
 	enum { WINDOW = 100 };
-	struct test_conn c = test_connected(peer, MTU, 10, SYN_SEQ);
+	struct test_conn c = connected_at_mtu(peer, MTU);
 	ack_with_window(&c, WINDOW);
 	for (int i = 0; i < 3; i++) {
 		uint64 const start = test_now_ms;
 		while (utp_write(c.s, test_data, sizeof test_data) == 0 && test_now_ms < start + 60000) {
-			test_now_ms += 5000;
+			test_now_ms += 100;
 			struct test_pkt p = test_conn_pkt(&c, TEST_ST_DATA, c.peer_seq++);
 			p.data = test_data;
 			p.len = 1;
 			test_receive_pkt(c.ctx, c.peer, &p);
 			utp_check_timeouts(c.ctx);
 		}
-		test_expect(test_now_ms - start == 15000 && test_sent_len == TEST_HEADER + WINDOW,
-			"peer sends %s: a packet of %zu bytes after %u ms (want 15000)", peer->name,
-			test_sent_len, (unsigned)(test_now_ms - start));
+		test_expect(on_time(test_now_ms - start, RTO) && test_sent_len == TEST_HEADER + WINDOW,
+			"peer sends %s: a packet of %zu bytes after %u ms (want %u)", peer->name,
+			test_sent_len, (unsigned)(test_now_ms - start), (unsigned)RTO);
 		ack_with_window(&c, WINDOW);
 	}
 	utp_destroy(c.ctx);
@@ -347,7 +404,7 @@ static void check_window_below_new_packet_size(const struct test_peer *peer)
 	struct test_conn c = test_connected(peer, 1472, 10, SYN_SEQ);
 	(void)test_write_until_probe(&c, sizeof test_data, 1);
 	ack_with_window(&c, WINDOW);
-	expect_window_probe(&c, peer->name, WINDOW);
+	expect_window_probe(&c, peer->name, RTO, WINDOW);
 	utp_destroy(c.ctx);
 }
 
@@ -366,7 +423,7 @@ static void check_small_window_small_writes(const struct test_peer *peer)
 		"small writes %s: it goes out (%zu)", peer->name, test_sent_len);
 
 	ack_with_window(&c, 100);
-	test_now_ms += 15000;
+	test_now_ms += RTO;
 	utp_check_timeouts(c.ctx);
 	test_expect(utp_write(c.s, test_data, 60) == 60 && test_sent_len == TEST_HEADER + 60
 		&& utp_write(c.s, test_data, 40) == 40 && utp_write(c.s, test_data, 1) == 0,
@@ -390,7 +447,7 @@ static void check_small_window_accepted(const struct test_peer *peer)
 		test_receive_pkt(c.ctx, c.peer, &p);
 		char what[80];
 		snprintf(what, sizeof what, "accepted at %llu ms, %s", (unsigned long long)clocks[i], peer->name);
-		expect_window_probe(&c, what, 100);
+		expect_window_probe(&c, what, INITIAL_RTO, 100);
 		utp_destroy(c.ctx);
 	}
 }
@@ -449,6 +506,8 @@ static void check_all(const struct test_peer *peer)
 	check_peer_window(peer);
 	check_window_probe(peer);
 	check_zero_window(peer);
+	check_zero_window_backoff_reset(peer);
+	check_zero_window_long(peer);
 	check_zero_window_no_answer(peer);
 	check_zero_window_idle(peer);
 	check_zero_window_half_open(peer);

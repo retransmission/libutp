@@ -192,6 +192,7 @@ utp_socket*	utp_create_socket(utp_context *ctx)
 	conn->rto_timeout			= 0;
 	conn->zerowindow_time		= 0;
 	conn->window_probes			= 0;
+	conn->window_probe_backoff	= 0;
 	conn->average_delay			= 0;
 	conn->current_delay_samples	= 0;
 	conn->cur_window			= 0;

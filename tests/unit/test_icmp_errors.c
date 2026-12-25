@@ -151,7 +151,7 @@ static struct test_conn window_probe_reported(const struct test_peer *peer, stru
 	test_conn_ack(&c, test_seq_of(test_sent));
 	test_expect(utp_write(c.s, test_data, 1) == 0, "window probe %s: a write waits", peer->name);
 	size_t const first = test_sent_count;
-	test_now_ms += 15000;
+	test_now_ms += 250;
 	utp_check_timeouts(c.ctx);
 	size_t const end = test_sent_count;
 	test_expect(end > first, "window probe %s: it goes out", peer->name);

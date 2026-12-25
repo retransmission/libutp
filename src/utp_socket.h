@@ -46,6 +46,8 @@
 // An accepted connection is half open until the peer shows that it got the SYN-ACK. It ends with
 // UTP_ETIMEDOUT this many ms after the SYN, or after the last repeated SYN answered.
 #define SYN_RECV_TIMEOUT 30000
+// The longest wait (ms) between two window probes of a peer that answers them
+#define MAX_WINDOW_PROBE_DELAY 15000
 #define CUR_DELAY_SIZE 3
 // experiments suggest that a clock skew of 10 ms per 325 seconds
 // is not impossible. Reset delay_base every 13 minutes. The clock
@@ -445,6 +447,9 @@ struct UTPSocket {
 	uint64 zerowindow_time;
 	// Probes of a window of 0 sent since the peer last advertised it
 	byte window_probes;
+	// Probes the peer answered with a window of 0 since it last acked a packet or had room for a
+	// full one. Each doubles the time to the next (window_probe_delay()).
+	byte window_probe_backoff;
 
 	// Connection IDs are 16 bits, as on the wire. The two IDs of a
 	// connection are one apart, so they can be 0xffff and 0.
@@ -825,6 +830,16 @@ struct UTPSocket {
 	[[nodiscard]] bool window_probe_due() const noexcept
 	{
 		return (int)(ctx->current_ms - zerowindow_time) >= 0;
+	}
+	// How long (ms) a peer window too small for a full packet holds new packets before a window
+	// probe goes out. The peer may never announce that the window opened (libtorrent does not), or
+	// the ACK that did may be lost. As in TCP (RFC 9293, 3.8.6.1), the first probe goes after one
+	// RTO, and later ones back off while the window stays closed. The probe of a half-open peer
+	// is a byte past its window, so that one waits the longest.
+	[[nodiscard]] uint window_probe_delay() const noexcept
+	{
+		return peer_half_open() ? MAX_WINDOW_PROBE_DELAY
+			: std::min<uint>(rto << window_probe_backoff, MAX_WINDOW_PROBE_DELAY);
 	}
 	// The most payload of a new packet. A peer window below a full packet holds new packets, so
 	// that they do not shrink to each small opening (RFC 9293, 3.8.6.2.1), until a window probe

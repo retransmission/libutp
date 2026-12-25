@@ -45,9 +45,6 @@
 // section 5.2.
 #define DATA_ACK_NR_ALLOWED_WINDOW OUTGOING_BUFFER_MAX_SIZE
 
-// How long (ms) a peer window too small for a full packet holds new packets before one window
-// probe goes out: the ACK that opened the window may be lost.
-#define WINDOW_PROBE_DELAY 15000
 // How much older (µs) a peer's ACK with the same ack_nr may be and still count as one the
 // network reordered. Far longer than two ACKs sent close together get swapped by; far shorter
 // than the 71.6 minutes after which the 32-bit timestamp wraps and a newer one looks older.
@@ -455,12 +452,18 @@ static void update_peer_window(UTPSocket *conn, const PacketFormatV1 *pf1, const
 		: !overtaken && !wrapping_compare_less(pk_seq_nr, conn->window_seq_nr, SEQ_NR_MASK)
 			&& (pk_seq_nr != conn->window_seq_nr || newer_ack);
 	if (current) {
+		// A peer that takes data again gets the next probe soon. One that answers a probe with
+		// a window still closed gets it later each time.
+		if (acks > 0 || pf1->windowsize >= conn->get_packet_size())
+			conn->window_probe_backoff = 0;
+		else if (conn->window_probes > 0 && conn->window_probe_delay() < MAX_WINDOW_PROBE_DELAY)
+			++conn->window_probe_backoff;
 		// The window probe is due this long after the window falls below a full packet. An ACK
 		// of a packet puts it off whatever the window: ack_packet() in ack_sent_packets() may raise the packet
 		// size above it. A small window that repeats does not: a peer that sends it with data
 		// of its own would hold ours for good.
 		if (acks > 0 || pf1->windowsize == 0 || conn->max_window_user >= conn->get_packet_size())
-			conn->zerowindow_time = conn->ctx->current_ms + WINDOW_PROBE_DELAY;
+			conn->zerowindow_time = conn->ctx->current_ms + conn->window_probe_delay();
 		conn->window_probes = 0;
 		conn->max_window_user = pf1->windowsize;
 		conn->window_seq_nr = pk_seq_nr;
