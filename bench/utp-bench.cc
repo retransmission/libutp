@@ -116,6 +116,7 @@ struct Options
     double reorder = 0;
     size_t reorder_gap = 3;
     double rate = 0; // bytes per ns; 0: no bottleneck
+    double app_rate = 0; // --app-rate-mbit, bytes per ns; 0: the sender writes whenever libutp takes it
     std::vector<std::pair<double, double>> rate_steps; // (seconds after the start, bytes per ns), ascending
     std::chrono::nanoseconds queue_limit{ std::chrono::milliseconds(100) };
     size_t queue_packets = 0;
@@ -210,6 +211,9 @@ OptionSpec const options[] = {
     { "--write-kib", "K", Scope::Any, nullptr,
       "bytes per write call (default 64; more needs --source-mib)",
       INT(1, 1 << 20, o.write_chunk = static_cast<size_t>(v) << 10) }, // up to 1 GiB
+    { "--app-rate-mbit", "R", Scope::Any, nullptr,
+      "the sender has R Mbit/s to send, and writes it in whole --write-kib pieces",
+      NUM(o.app_rate = mbit_to_bytes_per_ns(v)) },
     { "--threads", nullptr, Scope::Any, nullptr, "each context on its own pinned thread (adds each thread's CPU)",
       FLAG(o.threaded = true) },
     { "--cpus", "A,B", Scope::Any, "--threads", "the sender's and the receiver's CPU (default: the first two this process may run on)",
@@ -1657,10 +1661,16 @@ Clock::time_point end_time; // set by the thread that sets done, read after both
 
 void fill_send_window()
 {
-    while (writable && bytes_sent < opt.bytes_to_send)
+    uint64_t limit = opt.bytes_to_send;
+    if (opt.app_rate > 0)
+    {
+        auto const due = static_cast<uint64_t>(opt.app_rate * since(run_start) * 1e9);
+        limit = std::min<uint64_t>(limit, due - due % opt.write_chunk);
+    }
+    while (writable && bytes_sent < limit)
     {
         unsigned char* from = payload;
-        size_t want = std::min<uint64_t>(opt.write_chunk, opt.bytes_to_send - bytes_sent);
+        size_t want = std::min<uint64_t>(opt.write_chunk, limit - bytes_sent);
         if (source)
         {
             size_t const at = bytes_sent % opt.source_size;

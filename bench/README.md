@@ -65,6 +65,7 @@ utp-bench link memory mib 13 wall_s 5.001 MiB/s 2.6 cpu_s 0.02 cpu_s/GiB 1.784 d
 - `--verify` checks every received byte against a pattern derived from its stream offset.
 - `--threads [--cpus A,B]` runs each context on its own pinned thread, by default on the first two CPUs the process may run on.
 - `--zerocopy-batch` and `--hold-time` measure libutp send-path experiments. `--hold-time` needs a libutp with `utp_context_hold_time()`, found at run time.
+- `--app-rate-mbit R` gives the sender R Mbit/s to send, so that the window does not limit it.
 - `--ack-delay-max-us US` (with `--threads`) makes the sender wait what `utp_ack_delay_budget_us()` allows before it reads ACKs, to measure what fewer, larger reads save. It needs a sender libutp with that function, found at run time.
 - `--sender-lib SO` and `--receiver-lib SO` run that end on a shared libutp build (`bench/build.sh --shared`) instead of the one linked in, so one run can pair two libutp versions, e.g. a changed sender and a released receiver. Each copy is loaded with `RTLD_DEEPBIND`, which ASan does not support. Both ends use the callback and option numbers of the `utp.h` utp-bench was built with, so pair builds whose `utp.h` enums agree.
 - `--ips S,R` and `--netns S,R` (with `--udp`) put the two sockets on other addresses or in other network namespaces.
