@@ -170,6 +170,7 @@ utp_socket*	utp_create_socket(utp_context *ctx)
 	conn->timeout_resent		= false;
 	conn->timeout_undo_pending	= false;
 	conn->peer_sent_sack		= false;
+	conn->peer_sent_data		= false;
 	conn->last_acked			= 0;
 	conn->latest_acked_send_time	= 0;
 	conn->next_send_nr			= 0;

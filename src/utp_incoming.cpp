@@ -365,8 +365,8 @@ static void ack_sent_packets(UTPSocket *conn, const PacketFormatV1 *pf1, const u
 	// this invariant should always be true
 	assert(conn->cur_window_packets == 0 || conn->outbuf.get(conn->seq_nr - conn->cur_window_packets));
 
-	// flush Nagle
-	if (conn->cur_window_packets == 1) {
+	// flush Nagle, unless the peer's window holds the packet
+	if (conn->cur_window_packets == 1 && !conn->window_holds_oldest()) {
 		OutgoingPacket *pkt = (OutgoingPacket*)conn->outbuf.get(conn->seq_nr - 1);
 		// do we still have quota?
 		if (pkt->transmissions == 0) {
@@ -452,8 +452,9 @@ static void update_peer_window(UTPSocket *conn, const PacketFormatV1 *pf1, const
 		: !overtaken && !wrapping_compare_less(pk_seq_nr, conn->window_seq_nr, SEQ_NR_MASK)
 			&& (pk_seq_nr != conn->window_seq_nr || newer_ack);
 	if (current) {
+		const bool held = conn->window_holds_oldest();
 		// A peer that takes data again gets the next probe soon. One that answers a probe with
-		// a window still closed gets it later each time.
+		// a window still too small gets it later each time.
 		if (acks > 0 || pf1->windowsize >= conn->get_packet_size())
 			conn->window_probe_backoff = 0;
 		else if (conn->window_probes > 0 && conn->window_probe_delay() < MAX_WINDOW_PROBE_DELAY)
@@ -464,8 +465,14 @@ static void update_peer_window(UTPSocket *conn, const PacketFormatV1 *pf1, const
 		// of its own would hold ours for good.
 		if (acks > 0 || pf1->windowsize == 0 || conn->max_window_user >= conn->get_packet_size())
 			conn->zerowindow_time = conn->ctx->current_ms + conn->window_probe_delay();
-		conn->window_probes = 0;
 		conn->max_window_user = pf1->windowsize;
+		// A probe's answer that still holds the queued packet: ask again after the delay.
+		if (conn->window_probes > 0 && conn->window_holds_oldest())
+			conn->zerowindow_time = conn->ctx->current_ms + conn->window_probe_delay();
+		conn->window_probes = 0;
+		// The held packet goes out now: its RTO starts here, not at the last timeout check.
+		if (held && !conn->window_holds_oldest())
+			conn->rto_timeout = conn->ctx->current_ms + conn->retransmit_timeout;
 		conn->window_seq_nr = pk_seq_nr;
 		if (!keepalive)
 			conn->window_ack_nr = pk_ack_nr;
@@ -678,6 +685,8 @@ static size_t receive_payload(UTPSocket *conn, const uint16 pk_seq_nr, const uin
 		conn->state != CS_FIN_SENT) {
 		return 0;
 	}
+
+	conn->peer_sent_data = true;
 
 	// A callback in utp_process_incoming() handed us a copy of this packet.
 	if (seqnr >= REORDER_BUFFER_MAX_SIZE) {

@@ -74,14 +74,20 @@ void UTPSocket::abort_connection(int err)
 	utp_call_on_error(ctx, this, err);
 }
 
-// No data fits a window of 0: while a write waits for it to open, ask the peer for it.
-// Without an answer, ask again, and give up, when the timeouts below would for a packet.
+// No data fits a window of 0, and a queued packet may not fit a small one: while a write
+// or that packet waits for the window to open, ask the peer for it. Without an answer,
+// ask again, and give up, when the timeouts below would for a packet. A closed socket
+// also gives up once its probes are the longest wait apart, so that a peer that answers
+// them cannot keep it for ever (TCP does the same to an orphaned socket).
 // False when the connection was aborted.
 bool UTPSocket::probe_closed_window()
 {
-	if (state == CS_CONNECTED_FULL && max_window_user == 0 && cur_window_packets == 0
+	if ((window_holds_oldest()
+		|| (state == CS_CONNECTED_FULL && max_window_user == 0 && cur_window_packets == 0))
 		&& window_probe_due()) {
-		if (window_probes > 0 && gives_up(window_probes - 1U, rto << (window_probes - 1U))) {
+		if ((window_probes > 0 && gives_up(window_probes - 1U, rto << (window_probes - 1U)))
+			|| (window_probes == 0 && state == CS_FIN_SENT
+				&& window_probe_delay() >= MAX_WINDOW_PROBE_DELAY)) {
 			abort_connection(icmp_error >= 0 ? icmp_error : (int)UTP_ETIMEDOUT);
 			return false;
 		}
@@ -335,6 +341,9 @@ void UTPSocket::check_timeouts()
 	case CS_CONNECTED: {
 
 		if (!probe_closed_window()) return;
+
+		// The RTO is for packets in flight: the window probe above asks for a held one.
+		if (window_holds_oldest()) rto_timeout = ctx->current_ms + retransmit_timeout;
 
 		send_tail_loss_probe();
 
