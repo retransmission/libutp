@@ -356,6 +356,20 @@ static void check_zero_window_accepted(const struct test_peer *peer)
 	utp_destroy(c.ctx);
 }
 
+// We connected, and the peer sends data before we do: it is not half open.
+static void check_zero_window_peer_sends_first(const struct test_peer *peer)
+{
+	struct test_conn c = test_connected(peer, MTU, 10, SYN_SEQ);
+	test_peer_window = 0;
+	test_send_seq(&c, c.peer_seq++, 1);
+	utp_issue_deferred_acks(c.ctx);
+	(void)utp_write(c.s, test_data, sizeof test_data);
+	uint64 const waited = wait_for_packet(&c);
+	test_expect(on_time(waited, 15000) && is_zero_window_probe(SYN_SEQ),
+		"peer sends first %s: a probe after %u ms", peer->name, (unsigned)waited);
+	utp_destroy(c.ctx);
+}
+
 // The application's clock is a 32-bit counter that wraps while the window is 0.
 static void check_window_probe_clock_wrap(const struct test_peer *peer)
 {
@@ -480,6 +494,82 @@ static void check_window_probe_close(const struct test_peer *peer)
 	utp_destroy(c.ctx);
 }
 
+// Nagle holds a packet as the peer's window closes, to 0 or below the packet. It
+// stays queued and probes ask for the window, as long as the peer answers. So
+// does a FIN behind it. Without an answer, the connection ends. A closed socket
+// also ends once the probes are MAX_DELAY apart (`close` and answers for ever).
+static void check_window_probe_queued(const struct test_peer *peer)
+{
+	enum { FLIGHT = 100, QUEUED = 60 };
+	static const struct { uint32 window; int close, answers; } cases[] = {
+		{ 0, 0, 1 }, { QUEUED / 2, 0, 1 }, { 0, 1, 1 }, { 0, 0, 0 }, { QUEUED / 2, 0, 0 },
+		{ 0, 1, 2 }, { QUEUED / 2, 1, 2 },
+	};
+	for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+		struct test_conn c = connected_at_mtu(peer, MTU);
+		char what[80];
+		(void)snprintf(what, sizeof what, "queued, window %u, close %d, answers %d, %s",
+			(unsigned)cases[i].window, cases[i].close, cases[i].answers, peer->name);
+		(void)utp_write(c.s, test_data, FLIGHT);
+		uint16 const acked = test_seq_of(test_sent);
+		size_t const before = test_sent_count;
+		(void)utp_write(c.s, test_data, QUEUED);
+		test_expect(test_sent_count == before, "%s: Nagle holds the packet", what);
+		test_peer_window = cases[i].window;
+		test_conn_ack(&c, acked);
+		// after the ACK: a close before it releases the packet, and then it is in flight
+		if (cases[i].close) utp_close(c.s);
+		test_expect(test_sent_count == before, "%s: the window holds the packet (%zu sent)", what,
+			test_sent_count - before);
+
+		if (!cases[i].answers) {
+			uint64 const start = test_now_ms;
+			while (test_error == -1 && test_now_ms < start + 60000) (void)wait_for_packet(&c);
+			test_expect(test_error == UTP_ETIMEDOUT && test_seq_of(test_sent) == acked,
+				"%s: error %d, last packet %u", what, test_error, test_seq_of(test_sent));
+			utp_destroy(c.ctx);
+			continue;
+		}
+		if (cases[i].answers == 2) {
+			uint64 const start = test_now_ms;
+			while (test_error == -1 && test_now_ms < start + 120000) {
+				(void)wait_for_packet(&c);
+				if (test_error == -1) test_conn_ack(&c, acked);
+			}
+			// 250 ms doubled up to 8 s, then MAX_DELAY, each probe up to 100 ms late
+			test_expect(test_error == UTP_ETIMEDOUT && test_now_ms - start <= 32000
+				&& test_now_ms - start >= 30000, "%s: error %d after %u ms", what, test_error,
+				(unsigned)(test_now_ms - start));
+			utp_destroy(c.ctx);
+			continue;
+		}
+		for (int probe = 0; probe < 3; probe++) {
+			uint64 const waited = wait_for_packet(&c);
+			uint64 const want = (uint64)RTO << probe;
+			test_expect(on_time(waited, want) && is_zero_window_probe(acked) && test_error == -1,
+				"%s: a probe after %u ms (want %u), packet %u of %zu bytes, error %d", what,
+				(unsigned)waited, (unsigned)want, test_seq_of(test_sent), test_sent_len, test_error);
+			test_conn_ack(&c, acked);
+		}
+
+		// The window opens long after the last timeout check: the packet goes out, with a whole
+		// RTO for its ACK.
+		test_now_ms += 1000;
+		size_t const held = test_sent_count;
+		ack_with_window(&c, 1 << 20);
+		test_expect(test_sent_count == held + 1 && test_sent_len == TEST_HEADER + QUEUED,
+			"%s: %zu packets once it opens (want 1)", what, test_sent_count - held);
+		test_now_ms += 100;
+		utp_check_timeouts(c.ctx);
+		test_expect(test_timeouts == 0, "%s: %zu timeouts (want 0)", what, test_timeouts);
+		if (cases[i].close) {
+			test_conn_ack(&c, test_seq_of(test_sent));
+			test_expect(test_type_of(test_sent) == TEST_ST_FIN, "%s: then the FIN", what);
+		}
+		utp_destroy(c.ctx);
+	}
+}
+
 // A packet lost (three selectively acked past it) halves the window. The
 // ACK that shows the loss grows it after the cut, by at most 3000 bytes: slow
 // start ends at the loss and does not double it first.
@@ -512,12 +602,14 @@ static void check_all(const struct test_peer *peer)
 	check_zero_window_idle(peer);
 	check_zero_window_half_open(peer);
 	check_zero_window_accepted(peer);
+	check_zero_window_peer_sends_first(peer);
 	check_window_probe_clock_wrap(peer);
 	check_window_probe_peer_sends(peer);
 	check_window_below_new_packet_size(peer);
 	check_small_window_small_writes(peer);
 	check_small_window_accepted(peer);
 	check_window_probe_close(peer);
+	check_window_probe_queued(peer);
 	check_loss(peer);
 }
 

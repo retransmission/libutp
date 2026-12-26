@@ -298,7 +298,8 @@ size_t UTPSocket::selective_ack_bytes(const uint base, const byte *const mask, c
 // covers every packet sent (see utp_process_incoming()).
 void UTPSocket::resend_lost_packets(const uint16 reported_end, const uint64 cut_send_nr)
 {
-	if (cur_window_packets == 0 || latest_acked_send_time == 0)
+	// an ended connection resends nothing (send_packet()), so it logs no resend either
+	if (cur_window_packets == 0 || latest_acked_send_time == 0 || state >= CS_RESET)
 		return;
 
 	const uint16 oldest = (seq_nr - cur_window_packets) & ACK_NR_MASK;
@@ -510,6 +511,8 @@ void UTPSocket::selective_ack(const uint base, const byte *const mask, const byt
 // timeout has judged the loss of that copy.
 void UTPSocket::resend_lost(const uint16 v, OutgoingPacket *const pkt, const uint64 cut_send_nr)
 {
+	if (state >= CS_RESET) return;
+
 	// used in parse_log.py
 	log(UTP_LOG_NORMAL, "Packet %u lost. Resending", v);
 

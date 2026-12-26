@@ -386,6 +386,8 @@ UTP_API	int				utp_get_delays					(utp_socket *s, uint32 *ours, uint32 *theirs, 
 UTP_API	int				utp_get_rtt						(utp_socket *s, uint32 *rtt_us);
 UTP_API	utp_socket_stats* utp_get_stats					(utp_socket *s);
 UTP_API	utp_context*	utp_get_context					(utp_socket *s);
+// A socket never given to utp_connect() is freed at once: UTP_STATE_DESTROYING comes before
+// utp_close() returns.
 UTP_API	void			utp_close						(utp_socket *s);
 
 #ifdef __cplusplus
