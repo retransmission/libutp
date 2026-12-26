@@ -334,7 +334,6 @@ int utp_connect(utp_socket *conn, const struct sockaddr *to, socklen_t tolen)
 
 	// Setup initial timeout timer.
 	conn->retransmit_timeout = 3000;
-	conn->ctx->current_ms = utp_socket_milliseconds(conn->ctx, conn);
 	conn->rto_timeout = conn->ctx->current_ms + conn->retransmit_timeout;
 	conn->last_rcv_win = conn->get_rcv_window();
 

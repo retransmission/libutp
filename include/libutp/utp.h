@@ -270,6 +270,8 @@ UTP_API	utp_context*	utp_init						(int version);
 // Not from a callback: it frees the context and its sockets, which libutp still uses after the
 // callback returns.
 UTP_API	void			utp_destroy						(utp_context *ctx);
+// libutp's timers count from the UTP_GET_MILLISECONDS time it reads with a NULL socket, but the
+// MTU search reset timer, which reads the socket's.
 UTP_API	void			utp_set_callback				(utp_context *ctx, int callback_name, utp_callback_t *proc);
 // A UTP_GET_UDP_MTU callback: where the system tells it, the MTU of the
 // local route to the peer, capped at Ethernet's; elsewhere the default. Linux

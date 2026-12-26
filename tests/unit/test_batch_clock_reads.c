@@ -218,7 +218,8 @@ static void count_clock_reads(utp_context *ctx)
 	ms_reads = clock_us_reads = 0;
 }
 
-// The calls below read a custom clock no more often than before the cache.
+// The calls below read a custom clock no more often than before the cache, and time their timers
+// with the context's clock.
 static void check_custom_clock_reads(void)
 {
 	utp_context *ctx = test_context(UDP_MTU);
@@ -233,7 +234,7 @@ static void check_custom_clock_reads(void)
 	test_expect(ms_reads == 1, "a timeout check reads the clock once, not per socket (%u reads)", ms_reads);
 	utp_destroy(ctx);
 
-	// The SYN's 3 s timeout counts from its socket's clock, as before the cache
+	// The SYN's 3 s timeout counts from the context's clock, the one the timeout check reads
 	ctx = test_context(UDP_MTU);
 	count_clock_reads(ctx);
 	socket_ahead_ms = 5000;
@@ -241,7 +242,8 @@ static void check_custom_clock_reads(void)
 	size_t const syns = test_sent_count;
 	test_now_ms += 3500;
 	utp_check_timeouts(ctx);
-	test_expect(test_sent_count == syns, "no SYN resend 3.5 s after a connect 5 s ahead on its socket's clock");
+	test_expect(test_sent_count == syns + 1,
+		"a SYN resend 3.5 s after a connect 5 s ahead on its socket's clock");
 	socket_ahead_ms = 0;
 	utp_destroy(ctx);
 
@@ -264,6 +266,49 @@ static void check_custom_clock_reads(void)
 	utp_destroy(c.ctx);
 }
 
+static utp_socket *other_socket;
+
+// other_socket's clock is 5 s behind the context's.
+static uint64 on_behind_ms(utp_callback_arguments *a)
+{
+	return a->socket != NULL && a->socket == other_socket ? test_now_ms - 5000 : test_now_ms;
+}
+
+static uint64 on_read_write_other(utp_callback_arguments *a)
+{
+	(void)a;
+	test_expect(utp_write(other_socket, test_data, 10) == 10, "write on the other socket");
+	return 0;
+}
+
+// A write on another socket, made from UTP_ON_READ, leaves the time of the call: the timeout that
+// the FIN then starts counts from the context's clock.
+static void check_write_in_callback_keeps_time(void)
+{
+	struct test_conn c = test_connected(&test_ipv4, UDP_MTU, 20, 1000);
+	test_now_ms = 10000; // more than the 5 s the other clock is behind
+	struct test_peer const other = test_other_port(&test_ipv4);
+	struct test_conn b = { .ctx = c.ctx, .s = test_connect(c.ctx, &other), .peer = &other, .peer_seq = 100 };
+	memcpy(b.syn, test_sent, sizeof b.syn);
+	b.conn_id = test_conn_id_of(b.syn);
+	test_conn_ack(&b, test_seq_of(b.syn));
+
+	// data in flight: a timeout in the FIN's state is an error
+	test_expect(utp_write(c.s, test_data, 10) == 10, "send data that stays unacked");
+	other_socket = b.s;
+	utp_set_callback(c.ctx, UTP_GET_MILLISECONDS, on_behind_ms);
+	utp_set_callback(c.ctx, UTP_ON_READ, on_read_write_other);
+	// the FIN arrives before the DATA that it follows
+	struct test_pkt const fin = test_conn_pkt(&c, TEST_ST_FIN, (uint16)(c.peer_seq + 1));
+	test_receive_pkt(c.ctx, c.peer, &fin);
+	test_send_seq(&c, c.peer_seq, 10);
+	test_now_ms += 10;
+	utp_check_timeouts(c.ctx);
+	test_expect(test_error == -1, "no error 10 ms after the FIN (error %d)", test_error);
+	other_socket = NULL;
+	utp_destroy(c.ctx);
+}
+
 int main(void)
 {
 	check_default_clock();
@@ -271,5 +316,6 @@ int main(void)
 	check_connect_then_send();
 	check_socket_clock();
 	check_custom_clock_reads();
+	check_write_in_callback_keeps_time();
 	return test_result();
 }

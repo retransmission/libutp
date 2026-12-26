@@ -28,8 +28,9 @@
 uint64 utp_default_get_milliseconds(utp_callback_arguments *args);
 uint64 utp_default_get_microseconds(utp_callback_arguments *args);
 
-// Cache the default clock for the whole API call. Custom clocks can be
-// socket-specific, so read them at the original socket call sites.
+// Cache the time for the whole API call. A callback may call into another socket, and every socket
+// shares current_ms: it holds the context's time, so the millisecond clock gets no socket here.
+// Only the default microsecond clock is cached; a custom one is read where it is used.
 static inline void utp_update_clock(utp_context *ctx, utp_socket *socket)
 {
 	if (ctx->callbacks[UTP_GET_MICROSECONDS] == &utp_default_get_microseconds) {
@@ -40,7 +41,7 @@ static inline void utp_update_clock(utp_context *ctx, utp_socket *socket)
 			return;
 		}
 	}
-	ctx->current_ms = utp_call_get_milliseconds(ctx, socket);
+	ctx->current_ms = utp_call_get_milliseconds(ctx, NULL);
 }
 
 static inline uint64 utp_socket_microseconds(utp_context *ctx, utp_socket *socket)
