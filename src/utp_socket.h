@@ -354,6 +354,8 @@ struct UTPSocket {
 	bool timeout_undo_pending:1;
 	// The peer has sent a selective ACK: it adds one whenever it holds packets past a hole
 	bool peer_sent_sack:1;
+	// The peer has sent DATA or a FIN
+	bool peer_sent_data:1;
 	// The UTP_ON_ERROR code of the last ICMP report that left the connection
 	// open, given when a timeout ends it; -1: none since the peer's last packet
 	int8 icmp_error;
@@ -442,13 +444,13 @@ struct UTPSocket {
 	uint retransmit_timeout;
 	// The RTO timer will timeout here.
 	uint64 rto_timeout;
-	// When a window probe is due, unless the peer acks a packet, advertises a window of 0, or opens
-	// its window and closes it again before
+	// When a window probe is due: window_probe_delay() after the peer's last ACK that put it off,
+	// or the answer timeout after a probe that has no answer yet
 	uint64 zerowindow_time;
-	// Probes of a window of 0 sent since the peer last advertised it
+	// Window probes sent since the peer last advertised a window
 	byte window_probes;
-	// Probes the peer answered with a window of 0 since it last acked a packet or had room for a
-	// full one. Each doubles the time to the next (window_probe_delay()).
+	// Probes the peer answered with a window still too small since it last acked a packet or had
+	// room for a full one. Each doubles the time to the next (window_probe_delay()).
 	byte window_probe_backoff;
 
 	// Connection IDs are 16 bits, as on the wire. The two IDs of a
@@ -851,11 +853,20 @@ struct UTPSocket {
 		return cur_window_packets == 0 && max_window_user > 0 && window_probe_due()
 			? std::min(packet_size, max_window_user) : packet_size;
 	}
-	// Whether the peer may still be half open: it accepted this connection, and we have written no
-	// data. A copy of the SYN's number does not complete the connection (BEP 29: CS_SYN_RECV).
+	// Whether the peer may still be half open: it accepted this connection, we have written no
+	// data, and it has sent none. A copy of the SYN's number does not complete the connection
+	// (BEP 29: CS_SYN_RECV).
 	[[nodiscard]] bool peer_half_open() const noexcept
 	{
-		return write_offset == 0 && conn_id_send == (uint16)(conn_id_recv + 1);
+		return write_offset == 0 && !peer_sent_data && conn_id_send == (uint16)(conn_id_recv + 1);
+	}
+	// Whether the oldest packet never went out and is larger than the peer's window. Nothing is
+	// then in flight.
+	[[nodiscard]] bool window_holds_oldest() const noexcept
+	{
+		const OutgoingPacket *const pkt = cur_window_packets > 0
+			? (const OutgoingPacket*)outbuf.get(seq_nr - cur_window_packets) : NULL;
+		return pkt != NULL && pkt->transmissions == 0 && pkt->payload > max_window_user;
 	}
 	// The payload of the last packet while it waits to go out: the next write joins it if it has room.
 	[[nodiscard]] size_t unsent_payload() const noexcept

@@ -210,19 +210,19 @@ void UTPSocket::send_keep_alive()
 // about one counts as late (icmp_in_flight()).
 void UTPSocket::send_window_probe()
 {
-	assert(cur_window_packets == 0);
+	assert(cur_window == 0);
 
+	const uint16 next_seq_nr = seq_nr;
 	send_ack();
-	// A callback of the ACK's may have queued a packet: seq_nr - 1 is then not an acked one, and
-	// the peer would take the byte for data.
-	if (cur_window_packets > 0) return;
+	// A callback of the ACK's may have queued a packet, for example a FIN: no probe follows it.
+	if (seq_nr != next_seq_nr) return;
 
 	byte packet[sizeof(PacketFormatV1) + 1] = {};
 	PacketFormatV1 *const p1 = (PacketFormatV1*)packet;
 	p1->set_version_and_type(1, ST_DATA);
 	p1->connid = conn_id_send;
 	p1->windowsize = (uint32)last_rcv_win;
-	p1->seq_nr = (uint16)(seq_nr - 1);
+	p1->seq_nr = (uint16)(seq_nr - cur_window_packets - 1);
 	p1->ack_nr = ack_nr;
 
 	#if UTP_DEBUG_LOGGING

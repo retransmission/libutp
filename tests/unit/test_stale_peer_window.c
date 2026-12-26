@@ -90,6 +90,26 @@ static void keepalive_reopens_window(void)
 	utp_destroy(c.ctx);
 }
 
+// The network swaps the ACKs of the last two packets. The older one acks one
+// packet less than we sent, as a keepalive does, but the peer sent it before
+// the newer one: its timestamp says so.
+static void reordered_ack_keepalive_shape(void)
+{
+	struct test_conn c = connected();
+	uint16 const acked = test_seq_of(c.syn);
+
+	test_expect(utp_write(c.s, test_data, 2 * DATA_SIZE) == 2 * DATA_SIZE, "two packets go out");
+	uint16 const last = test_seq_of(test_sent);
+	// The second packet fills the peer's buffer.
+	receive(&c, (struct peer_pkt){ TEST_ST_STATE, 100, last, 0, 2000, 0 });
+	size_t const before = test_sent_count;
+	receive(&c, (struct peer_pkt){ TEST_ST_STATE, 100, (uint16)(acked + 1), DATA_SIZE, 1000, 0 });
+	test_expect(utp_write(c.s, test_data, DATA_SIZE) == 0 && test_sent_count == before,
+		"an older ACK of one packet less cannot reopen a zero receive window");
+
+	utp_destroy(c.ctx);
+}
+
 static size_t read_buffered;
 static uint64 on_get_read_buffer_size(utp_callback_arguments *a) { (void)a; return read_buffered; }
 static uint32 window_of(const byte *pkt)
@@ -174,5 +194,6 @@ int main(void)
 	keepalive_reopens_window();
 	resend_advertises_current_window();
 	reordered_sack();
+	reordered_ack_keepalive_shape();
 	return test_result();
 }
