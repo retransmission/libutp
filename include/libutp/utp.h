@@ -162,7 +162,7 @@ enum {
 	UTP_SNDBUF,	// the most bytes in flight; one full packet always fits, even if it is larger
 	UTP_RCVBUF,	// the receive window to advertise, less the bytes the application has not read;
 			// a window smaller than the peer's packets can stop the peer from sending for good
-	UTP_TARGET_DELAY,
+	UTP_TARGET_DELAY,	// the queuing delay LEDBAT aims at, in us, at least 1; setting less returns -1
 	UTP_ICMP_SOFT,		// socket only: while connecting, utp_process_icmp() takes no ICMP error as the end of the connection
 	UTP_WRITE_REF,	// socket only: 1 before the first stream byte makes the socket write by reference; see utp_write_ref()
 
@@ -378,6 +378,8 @@ UTP_API	uint64			utp_write_ref_acked				(utp_socket *s);
 // Not from UTP_SENDTO, UTP_LOG, UTP_ON_OVERHEAD_STATISTICS or a UTP_GET_* callback: libutp calls
 // those while it writes or sends a packet, and goes on with that packet after they return.
 UTP_API	int				utp_write_ref_copy				(utp_socket *s, const struct utp_iovec *iovec, size_t num_iovecs);
+// Copies at most *addrlen bytes, then sets *addrlen to the full length of the address: a larger
+// value than the one given means that the address was cut.
 UTP_API	int				utp_getpeername					(utp_socket *s, struct sockaddr *addr, socklen_t *addrlen);
 UTP_API	void			utp_read_drained				(utp_socket *s);
 UTP_API	int				utp_get_delays					(utp_socket *s, uint32 *ours, uint32 *theirs, uint32 *age);

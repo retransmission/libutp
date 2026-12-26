@@ -200,6 +200,7 @@ int utp_context_set_option(utp_context *ctx, int opt, int val)
 			return 0;
 
     	case UTP_TARGET_DELAY:
+			if (val < 1) return -1;
 			ctx->target_delay = val;
 			return 0;
 

@@ -82,9 +82,6 @@ void UTPSocket::write_outgoing_packet(size_t payload, uint flags, struct utp_iov
 		// Every unsent packet was written the same way as these bytes (UTP_WRITE_REF; and
 		// utp_write_ref_copy() leaves the socket copying), so they extend it.
 		if (payload && pkt && !pkt->transmissions && pkt->payload < packet_size) {
-			// ... except an empty one from a zero-byte utp_write(), which UTP_WRITE_REF allows
-			// after: it holds no bytes, so it takes this write's way.
-			if (by_ref && pkt->payload == 0) pkt->by_ref = true;
 			assert(pkt->by_ref == by_ref);
 			// Use the previous unsent packet
 			added = std::min(payload + pkt->payload, std::max(packet_size, pkt->payload)) - pkt->payload;
@@ -216,6 +213,7 @@ ssize_t utp_writev(utp_socket *conn, struct utp_iovec *iovec_input, size_t num_i
 	size_t bytes = 0;
 	for (size_t i = 0; i < num_iovecs; i++)
 		bytes += iovec[i].iov_len;
+	if (!bytes) return 0;
 
 	return write_bytes(conn, iovec, num_iovecs, bytes);
 }

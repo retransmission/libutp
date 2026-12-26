@@ -68,7 +68,6 @@ int UTPSocket::apply_ccontrol(const size_t bytes_acked, const DelayCredit& credi
 
 	// target is microseconds
 	int target = target_delay;
-	if (target <= 0) target = 100000;
 
 	// this is here to compensate for very large clock drift that affects
 	// the congestion controller into giving certain endpoints an unfair

@@ -230,16 +230,15 @@ static void check_write_modes(void)
 	test_expect(utp_setsockopt(sock, UTP_WRITE_REF, 1) == -1, "modes: UTP_WRITE_REF refused after a write");
 	utp_destroy(ctx);
 
-	// A zero-byte write writes no stream byte, but queues an empty packet; the second one stays
-	// unsent behind the first, and the next write fills it.
+	// A zero-byte write writes no stream byte, so the socket can still write by reference.
 	open_socket(0, 576);
-	for (int i = 0; i < 2; i++) test_expect(utp_write(sock, stream, 0) == 0, "modes: zero-byte write %d", i);
-	test_expect(utp_setsockopt(sock, UTP_WRITE_REF, 1) == 0, "modes: UTP_WRITE_REF set after zero-byte writes");
-	test_expect(utp_write_ref(sock, N) == N, "modes: utp_write_ref() after zero-byte writes");
+	test_expect(utp_write(sock, stream, 0) == 0, "modes: zero-byte write");
+	test_expect(utp_setsockopt(sock, UTP_WRITE_REF, 1) == 0, "modes: UTP_WRITE_REF set after a zero-byte write");
+	test_expect(utp_write_ref(sock, N) == N, "modes: utp_write_ref() after a zero-byte write");
 	written = N;
 	drain();
 	test_expect(flags_ok && bytes_ok && memcmp(received, stream, N) == 0,
-		"modes: bytes written by reference after zero-byte writes reach the receiver");
+		"modes: bytes written by reference after a zero-byte write reach the receiver");
 	utp_destroy(ctx);
 
 	open_socket(1, 576);

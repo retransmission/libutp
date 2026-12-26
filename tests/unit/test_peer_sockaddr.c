@@ -62,6 +62,19 @@ static void check_peer(const struct test_peer *peer, const struct test_peer *nor
 		len == normalized->len && memcmp(&actual, &normalized->ss, normalized->len) == 0,
 		"%s getpeername returns the normalized address", peer->name);
 
+	enum { SHORT_LEN = 8 }; // less than sizeof(struct sockaddr_in)
+	struct sockaddr_storage cut, expected;
+	memset(&cut, 0xaa, sizeof cut);
+	memset(&expected, 0xaa, sizeof expected);
+	memcpy(&expected, &normalized->ss, SHORT_LEN);
+	len = SHORT_LEN;
+	int const result = utp_getpeername(s, (struct sockaddr *)&cut, &len);
+	test_expect(result == 0 && memcmp(&cut, &expected, sizeof cut) == 0,
+		"%s getpeername copies only what fits in a short buffer", peer->name);
+	test_expect(len == normalized->len,
+		"%s getpeername gives the full length for a short buffer: %u, not %u",
+		peer->name, (unsigned)len, (unsigned)normalized->len);
+
 	memcpy(c.syn, test_sent, sizeof c.syn);
 	c.conn_id = test_conn_id_of(c.syn);
 	test_conn_ack(&c, test_seq_of(c.syn));

@@ -1,6 +1,6 @@
 /*
- * UTP_SNDBUF and UTP_RCVBUF: a value below 1 is refused, and a send buffer
- * smaller than a packet still sends full packets, one at a time.
+ * UTP_SNDBUF, UTP_RCVBUF and UTP_TARGET_DELAY: a value below 1 is refused.
+ * A send buffer smaller than a packet still sends full packets, one at a time.
  */
 #include "utp_test.h"
 
@@ -10,13 +10,16 @@ enum { RTT_MS = 20, DELAY_US = 1000, SYN_SEQ = 0x1001 };
 
 static void check_values(void)
 {
-	static const int options[] = { UTP_SNDBUF, UTP_RCVBUF };
+	static const struct { int opt; const char *name; } options[] = {
+		{ UTP_SNDBUF, "UTP_SNDBUF" }, { UTP_RCVBUF, "UTP_RCVBUF" },
+		{ UTP_TARGET_DELAY, "UTP_TARGET_DELAY" },
+	};
 	static const struct { int value, valid; } cases[] = {
 		{ INT_MIN, 0 }, { -1, 0 }, { 0, 0 }, { 1, 1 }, { INT_MAX, 1 },
 	};
 	for (size_t o = 0; o < sizeof options / sizeof options[0]; o++) {
-		int const opt = options[o];
-		const char *const name = opt == UTP_SNDBUF ? "UTP_SNDBUF" : "UTP_RCVBUF";
+		int const opt = options[o].opt;
+		const char *const name = options[o].name;
 		for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
 			int const value = cases[i].value;
 			utp_context *ctx = test_context(1452);
