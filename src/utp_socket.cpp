@@ -203,6 +203,7 @@ utp_socket*	utp_create_socket(utp_context *ctx)
 	conn->mtu_probe				= NULL;
 	conn->mtu_probe_losses		= 0;
 	conn->mtu_probe_losses_size	= 0;
+	conn->mtu_probe_late		= false;
 	conn->mtu_lost_seq			= 0;
 	conn->mtu_ceiling_probed	= false;
 	conn->mtu_ceiling_reported	= false;

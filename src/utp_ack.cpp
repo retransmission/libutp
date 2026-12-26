@@ -176,11 +176,20 @@ int UTPSocket::ack_packet(const uint16 seq, const uint64 now, const uint32 peer_
 	// earlier copy too. A lone probe's resend comes a whole timeout after it:
 	// only an echo older than the resend by half the timeout is the padded
 	// copy's. Else the floor would rise to a size the path dropped.
-	uint32 const arrived = pkt == mtu_probe ? pkt->probe_size
-		: pkt->lost_for_size && seq == mtu_lost_seq && pkt->transmissions == 2
-			&& has_timestamps(peer_time, peer_reply_micro)
-			&& !echoes_send_since(pkt->time_sent - uint64(rto) * 500U, peer_time, peer_reply_micro)
-			? pkt->probe_size : 0;
+	uint32 arrived = pkt == mtu_probe ? pkt->probe_size : 0;
+	if (pkt->lost_for_size && seq == mtu_lost_seq && pkt->transmissions == 2
+		&& has_timestamps(peer_time, peer_reply_micro)
+		&& !echoes_send_since(pkt->time_sent, peer_time, peer_reply_micro)) {
+		// The echo is older than the resend: the probe may only be late, overtaken by
+		// later packets. Forget the loss, but only once for one floor and ceiling: a peer
+		// whose ACK clock lags echoes so on every resend.
+		if (!mtu_probe_late) {
+			mtu_probe_late = true;
+			mtu_probe_losses = 0;
+		}
+		if (!echoes_send_since(pkt->time_sent - uint64(rto) * 500U, peer_time, peer_reply_micro))
+			arrived = pkt->probe_size;
+	}
 	if (pkt == mtu_probe) mtu_probe = NULL;
 	if (arrived > mtu_floor) {
 		mtu_floor = arrived;

@@ -79,7 +79,9 @@ static_assert(MAX_FLIGHT_PACKETS < OUTGOING_BUFFER_MAX_SIZE, "room for the FIN")
 
 // An MTU probe can be lost for a reason other than its size. The search
 // lowers its ceiling only when this many probes in a row at one size are
-// lost (RFC 8899, MAX_PROBES). The RFC's default is 3; 2 already keeps 1%
+// lost (RFC 8899, MAX_PROBES). A probe that may only be late starts the
+// count again, once for one floor and ceiling (mtu_probe_late).
+// The RFC's default is 3; 2 already keeps 1%
 // random loss from lowering the ceiling (0 of 300 simulated connections, 3 at
 // 3% loss), and each lost probe costs a resend of its data. Every size gets
 // this many: the ceiling's first try, and each common or grid size
@@ -488,8 +490,10 @@ struct UTPSocket {
 	// packet, or NULL. ack_packet() clears it before it frees the packet,
 	// and utp_write_ref_copy() moves it to the copy that replaces it
 	OutgoingPacket *mtu_probe;
-	// probes lost in a row at mtu_probe_losses_size or less
+	// probes lost in a row at mtu_probe_losses_size or less, none since shown late
 	uint32 mtu_probe_losses, mtu_probe_losses_size;
+	// a late probe started mtu_probe_losses again since mtu_search_update()
+	bool mtu_probe_late;
 	// the last probe counted lost: an ACK of its padded copy after the
 	// resend shows that size (its probe_size) gets through
 	uint32 mtu_lost_seq;

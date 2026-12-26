@@ -126,6 +126,7 @@ void UTPSocket::mtu_search_update()
 	// enable a new probe to be sent
 	mtu_probe = NULL;
 	mtu_probe_losses = 0;
+	mtu_probe_late = false;
 
 	// Binary search over the common sizes the floor can be padded to
 	// (PROBE_PADDING_MIN) below the ceiling; the upper median favours the
@@ -256,10 +257,11 @@ void UTPSocket::mtu_packet_lost(const OutgoingPacket *pkt, const char *tag)
 }
 
 // The probe was lost: probe its size again, or lower the ceiling below it
-// after MTU_PROBE_TRIES losses in a row. A probe at the host's ceiling with
-// the search still wide open is the first try (mtu_reset()): its losses send
-// the search on below it instead, and keep the ceiling, which is not probed
-// again (mtu_ceiling_probed) unless no common size is below it.
+// after MTU_PROBE_TRIES losses in a row, none shown late (ack_packet()). A
+// probe at the host's ceiling with the search still wide open is the first try
+// (mtu_reset()): its losses send the search on below it instead, and keep the
+// ceiling, which is not probed again (mtu_ceiling_probed) unless no common size
+// is below it.
 void UTPSocket::mtu_probe_lost()
 {
 	mtu_probe_mark_lost();
