@@ -2,7 +2,7 @@
  * A flight times out, and one packet in four is lost from then on, resends too. The losses keep
  * cutting the window, and slow start does not double it past them, though all that is lost is
  * resends. The loss of a resend cuts nothing if it went out up to a round trip after the last cut
- * (resent_into_full_queue()): with the cut, or when its first loss showed. So the third round trip
+ * (resent_after_halving): with the cut, or when its first loss showed. So the third round trip
  * after a cut, at the latest, cuts again.
  */
 #include "utp_test.h"

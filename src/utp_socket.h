@@ -583,7 +583,8 @@ struct UTPSocket {
 	// the slow-start threshold, in bytes
 	size_t ssthresh;
 	// The most bytes in flight since inflight_peak_ms, about one round trip, as RFC 7661's
-	// pipeACK: slow start grows the window only while this is half of it or more.
+	// pipeACK: slow start grows the window only while this is half of it or more. If it is more
+	// than the window, it is what a round trip acks, for the change of the window by delay.
 	size_t inflight_peak;
 	uint64 inflight_peak_ms;
 

@@ -433,7 +433,8 @@ size_t utp_process_incoming(UTPSocket *conn, const byte *packet, size_t len, boo
 	// no point in invoking the congestion control.
 	// An ACK of only resent packets gives no round trip: cap the delay at the smoothed one,
 	// or skip the update if there is no round trip yet.
-	// After the loss checks above: an ACK that shows a loss cuts the window, not grows it.
+	// After the loss checks above: a halving for loss ends slow start, so the ACK that shows the
+	// loss does not double the window.
 	if (actual_delay != 0 && acked_bytes >= 1
 		&& (min_rtt != std::numeric_limits<int64_t>::max() || conn->got_rtt)) {
 		const int64 rtt_cap = min_rtt != std::numeric_limits<int64_t>::max() ? min_rtt
