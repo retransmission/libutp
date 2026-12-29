@@ -28,7 +28,7 @@
 #include <assert.h>
 #include <algorithm>
 #include "utp.h"
-#include "utp_types.h"
+#include "internal_types.h"
 
 #ifdef WIN32
 	#define WIN32_LEAN_AND_MEAN

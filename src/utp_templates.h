@@ -26,7 +26,7 @@
 #include <assert.h>
 #include <stdlib.h>
 
-#include "utp_types.h"
+#include "internal_types.h"
 
 #if defined(POSIX)
 /* Allow over-writing FORCEINLINE from makefile because gcc 3.4.4 for buffalo

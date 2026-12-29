@@ -66,7 +66,7 @@ static void on_send(utp_callback_arguments *a)
 	if (data_seq < 0) return;
 	uint16 const seq = (uint16)data_seq;
 	// newer than last_seq: a first transmission; seq_nr wraps in a long test
-	int const first = (int16)(seq - last_seq) > 0;
+	int const first = (int16_t)(seq - last_seq) > 0;
 	if (first) transmissions[seq] = 0;
 	if (transmissions[seq]++ > 0) resends_now++;
 	if (first) {

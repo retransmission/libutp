@@ -12,6 +12,10 @@
 
 #include <libutp/utp.h>
 
+#ifndef _WIN32
+#include <netinet/in.h>
+#endif
+
 #include <stdio.h> // __MINGW_PRINTF_FORMAT
 
 // BEP 29 packet types, and the size of the header every packet starts with.

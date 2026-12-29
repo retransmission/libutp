@@ -23,7 +23,7 @@
 #ifndef __UTP_PACKEDSOCKADDR_H__
 #define __UTP_PACKEDSOCKADDR_H__
 
-#include "utp_types.h"
+#include "internal_types.h"
 
 // An address as the sendto, MTU and overhead callbacks take it: room for a
 // sockaddr_in6, not the 128 bytes of a SOCKADDR_STORAGE.

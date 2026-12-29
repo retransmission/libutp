@@ -30,7 +30,7 @@
 #include <algorithm>
 #include <limits>
 
-#include "utp_types.h"
+#include "internal_types.h"
 #include "utp_packedsockaddr.h"
 #include "utp_internal.h"
 #include "utp_clock.h"

@@ -26,7 +26,7 @@
 #include <assert.h>
 #include <stdio.h>
 
-#include "utp_types.h"
+#include "internal_types.h"
 #include "utp_hash.h"
 #include "utp_packedsockaddr.h"
 

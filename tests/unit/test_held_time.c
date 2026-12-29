@@ -4,14 +4,14 @@
 #include <string.h>
 
 // The microsecond clock runs us_offset from the harness clock.
-static int64 us_offset;
+static int64_t us_offset;
 static int ms_reads;
 static long rtt = -1; // the last "rtt:" logged at UTP_LOG_NORMAL
 static int set_in_read; // UTP_ON_READ calls utp_context_set_time(), 500 ms ahead
 static int set_in_read_result;
 static uint32 age_in_read;
 
-static uint64 on_us(utp_callback_arguments *a) { (void)a; return (uint64)((int64)test_now_ms * 1000 + us_offset); }
+static uint64 on_us(utp_callback_arguments *a) { (void)a; return (uint64)((int64_t)test_now_ms * 1000 + us_offset); }
 static uint64 on_ms(utp_callback_arguments *a) { (void)a; ms_reads++; return test_now_ms; }
 
 static uint64 on_log(utp_callback_arguments *a)

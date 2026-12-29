@@ -23,7 +23,7 @@
 #include <string.h>
 
 #include "utp_hash.h"
-#include "utp_types.h"
+#include "internal_types.h"
 
 uint utp_hash_mem(const void *keyp, size_t keysize)
 {
