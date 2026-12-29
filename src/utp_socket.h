@@ -705,17 +705,7 @@ struct UTPSocket {
 		return pkt->transmissions == 1 && (pkt == mtu.probe || pkt->lost_for_size);
 	}
 
-	// Whether the last halving for loss answers for the loss of the resend of `pkt` in flight: a
-	// resend within a round trip of the halving goes into the queue that dropped the original.
-	// A second halving for that one overload would leave the path to other senders.
-	[[nodiscard]] bool resent_into_full_queue(const OutgoingPacket *pkt)
-	{
-		if (pkt->transmissions <= (pkt->lost_for_size ? 2U : 1U))
-			return false;
-		// The clocks of time_sent and last_rwin_decay may have different zeros: compare ages.
-		const int64 sent_ago_ms = int64(utp_socket_microseconds(ctx, this) - pkt->time_sent) / 1000;
-		return int64(ctx->current_ms) - last_rwin_decay - sent_ago_ms <= int64(rtt_ms());
-	}
+	[[nodiscard]] bool resent_into_full_queue(const OutgoingPacket *pkt);
 
 	// The shortest round trip seen recently, in microseconds
 	[[nodiscard]] uint64 shortest_rtt() const noexcept
@@ -824,7 +814,8 @@ struct UTPSocket {
 	void selective_ack(uint base, const byte *mask, byte len, uint64 now, uint32 peer_time,
 		uint32 peer_reply_micro, uint64 cut_send_nr);
 	void resend_lost(uint16 v, OutgoingPacket *pkt, uint64 cut_send_nr);
-	int apply_ccontrol(size_t bytes_acked, size_t prev_peer_window, uint32 actual_delay, int64 min_rtt);
+	int apply_ccontrol(size_t bytes_acked, size_t prev_peer_window, uint32 actual_delay,
+		int64 min_rtt);
 	// returns the max number of bytes of payload the uTP
 	// connection is allowed to send
 	size_t get_packet_size() const { return mtu.floor - get_header_size(); }

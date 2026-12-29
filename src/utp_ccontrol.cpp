@@ -271,6 +271,18 @@ int UTPSocket::apply_ccontrol(const size_t bytes_acked,
 	return delay_sample_ms;
 }
 
+// Whether the last halving for loss answers for the loss of the resend of `pkt` in flight: a
+// resend within a round trip of the halving goes into the queue that dropped the original.
+// A second halving for that one overload would leave the path to other senders.
+bool UTPSocket::resent_into_full_queue(const OutgoingPacket *const pkt)
+{
+	if (pkt->transmissions <= (pkt->lost_for_size ? 2U : 1U))
+		return false;
+	// The clocks of time_sent and last_rwin_decay may have different zeros: compare ages.
+	const int64 sent_ago_ms = int64(utp_socket_microseconds(ctx, this) - pkt->time_sent) / 1000;
+	return int64(ctx->current_ms) - last_rwin_decay - sent_ago_ms <= int64(rtt_ms());
+}
+
 // Test if we're ready to decay max_window. A backward clock step (!elapsed) also allows a cut
 // rather than suppressing loss response.
 static bool can_decay_win(const UTPSocket *conn, uint64 msec) noexcept
