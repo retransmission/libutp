@@ -28,7 +28,7 @@ enum { LONGEST_MASK = 252, REACH = 1 + LONGEST_MASK * 8 };
 static size_t eack_ones;
 static char eack_end;
 
-static uint64 on_log(utp_callback_arguments *a)
+static uint64_t on_log(utp_callback_arguments *a)
 {
 	const char *line = strstr((const char *)a->buf, "Got EACK [");
 	if (line != NULL) {
@@ -45,12 +45,12 @@ static uint64 on_log(utp_callback_arguments *a)
 static void receive_long_sack(const struct test_conn *c, int sack_len, int zeros)
 {
 	struct test_pkt const p = test_conn_pkt(c, TEST_ST_STATE, c->peer_seq);
-	byte pkt[TEST_HEADER + 2 + 255];
+	uint8_t pkt[TEST_HEADER + 2 + 255];
 	test_put_header(pkt, &p, 1); // a selective ACK
 	pkt[20] = 0; // no further extension
-	pkt[21] = (byte)sack_len;
+	pkt[21] = (uint8_t)sack_len;
 	memset(pkt + 22, 0xff, (size_t)sack_len);
-	for (int i = 0; i < zeros; i++) pkt[22 + i / 8] &= (byte)~(1u << (i % 8));
+	for (int i = 0; i < zeros; i++) pkt[22 + i / 8] &= (uint8_t)~(1u << (i % 8));
 	test_receive(c->ctx, c->peer, pkt, TEST_HEADER + 2 + (size_t)sack_len);
 }
 
@@ -59,7 +59,7 @@ static void receive_long_sack(const struct test_conn *c, int sack_len, int zeros
 static void check_length(int sack_len)
 {
 	struct test_conn c = test_connected(&test_ipv4, MTU, 10, SYN_SEQ);
-	uint16 first = 0;
+	uint16_t first = 0;
 	size_t sent = 0;
 	for (int round = 0; round < 50; round++) {
 		sent = test_conn_fill(&c, &first);
@@ -78,7 +78,7 @@ static void check_length(int sack_len)
 
 	size_t const before = test_sent_count;
 	test_now_ms += 10;
-	c.peer_ack = (uint16)(first - 1);
+	c.peer_ack = (uint16_t)(first - 1);
 	receive_long_sack(&c, sack_len, 0);
 	test_expect(test_sent_count > before && test_seq_of(test_sent_nth(before)->head) == first,
 		"sack %d bytes: packet %u resent first, got %zu sends, first %u", sack_len, (unsigned)first,
@@ -86,7 +86,7 @@ static void check_length(int sack_len)
 #if UTP_DEBUG_LOGGING
 	test_expect(eack_ones == (size_t)sack_len * 8 && eack_end == ']',
 		"sack %d bytes: a logged mask of %d ones, then ']', got %zu ones, then 0x%02x", sack_len,
-		sack_len * 8, eack_ones, (unsigned)(byte)eack_end);
+		sack_len * 8, eack_ones, (unsigned)(uint8_t)eack_end);
 #endif
 	utp_destroy(c.ctx);
 }
@@ -102,31 +102,31 @@ static void check_reports_past_30_bits(void)
 	// grow the window until it takes all of test_data, more than the 39 packets
 	size_t sent = 0;
 	for (int round = 0; round < 50 && sent * PAYLOAD + PAYLOAD <= sizeof test_data; round++) {
-		uint16 first;
+		uint16_t first;
 		sent = test_conn_fill(&c, &first);
 		(void)test_ack_old_packets(&c);
 	}
 
 	size_t before = test_sent_count;
 	(void)utp_write(c.s, test_data, EARLY * PAYLOAD);
-	uint16 const first = test_seq_of(test_sent_nth(before)->head);
+	uint16_t const first = test_seq_of(test_sent_nth(before)->head);
 	test_now_ms += 8;
 	(void)utp_write(c.s, test_data, LATE * PAYLOAD);
-	test_expect(test_sent_count == before + EARLY + LATE && test_seq_of(test_sent) == (uint16)(first + EARLY + LATE - 1),
+	test_expect(test_sent_count == before + EARLY + LATE && test_seq_of(test_sent) == (uint16_t)(first + EARLY + LATE - 1),
 		"reported bits: %d packets, then %d more, got %zu", EARLY, LATE, test_sent_count - before);
 
 	test_now_ms += 10;
-	c.peer_ack = (uint16)(first - 1);
+	c.peer_ack = (uint16_t)(first - 1);
 	struct test_pkt p = test_conn_pkt(&c, TEST_ST_STATE, c.peer_seq);
 	// bit i is for packet first + 1 + i: all 38 after the first, but not first + 36
-	p.sack = (((uint64)1 << (EARLY + LATE - 1)) - 1) & ~((uint64)1 << (EARLY - 2));
+	p.sack = (((uint64_t)1 << (EARLY + LATE - 1)) - 1) & ~((uint64_t)1 << (EARLY - 2));
 	p.sack_len = 8;
 	before = test_sent_count;
 	test_receive_pkt(c.ctx, c.peer, &p);
 	test_expect(test_sent_count == before + 2 && test_seq_of(test_sent_nth(before)->head) == first
-		&& test_seq_of(test_sent) == (uint16)(first + EARLY - 1),
+		&& test_seq_of(test_sent) == (uint16_t)(first + EARLY - 1),
 		"reported bits: %u and %u are resent, got %zu sends, the last %u", (unsigned)first,
-		(unsigned)(uint16)(first + EARLY - 1), test_sent_count - before, (unsigned)test_seq_of(test_sent));
+		(unsigned)(uint16_t)(first + EARLY - 1), test_sent_count - before, (unsigned)test_seq_of(test_sent));
 	utp_destroy(c.ctx);
 }
 
@@ -158,9 +158,9 @@ static struct test_conn grown_past_reach(void)
 	return c;
 }
 
-static uint32 rtt_us(utp_socket *s)
+static uint32_t rtt_us(utp_socket *s)
 {
-	uint32 rtt = 0;
+	uint32_t rtt = 0;
 	test_expect(utp_get_rtt(s, &rtt) == 0, "the socket has an RTT");
 	return rtt;
 }
@@ -170,24 +170,24 @@ static uint32 rtt_us(utp_socket *s)
 static void check_flight_within_reach(void)
 {
 	struct test_conn c = grown_past_reach();
-	uint16 const acked = c.peer_ack;
+	uint16_t const acked = c.peer_ack;
 	fill_window(&c);
-	uint16 const last = test_seq_of(test_sent);
-	test_expect((uint16)(last - acked) == REACH,
-		"full flight: %u packets, as many as a mask of %d bytes reports on (%d)", (unsigned)(uint16)(last - acked),
+	uint16_t const last = test_seq_of(test_sent);
+	test_expect((uint16_t)(last - acked) == REACH,
+		"full flight: %u packets, as many as a mask of %d bytes reports on (%d)", (unsigned)(uint16_t)(last - acked),
 		(int)LONGEST_MASK, (int)REACH);
 
 	test_now_ms += 20;
 	size_t const before = test_sent_count;
 	receive_long_sack(&c, LONGEST_MASK, 0);
-	test_expect(test_sent_count == before + 1 && test_seq_of(test_sent) == (uint16)(acked + 1),
+	test_expect(test_sent_count == before + 1 && test_seq_of(test_sent) == (uint16_t)(acked + 1),
 		"full flight: the selective ACK resends the lost packet and lets out no other (%zu sends)",
 		test_sent_count - before);
 
-	uint32 const rtt = rtt_us(c.s);
+	uint32_t const rtt = rtt_us(c.s);
 	test_now_ms += 5000;
 	test_conn_ack(&c, last);
-	uint32 const rtt_after = rtt_us(c.s);
+	uint32_t const rtt_after = rtt_us(c.s);
 	test_expect(rtt_after == rtt, "full flight: the late ACK leaves the RTT alone (%u us, %u before)",
 		rtt_after, rtt);
 	utp_destroy(c.ctx);
@@ -199,7 +199,7 @@ static void check_resends_in_full_flight(void)
 {
 	enum { LOST = 40, EARLY = 100 };
 	struct test_conn c = grown_past_reach();
-	uint16 const acked = c.peer_ack;
+	uint16_t const acked = c.peer_ack;
 	(void)utp_write(c.s, test_data, EARLY * SMALL_PAYLOAD);
 	test_now_ms += 10; // more than a quarter of the round trip: RACK's tolerance for reordering
 	fill_window(&c);
@@ -207,7 +207,7 @@ static void check_resends_in_full_flight(void)
 	test_now_ms += 20;
 	size_t const before = test_sent_count;
 	receive_long_sack(&c, LONGEST_MASK, LOST - 1);
-	test_expect(test_sent_count == before + LOST && test_seq_of(test_sent) == (uint16)(acked + LOST),
+	test_expect(test_sent_count == before + LOST && test_seq_of(test_sent) == (uint16_t)(acked + LOST),
 		"full flight: the selective ACK resends the %d lost packets (%zu sends, the last %u)", (int)LOST,
 		test_sent_count - before, (unsigned)test_seq_of(test_sent));
 	utp_destroy(c.ctx);
@@ -220,7 +220,7 @@ static void check_longest_mask_at_mtu_floor(void)
 	enum { FLOOR = 576 - 28 };
 	struct test_conn c = test_connected(&test_ipv4, FLOOR, 10, SYN_SEQ);
 	// held 2016 past the next one expected: the last bit of the longest mask
-	test_send_seq(&c, (uint16)(c.peer_seq + 2016), 10);
+	test_send_seq(&c, (uint16_t)(c.peer_seq + 2016), 10);
 	size_t const before = test_sent_count;
 	(void)utp_write(c.s, test_data, FLOOR);
 	test_expect(test_flush_ack(&c), "mtu floor: an ACK is due");

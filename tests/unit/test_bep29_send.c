@@ -19,10 +19,10 @@ enum { SYN_SEQ = 0x1001 };
 
 // Step the clock in 500 ms ticks of utp_check_timeouts() until a packet is
 // sent or `limit_ms` passes; returns the time it was sent, or 0.
-static uint64 next_resend(utp_context *ctx, uint64 limit_ms)
+static uint64_t next_resend(utp_context *ctx, uint64_t limit_ms)
 {
 	size_t const before = test_sent_count;
-	uint64 const end = test_now_ms + limit_ms;
+	uint64_t const end = test_now_ms + limit_ms;
 	while (test_now_ms < end) {
 		test_now_ms += 500;
 		utp_check_timeouts(ctx);
@@ -35,28 +35,28 @@ static void check_cumulative_ack(const struct test_peer *peer)
 {
 	struct test_conn c = test_connected(peer, MTU, 0, SYN_SEQ);
 	test_conn_grow(&c, 3);
-	uint16 first;
+	uint16_t first;
 	size_t const n = test_conn_fill(&c, &first);
 	test_expect(n >= 6, "cumulative %s: %zu packets in flight", peer->name, n);
 	int const writable = test_on_writable;
-	test_conn_ack(&c, (uint16)(first + 1));
+	test_conn_ack(&c, (uint16_t)(first + 1));
 	test_expect(test_on_writable == writable + 1, "cumulative %s: acking two makes room to write", peer->name);
-	test_conn_ack(&c, (uint16)(first + n - 1));
+	test_conn_ack(&c, (uint16_t)(first + n - 1));
 	test_expect(next_resend(c.ctx, 5000) == 0, "cumulative %s: nothing left to resend", peer->name);
 	utp_destroy(c.ctx);
 }
 
 // The peer is missing `first`, and has the `sacked` packets after it; the
 // oldest it is still missing after `first` is `oldest`.
-static void check_sack(const struct test_peer *peer, uint32 sacked, int resend, int oldest_after)
+static void check_sack(const struct test_peer *peer, uint32_t sacked, int resend, int oldest_after)
 {
 	struct test_conn c = test_connected(peer, MTU, 0, SYN_SEQ);
 	test_conn_grow(&c, 3);
-	uint16 first;
+	uint16_t first;
 	size_t const n = test_conn_fill(&c, &first);
 	size_t const before = test_sent_count;
 	// bit i is first + 1 + i (ack_nr + 2 + i)
-	test_conn_sack(&c, (uint16)(first - 1), sacked);
+	test_conn_sack(&c, (uint16_t)(first - 1), sacked);
 	int const resent = test_sent_count == before + 1 && test_seq_of(test_sent) == first;
 	test_expect(resent == resend && test_sent_count == before + (size_t)resend,
 		"sack %s: 0x%x after the gap: %s (%zu sent)", peer->name, (unsigned)sacked,
@@ -69,8 +69,8 @@ static void check_sack(const struct test_peer *peer, uint32 sacked, int resend, 
 	// selective ACK acked are never resent
 	test_now_ms += 10;
 	test_conn_ack(&c, first);
-	uint16 const oldest = (uint16)(first + oldest_after);
-	uint64 const at = next_resend(c.ctx, 5000);
+	uint16_t const oldest = (uint16_t)(first + oldest_after);
+	uint64_t const at = next_resend(c.ctx, 5000);
 	test_expect(at != 0 && test_seq_of(test_sent) == oldest,
 		"sack %s: 0x%x: the probe resends %u, past the selectively acked (resent %u, %zu in flight)", peer->name,
 		(unsigned)sacked, oldest, test_seq_of(test_sent), n);
@@ -80,7 +80,7 @@ static void check_sack(const struct test_peer *peer, uint32 sacked, int resend, 
 // A connection with a grown window, filled: `first` is the oldest packet in
 // flight, and `n` packets are. 10 ms pass, so the peer's ACKs echo the
 // timestamps of packets sent then.
-static struct test_conn filled(const struct test_peer *peer, uint16 *first, size_t *n)
+static struct test_conn filled(const struct test_peer *peer, uint16_t *first, size_t *n)
 {
 	struct test_conn c = test_connected(peer, MTU, 0, SYN_SEQ);
 	test_conn_grow(&c, 3);
@@ -95,12 +95,12 @@ static struct test_conn filled(const struct test_peer *peer, uint16 *first, size
 static void check_dup_ack(const struct test_peer *peer, int sack_third)
 {
 	const char *const what = sack_third ? "dup ack, sack on the third" : "dup ack";
-	uint16 first;
+	uint16_t first;
 	size_t n;
 	struct test_conn c = filled(peer, &first, &n);
 	long const grown = test_max_window;
 	size_t const before = test_sent_count;
-	uint16 const ack = (uint16)(first - 1);
+	uint16_t const ack = (uint16_t)(first - 1);
 	test_conn_ack(&c, ack);
 	test_conn_ack(&c, ack);
 	test_expect(test_sent_count == before, "%s %s: two duplicate ACKs resend nothing (%zu sent)", what,
@@ -114,7 +114,7 @@ static void check_dup_ack(const struct test_peer *peer, int sack_third)
 		peer->name, test_sent_count - before);
 	// halved, then grown by congestion control, which logs it on this ACK
 	test_now_ms += 10;
-	test_conn_ack(&c, (uint16)(first + n - 1));
+	test_conn_ack(&c, (uint16_t)(first + n - 1));
 	test_expect(test_max_window > 0 && test_max_window < grown,
 		"%s %s: max_window %ld after the loss, %ld before", what, peer->name, test_max_window, grown);
 	utp_destroy(c.ctx);
@@ -127,20 +127,20 @@ static void check_sack_64(const struct test_peer *peer)
 {
 	struct test_conn c = test_connected(peer, MTU, 0, SYN_SEQ);
 	test_conn_grow(&c, 8);
-	uint16 first;
+	uint16_t first;
 	size_t const n = test_conn_fill(&c, &first);
 	size_t const before = test_sent_count;
-	c.peer_ack = (uint16)(first - 1);
+	c.peer_ack = (uint16_t)(first - 1);
 	struct test_pkt p = test_conn_pkt(&c, TEST_ST_STATE, c.peer_seq);
-	p.sack = (uint64)0x7 << 32;
+	p.sack = (uint64_t)0x7 << 32;
 	p.sack_len = 8;
 	test_receive_pkt(c.ctx, c.peer, &p);
 	int oldest_first = 1;
 	for (size_t i = 0; i < 4; i++)
-		if (test_seq_of(test_sent_nth(before + i)->head) != (uint16)(first + i)) oldest_first = 0;
+		if (test_seq_of(test_sent_nth(before + i)->head) != (uint16_t)(first + i)) oldest_first = 0;
 	test_expect(n >= 36 && test_sent_count == before + 4 && oldest_first,
 		"sack 64 %s: bits 32 to 34 resend %u to %u (%zu in flight, %zu sent)", peer->name, first,
-		(uint16)(first + 3), n, test_sent_count - before);
+		(uint16_t)(first + 3), n, test_sent_count - before);
 	utp_destroy(c.ctx);
 }
 
@@ -153,10 +153,10 @@ static void check_timeout_backoff(const struct test_peer *peer)
 {
 	struct test_conn c = test_connected(peer, MTU, 0, SYN_SEQ);
 	(void)utp_write(c.s, test_data, 100);
-	uint16 const seq = test_seq_of(test_sent);
-	static const uint64 want[] = { 1500, 2000, 2500, 3500, 5500 };
+	uint16_t const seq = test_seq_of(test_sent);
+	static const uint64_t want[] = { 1500, 2000, 2500, 3500, 5500 };
 	for (size_t i = 0; i < sizeof want / sizeof want[0]; i++) {
-		uint64 const at = next_resend(c.ctx, 20000);
+		uint64_t const at = next_resend(c.ctx, 20000);
 		test_expect(at == want[i] && test_seq_of(test_sent) == seq, "backoff %s: resend %zu at %u ms (want %u)",
 			peer->name, i + 1, (unsigned)at, (unsigned)want[i]);
 	}
@@ -175,14 +175,14 @@ static void check_timeout_backoff(const struct test_peer *peer)
 static void check_timeout_from_rtt(const struct test_peer *peer)
 {
 	struct test_conn c = test_connected(peer, MTU, 400, SYN_SEQ);
-	uint64 const sent = test_now_ms;
+	uint64_t const sent = test_now_ms;
 	(void)utp_write(c.s, test_data, 100);
 	// the ticks are 500 ms apart: 1000 ms is the first after 810 ms, 2500 ms the first after
 	// the probe's 1000 ms + 1200 ms
-	uint64 const probe = next_resend(c.ctx, 5000);
+	uint64_t const probe = next_resend(c.ctx, 5000);
 	test_expect(probe - sent == 1000, "rto %s: probe %u ms after sending (want 1000)", peer->name,
 		(unsigned)(probe - sent));
-	uint64 const at = next_resend(c.ctx, 5000);
+	uint64_t const at = next_resend(c.ctx, 5000);
 	test_expect(at - sent == 2500, "rto %s: resent %u ms after sending (want 2500)", peer->name,
 		(unsigned)(at - sent));
 	utp_destroy(c.ctx);
@@ -194,7 +194,7 @@ static void check_timeout_window(const struct test_peer *peer)
 {
 	struct test_conn c = test_connected(peer, MTU, 0, SYN_SEQ);
 	test_conn_grow(&c, 3);
-	uint16 first;
+	uint16_t first;
 	size_t const n = test_conn_fill(&c, &first);
 	size_t const before = test_sent_count;
 	(void)next_resend(c.ctx, 5000);
@@ -213,15 +213,15 @@ static void check_wrap(const struct test_peer *peer)
 {
 	struct test_conn c = test_connected(peer, MTU, 0, 0xffd8);
 	test_conn_grow(&c, 3);
-	uint16 first;
+	uint16_t first;
 	size_t const n = test_conn_fill(&c, &first);
-	uint16 const last = (uint16)(first + n - 1);
+	uint16_t const last = (uint16_t)(first + n - 1);
 	test_expect(last < first, "wrap %s: %zu in flight, %u to %u", peer->name, n, first, last);
-	test_conn_ack(&c, (uint16)(last - 2));
-	uint64 const at = next_resend(c.ctx, 5000);
-	test_expect(at != 0 && test_seq_of(test_sent) == (uint16)(last - 1),
-		"wrap %s: acked to %u, the probe resends %u (resent %u)", peer->name, (uint16)(last - 2),
-		(uint16)(last - 1), test_seq_of(test_sent));
+	test_conn_ack(&c, (uint16_t)(last - 2));
+	uint64_t const at = next_resend(c.ctx, 5000);
+	test_expect(at != 0 && test_seq_of(test_sent) == (uint16_t)(last - 1),
+		"wrap %s: acked to %u, the probe resends %u (resent %u)", peer->name, (uint16_t)(last - 2),
+		(uint16_t)(last - 1), test_seq_of(test_sent));
 	test_now_ms += 10;
 	test_conn_ack(&c, last);
 	test_expect(next_resend(c.ctx, 5000) == 0, "wrap %s: all acked, nothing resent", peer->name);
@@ -233,13 +233,13 @@ static void check_wrap(const struct test_peer *peer)
 // three of them resend nothing.
 static void check_window_updates(const struct test_peer *peer)
 {
-	uint16 first;
+	uint16_t first;
 	size_t n;
 	struct test_conn c = filled(peer, &first, &n);
 	size_t const before = test_sent_count;
 	for (int i = 0; i < 3; i++) {
 		test_peer_window += 1000;
-		test_conn_ack(&c, (uint16)(first - 1));
+		test_conn_ack(&c, (uint16_t)(first - 1));
 	}
 	test_expect(test_sent_count == before, "window updates %s: resend nothing (%zu sent)", peer->name,
 		test_sent_count - before);
@@ -252,12 +252,12 @@ static void check_window_updates(const struct test_peer *peer)
 // nothing is resent, and the window is not cut.
 static void check_reorder_two(const struct test_peer *peer)
 {
-	uint16 first;
+	uint16_t first;
 	size_t n;
 	struct test_conn c = filled(peer, &first, &n);
-	uint32 const cuts = utp_get_stats(c.s)->loss_cuts;
+	uint32_t const cuts = utp_get_stats(c.s)->loss_cuts;
 	size_t const before = test_sent_count;
-	uint16 const ack = (uint16)(first - 1);
+	uint16_t const ack = (uint16_t)(first - 1);
 	test_conn_sack(&c, ack, 0x1);
 	test_conn_sack(&c, ack, 0x3);
 	test_conn_sack(&c, ack, 0x3);
@@ -274,12 +274,12 @@ static void check_dup_ack_burst(const struct test_peer *peer)
 {
 	struct test_conn c = test_connected(peer, MTU, 0, SYN_SEQ);
 	test_conn_grow(&c, 4);
-	uint16 first;
+	uint16_t first;
 	size_t const n = test_conn_fill(&c, &first);
 	test_now_ms += 10;
 	test_expect(n > 31, "dup ack burst %s: %zu packets in flight", peer->name, n);
 	size_t const before = test_sent_count;
-	c.peer_ack = (uint16)(first - 1);
+	c.peer_ack = (uint16_t)(first - 1);
 	struct test_pkt p = test_conn_pkt(&c, TEST_ST_STATE, c.peer_seq);
 	p.sack_len = 4; // and p.sack 0: no bit set
 	for (int i = 0; i < 3; i++)
@@ -294,16 +294,16 @@ static void check_dup_ack_burst(const struct test_peer *peer)
 // ACK: 7 ms here, after two ACKs that showed none.
 static void check_dup_ack_reply_micro(const struct test_peer *peer)
 {
-	uint16 first;
+	uint16_t first;
 	size_t n;
 	struct test_conn c = filled(peer, &first, &n);
-	uint16 const ack = (uint16)(first - 1);
+	uint16_t const ack = (uint16_t)(first - 1);
 	test_conn_ack(&c, ack);
 	test_conn_ack(&c, ack);
 	struct test_pkt third = test_conn_pkt(&c, TEST_ST_STATE, c.peer_seq);
-	third.tv_usec = (uint32)(test_now_ms * 1000 - 7000);
+	third.tv_usec = (uint32_t)(test_now_ms * 1000 - 7000);
 	test_receive_pkt(c.ctx, c.peer, &third);
-	uint32 const reply = test_be32(test_sent + 8);
+	uint32_t const reply = test_be32(test_sent + 8);
 	test_expect(test_seq_of(test_sent) == first && reply == 7000,
 		"dup ack reply_micro %s: the resend of %u reports %u us (want 7000)", peer->name,
 		test_seq_of(test_sent), (unsigned)reply);
@@ -312,11 +312,11 @@ static void check_dup_ack_reply_micro(const struct test_peer *peer)
 
 // The peer acks up to `ack_nr`, 2 ms after the packet sent at `sent_ms`:
 // its timestamps echo that packet.
-static void ack_echoing(struct test_conn *c, uint16 ack_nr, uint64 sent_ms)
+static void ack_echoing(struct test_conn *c, uint16_t ack_nr, uint64_t sent_ms)
 {
 	c->peer_ack = ack_nr;
 	struct test_pkt p = test_conn_pkt(c, TEST_ST_STATE, c->peer_seq);
-	p.tv_usec = (uint32)((sent_ms + 2) * 1000);
+	p.tv_usec = (uint32_t)((sent_ms + 2) * 1000);
 	test_receive_pkt(c->ctx, c->peer, &p);
 }
 
@@ -332,19 +332,19 @@ static void ack_echoing(struct test_conn *c, uint16 ack_nr, uint64 sent_ms)
 static void check_dup_ack_of_own_resend(const struct test_peer *peer, int sack)
 {
 	const char *const what = sack ? "dup ack of own resend, sack" : "dup ack of own resend";
-	uint16 first;
+	uint16_t first;
 	size_t n;
 	struct test_conn c = filled(peer, &first, &n);
-	uint64 const sent_ms = test_now_ms - 10; // filled() waits 10 ms
-	uint16 ack;
+	uint64_t const sent_ms = test_now_ms - 10; // filled() waits 10 ms
+	uint16_t ack;
 	if (sack) {
 		test_conn_sack_lost(&c, first);
-		ack = (uint16)(first + 3);
+		ack = (uint16_t)(first + 3);
 	} else {
 		(void)next_resend(c.ctx, 5000);
-		ack = (uint16)(first + n - 1);
+		ack = (uint16_t)(first + n - 1);
 	}
-	uint64 const copy_ms = test_now_ms;
+	uint64_t const copy_ms = test_now_ms;
 	test_expect(test_seq_of(test_sent) == first, "%s %s: %u resent (last %u)", what, peer->name, first,
 		test_seq_of(test_sent));
 	if (sack) {
@@ -354,12 +354,12 @@ static void check_dup_ack_of_own_resend(const struct test_peer *peer, int sack)
 	} else {
 		test_now_ms += 10;
 		test_conn_ack(&c, ack);
-		uint16 more;
+		uint16_t more;
 		(void)test_conn_fill(&c, &more);
 		// More than MAX_WINDOW_DECAY (100 ms) after the last cut, so a wrong cut shows in loss_cuts.
 		test_now_ms += 200;
 	}
-	uint32 const cuts = utp_get_stats(c.s)->loss_cuts;
+	uint32_t const cuts = utp_get_stats(c.s)->loss_cuts;
 	size_t const before = test_sent_count;
 	for (int i = 0; i < 3; i++)
 		ack_echoing(&c, ack, copy_ms);
@@ -374,10 +374,10 @@ static void check_dup_ack_of_own_resend(const struct test_peer *peer, int sack)
 // third resends `first`.
 static void check_dup_ack_after_fin(const struct test_peer *peer)
 {
-	uint16 first;
+	uint16_t first;
 	size_t n;
 	struct test_conn c = filled(peer, &first, &n);
-	uint16 const ack = (uint16)(first - 1);
+	uint16_t const ack = (uint16_t)(first - 1);
 	test_conn_sack(&c, ack, 0x1);
 	struct test_pkt fin = test_conn_pkt(&c, TEST_ST_FIN, c.peer_seq++);
 	test_receive_pkt(c.ctx, c.peer, &fin);
@@ -396,7 +396,7 @@ static void check_dup_ack_after_fin(const struct test_peer *peer)
 // the peer writes: three of them are not duplicate ACKs, and resend nothing.
 static void check_dup_ack_data(const struct test_peer *peer)
 {
-	uint16 first;
+	uint16_t first;
 	size_t n;
 	struct test_conn c = filled(peer, &first, &n);
 	struct test_pkt p = test_conn_pkt(&c, TEST_ST_DATA, c.peer_seq);
@@ -419,11 +419,11 @@ static void check_dup_ack_data(const struct test_peer *peer)
 // not about it, and send nothing.
 static void check_dup_ack_unsent(const struct test_peer *peer)
 {
-	uint16 first;
+	uint16_t first;
 	size_t n;
 	struct test_conn c = filled(peer, &first, &n);
-	uint16 const ack = (uint16)(first + n - 1);
-	test_conn_ack(&c, (uint16)(ack - 1));
+	uint16_t const ack = (uint16_t)(first + n - 1);
+	test_conn_ack(&c, (uint16_t)(ack - 1));
 	test_peer_window = 200;
 	test_conn_ack(&c, ack);
 	size_t const before = test_sent_count;

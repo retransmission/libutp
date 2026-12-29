@@ -8,7 +8,7 @@
 enum { MTU = 576, SYN_SEQ = 0x1001 };
 
 struct limits {
-	uint32 cwnd, rwnd, app;
+	uint32_t cwnd, rwnd, app;
 };
 
 // The *_limited_ms stats now, up to the clock at test_now_ms.
@@ -29,8 +29,8 @@ static struct limits after_100ms(struct test_conn *c, struct limits before)
 	return d;
 }
 
-static void expect(const struct test_peer *peer, const char *what, struct limits d, uint32 cwnd, uint32 rwnd,
-	uint32 app)
+static void expect(const struct test_peer *peer, const char *what, struct limits d, uint32_t cwnd, uint32_t rwnd,
+	uint32_t app)
 {
 	test_expect(d.cwnd == cwnd && d.rwnd == rwnd && d.app == app,
 		"%s %s: %u ms by cwnd, %u by peer window, %u by app (want %u, %u, %u)", what, peer->name, d.cwnd,
@@ -45,7 +45,7 @@ static void check_limits(const struct test_peer *peer)
 	expect(peer, "before a write", after_100ms(&c, zero), 0, 0, 0);
 
 	// Data waits for the congestion window.
-	uint16 first;
+	uint16_t first;
 	(void)test_conn_fill(&c, &first);
 	expect(peer, "window full", after_100ms(&c, limits_now(&c)), 100, 0, 0);
 

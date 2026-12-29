@@ -4,7 +4,7 @@
 
 static unsigned syns;
 
-static uint64 on_send(utp_callback_arguments *a)
+static uint64_t on_send(utp_callback_arguments *a)
 {
 	enum { ST_SYN = 4, HEADER = 20 };
 	const struct test_peer *peer = utp_context_get_userdata(a->context);

@@ -35,7 +35,7 @@ static void check_fin_old_ack(const struct test_peer *peer)
 	struct test_conn c = test_accept(peer, ID, SEQ);
 	size_t const before = test_sent_count;
 	struct test_pkt fin = test_conn_pkt(&c, TEST_ST_FIN, SEQ + 1);
-	fin.ack_nr = (uint16)(c.peer_ack - 1);
+	fin.ack_nr = (uint16_t)(c.peer_ack - 1);
 	test_receive_pkt(c.ctx, c.peer, &fin);
 	utp_issue_deferred_acks(c.ctx);
 	test_expect(test_on_eof == 0 && test_sent_count == before, "fin old ack %s: no EOF, %zu sent", peer->name,

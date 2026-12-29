@@ -15,10 +15,10 @@ enum { UDP_MTU = 576, DATA_SIZE = UDP_MTU - TEST_HEADER };
 
 // A connection libutp opened with SYN `syn_seq`. The peer acked it and five packets after it, and
 // nothing is in flight.
-static struct test_conn connected(const struct test_peer *peer, uint16 syn_seq)
+static struct test_conn connected(const struct test_peer *peer, uint16_t syn_seq)
 {
 	struct test_conn c = test_connected(peer, UDP_MTU, 10, syn_seq);
-	for (uint16 seq = (uint16)(syn_seq + 1); seq != (uint16)(syn_seq + 6); seq++) {
+	for (uint16_t seq = (uint16_t)(syn_seq + 1); seq != (uint16_t)(syn_seq + 6); seq++) {
 		(void)utp_write(c.s, test_data, 10);
 		test_now_ms += 10;
 		test_conn_ack(&c, seq);
@@ -30,7 +30,7 @@ static struct test_conn connected(const struct test_peer *peer, uint16 syn_seq)
 static struct test_pkt late_pkt(const struct test_conn *c, int type, int behind)
 {
 	struct test_pkt p = test_conn_pkt(c, type, c->peer_seq);
-	p.ack_nr = (uint16)(c->peer_ack - behind);
+	p.ack_nr = (uint16_t)(c->peer_ack - behind);
 	if (type == TEST_ST_DATA) {
 		p.data = test_data;
 		p.len = 10;
@@ -48,7 +48,7 @@ static void send_late(struct test_conn *c, int type, int behind)
 // flight. From SYN 0xfffc, the last packet acked is 1, and 4 behind it is 0xfffd.
 static void check_data(const struct test_peer *peer)
 {
-	static const uint16 syn_seqs[] = { 0xfffc, 1000, 5000 };
+	static const uint16_t syn_seqs[] = { 0xfffc, 1000, 5000 };
 	static const struct { int behind, taken; } cases[] = {
 		{ 0, 1 }, { ACK_LIMIT, 1 }, { ACK_LIMIT + 1, 1 }, { DATA_LIMIT, 1 }, { DATA_LIMIT + 1, 0 },
 	};
@@ -56,7 +56,7 @@ static void check_data(const struct test_peer *peer)
 		for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++)
 			for (int in_flight = 0; in_flight < 2; in_flight++) {
 				struct test_conn c = connected(peer, syn_seqs[s]);
-				uint16 first;
+				uint16_t first;
 				if (in_flight) (void)test_conn_fill(&c, &first);
 				send_late(&c, TEST_ST_DATA, cases[i].behind);
 				int const acked = test_flush_ack(&c) && test_ack_of(test_sent) == c.peer_seq;
@@ -113,7 +113,7 @@ static void check_handshake(const struct test_peer *peer)
 static void check_fin(const struct test_peer *peer)
 {
 	struct test_conn c = connected(peer, 1000);
-	uint16 first;
+	uint16_t first;
 	(void)test_conn_fill(&c, &first);
 	size_t const before = test_sent_count;
 	send_late(&c, TEST_ST_FIN, ACK_LIMIT + 1);
@@ -131,7 +131,7 @@ static void check_window(void)
 {
 	struct test_conn c = connected(&test_ipv4, 1000);
 	test_expect(utp_write(c.s, test_data, DATA_SIZE) == DATA_SIZE, "window: one packet goes out");
-	struct test_pkt newest = test_conn_pkt(&c, TEST_ST_STATE, (uint16)(c.peer_seq + 1));
+	struct test_pkt newest = test_conn_pkt(&c, TEST_ST_STATE, (uint16_t)(c.peer_seq + 1));
 	newest.window = DATA_SIZE;
 	test_receive_pkt(c.ctx, c.peer, &newest);
 	send_late(&c, TEST_ST_DATA, ACK_LIMIT + 1);
@@ -142,7 +142,7 @@ static void check_window(void)
 
 	c = connected(&test_ipv4, 1000);
 	struct test_pkt ahead = late_pkt(&c, TEST_ST_DATA, ACK_LIMIT + 1);
-	ahead.seq_nr = (uint16)(c.peer_seq + 500);
+	ahead.seq_nr = (uint16_t)(c.peer_seq + 500);
 	ahead.window = 0;
 	test_receive_pkt(c.ctx, c.peer, &ahead);
 	before = test_sent_count;
@@ -156,7 +156,7 @@ static void check_window(void)
 static void check_ack_only(void)
 {
 	struct test_conn c = connected(&test_ipv4, 1000);
-	uint32 const delay = test_be32(test_sent + 8);
+	uint32_t const delay = test_be32(test_sent + 8);
 	struct test_pkt p = late_pkt(&c, TEST_ST_STATE, ACK_LIMIT + 1);
 	p.tv_usec -= 50000;
 	test_receive_pkt(c.ctx, c.peer, &p);
@@ -169,9 +169,9 @@ static void check_ack_only(void)
 static void check_no_ack(void)
 {
 	struct test_conn c = connected(&test_ipv4, 1000);
-	uint16 first;
+	uint16_t first;
 	(void)test_conn_fill(&c, &first);
-	uint32 rtt_before = 0, rtt_after = 0;
+	uint32_t rtt_before = 0, rtt_after = 0;
 	(void)utp_get_rtt(c.s, &rtt_before);
 	long const window = test_max_window;
 	utp_socket_stats const stats = *utp_get_stats(c.s);
@@ -192,13 +192,13 @@ static void check_duplicate_acks(int type)
 {
 	const char *const name = type == TEST_ST_DATA ? "DATA" : "ACK";
 	struct test_conn c = connected(&test_ipv4, 1000);
-	uint16 first;
+	uint16_t first;
 	(void)test_conn_fill(&c, &first);
-	uint16 const acked = c.peer_ack;
+	uint16_t const acked = c.peer_ack;
 	test_now_ms += 10;
 	size_t const before = test_sent_count;
 	// The late packet is the peer's next one; the ACKs are newer.
-	uint16 const late_seq = c.peer_seq;
+	uint16_t const late_seq = c.peer_seq;
 	c.peer_seq++;
 	test_conn_ack(&c, acked);
 	test_conn_ack(&c, acked);
@@ -220,12 +220,12 @@ static void check_selective_acks(int type)
 	const char *const name = type == TEST_ST_DATA ? "DATA" : "ACK";
 	struct test_conn c = connected(&test_ipv4, 1000);
 	test_conn_grow(&c, 4);
-	uint16 first;
+	uint16_t first;
 	test_expect(test_conn_fill(&c, &first) >= 24, "selective ACK, late %s: 24 packets in flight",
 		name);
-	uint16 const acked = c.peer_ack, late = (uint16)(acked - (ACK_LIMIT + 1));
-	uint32 held = 0, late_held = 0;
-	for (uint16 seq = (uint16)(first + 21); seq != (uint16)(first + 24); seq++) {
+	uint16_t const acked = c.peer_ack, late = (uint16_t)(acked - (ACK_LIMIT + 1));
+	uint32_t held = 0, late_held = 0;
+	for (uint16_t seq = (uint16_t)(first + 21); seq != (uint16_t)(first + 24); seq++) {
 		held |= test_sack_bit(acked, seq);
 		late_held |= test_sack_bit(late, seq);
 	}
@@ -235,7 +235,7 @@ static void check_selective_acks(int type)
 	test_now_ms += 10;
 	size_t before = test_sent_count;
 	test_receive_pkt(c.ctx, c.peer, &p);
-	uint16 next;
+	uint16_t next;
 	test_expect(test_conn_fill(&c, &next) == 0 && test_sent_count == before,
 		"selective ACK, late %s: it frees no room and resends nothing", name);
 

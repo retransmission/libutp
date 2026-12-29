@@ -13,13 +13,13 @@ enum {
 	INNER_MARK = 0x80
 };
 
-static byte outer[OUTER], inner[INNER];
+static uint8_t outer[OUTER], inner[INNER];
 static struct test_conn outer_conn, inner_conn;
 static int inner_written;
 static size_t outer_sent, inner_sent, wrong;
 
 // Two iovecs, split where the outer write's last full packet ends.
-static ssize_t write_split(utp_socket *s, byte *data, size_t len, size_t split)
+static ssize_t write_split(utp_socket *s, uint8_t *data, size_t len, size_t split)
 {
 	struct utp_iovec iovec[2] = { { data, split }, { data + split, len - split } };
 	return utp_writev(s, iovec, 2);
@@ -30,14 +30,14 @@ static void on_send(utp_callback_arguments *a)
 	if (test_type_of(a->buf) != TEST_ST_DATA) return;
 
 	// libutp opened the connection, so it sends with the id after the one it receives
-	uint16 const id = test_conn_id_of(a->buf);
+	uint16_t const id = test_conn_id_of(a->buf);
 	for (size_t i = TEST_HEADER; i < a->len; i++) {
 		int const is_inner = (a->buf[i] & INNER_MARK) != 0;
 		const struct test_conn *const c = is_inner ? &inner_conn : &outer_conn;
-		const byte *const data = is_inner ? inner : outer;
+		const uint8_t *const data = is_inner ? inner : outer;
 		size_t *const sent = is_inner ? &inner_sent : &outer_sent;
 		size_t const size = is_inner ? INNER : OUTER;
-		if (id != (uint16)(c->conn_id + 1) || *sent >= size || a->buf[i] != data[*sent])
+		if (id != (uint16_t)(c->conn_id + 1) || *sent >= size || a->buf[i] != data[*sent])
 			wrong++;
 		++*sent;
 	}
@@ -79,9 +79,9 @@ static void check(const char *what, int two_sockets)
 int main(void)
 {
 	for (size_t i = 0; i < OUTER; i++)
-		outer[i] = (byte)(i % 127);
+		outer[i] = (uint8_t)(i % 127);
 	for (size_t i = 0; i < INNER; i++)
-		inner[i] = (byte)(INNER_MARK | i);
+		inner[i] = (uint8_t)(INNER_MARK | i);
 
 	check("another socket", 1);
 	check("the same socket", 0);

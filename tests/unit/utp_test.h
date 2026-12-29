@@ -27,29 +27,29 @@ enum {
 // Header fields, big-endian on the wire: type and version (byte 0), first
 // extension (1), connection id (2), timestamp (4), timestamp difference (8),
 // receive window (12), seq_nr (16), ack_nr (18).
-uint16 test_be16(const byte *p);
-uint32 test_be32(const byte *p);
-int test_type_of(const byte *pkt);
-uint16 test_conn_id_of(const byte *pkt);
-uint16 test_ack_of(const byte *pkt);
+uint16_t test_be16(const uint8_t *p);
+uint32_t test_be32(const uint8_t *p);
+int test_type_of(const uint8_t *pkt);
+uint16_t test_conn_id_of(const uint8_t *pkt);
+uint16_t test_ack_of(const uint8_t *pkt);
 
 // Inputs the fake callbacks return.
-extern uint64 test_udp_mtu;
+extern uint64_t test_udp_mtu;
 // How often UTP_GET_UDP_MTU was asked since test_context()
 extern size_t test_udp_mtu_calls;
-extern uint64 test_now_ms;
+extern uint64_t test_now_ms;
 // UTP_GET_MICROSECONDS adds this to test_now_ms * 1000; test_context() sets it to 0
-extern uint64 test_now_extra_us;
+extern uint64_t test_now_extra_us;
 // Advance the fake clocks by `us` microseconds, keeping ms and us aligned.
-void test_advance_us(uint64 us);
+void test_advance_us(uint64_t us);
 // The arrival time test_receive() passes to utp_process_udp_received(); 0: unknown.
-extern uint64 test_received_us;
+extern uint64_t test_received_us;
 
 // The last packet libutp sent, and the last one it sent with
 // UTP_UDP_DONTFRAG (an MTU probe).
-extern byte test_sent[2048];
+extern uint8_t test_sent[2048];
 extern size_t test_sent_len;
-extern byte test_dontfrag[2048];
+extern uint8_t test_dontfrag[2048];
 extern size_t test_dontfrag_len;
 
 // Every packet sent since test_context(): how many, their bytes, and how
@@ -61,17 +61,17 @@ extern size_t test_fragment_count, test_fragment_len;
 
 // The UTP_SENDTO callback that keeps all of the above; a test that sets its
 // own calls it.
-uint64 test_on_sendto(utp_callback_arguments *a);
+uint64_t test_on_sendto(utp_callback_arguments *a);
 
 // The start of every packet sent since test_context(): its header and the
 // first 10 bytes of a selective ACK, if there is one. Only the last
 // TEST_HISTORY are kept.
 enum { TEST_HISTORY = 256 };
 struct test_sent_packet {
-	byte head[32];
+	uint8_t head[32];
 	size_t len;
-	uint32 flags; // UTP_SENDTO's flags
-	const byte *buf; // UTP_SENDTO's buf; valid later only with UTP_UDP_STABLE_BUFFER
+	uint32_t flags; // UTP_SENDTO's flags
+	const uint8_t *buf; // UTP_SENDTO's buf; valid later only with UTP_UDP_STABLE_BUFFER
 };
 // Packet `n` (0: the first) of the test_sent_count sent.
 const struct test_sent_packet *test_sent_nth(size_t n);
@@ -87,7 +87,7 @@ extern size_t test_tlp_repairs;
 // What test_track() records; test_context() resets it.
 extern utp_socket *test_accepted; // the last socket UTP_ON_ACCEPT got
 extern int test_accept_count;
-extern byte test_read[64 * 1024]; // UTP_ON_READ's bytes, in order
+extern uint8_t test_read[64 * 1024]; // UTP_ON_READ's bytes, in order
 extern size_t test_read_len;
 extern int test_on_connect, test_on_writable, test_on_eof, test_on_destroying; // UTP_ON_STATE_CHANGE counts
 // Called with each UTP_ON_STATE_CHANGE after it is counted, if set; the test
@@ -99,7 +99,7 @@ extern int test_error; // UTP_ON_ERROR's error code, or -1
 void test_track(utp_context *ctx);
 
 // Make UTP_GET_RANDOM return `first`, then first + 1, and so on.
-void test_set_random(utp_context *ctx, uint32 first);
+void test_set_random(utp_context *ctx, uint32_t first);
 
 // Called at the end of every UTP_SENDTO, after the fields above are
 // updated; test_context() clears it.
@@ -147,112 +147,112 @@ struct test_mtu {
 // A context with the fake callbacks and UTP_LOG_MTU on; resets the inputs
 // to a UDP MTU of `udp_mtu` and a clock of 1000 ms. A `udp_mtu` of 0 keeps
 // libutp's default UTP_GET_UDP_MTU.
-utp_context *test_context(uint64 udp_mtu);
+utp_context *test_context(uint64_t udp_mtu);
 
 // A socket connecting to `peer`; test_sent holds its SYN.
 utp_socket *test_connect(utp_context *ctx, const struct test_peer *peer);
 
 // Hand `len` bytes to libutp as a datagram from `peer`.
-void test_receive(utp_context *ctx, const struct test_peer *peer, const byte *buf, size_t len);
+void test_receive(utp_context *ctx, const struct test_peer *peer, const uint8_t *buf, size_t len);
 
 // A packet the peer sends: test_pkt() fills in the peer's clock for the
 // timestamp, a 1 ms timestamp difference, test_peer_window and no extensions;
 // the test may change any field before test_receive_pkt().
 struct test_pkt {
 	int type;
-	uint16 conn_id;
-	uint32 tv_usec, reply_micro, window;
-	uint16 seq_nr, ack_nr;
-	uint64 sack; // selective ACK bits (bit i: seq_nr ack_nr + 2 + i)
+	uint16_t conn_id;
+	uint32_t tv_usec, reply_micro, window;
+	uint16_t seq_nr, ack_nr;
+	uint64_t sack; // selective ACK bits (bit i: seq_nr ack_nr + 2 + i)
 	int sack_len; // bytes of selective ACK: 0 (none), 4 or 8
 	int ext; // type of one more extension, 3 or more (unknown); 0 for none
-	const byte *data;
+	const uint8_t *data;
 	size_t len;
 };
-struct test_pkt test_pkt(int type, uint16 conn_id, uint16 seq_nr, uint16 ack_nr);
+struct test_pkt test_pkt(int type, uint16_t conn_id, uint16_t seq_nr, uint16_t ack_nr);
 void test_receive_pkt(utp_context *ctx, const struct test_peer *peer, const struct test_pkt *p);
 // The TEST_HEADER bytes of `p`'s header, with `ext` as the first extension's type.
-void test_put_header(byte *pkt, const struct test_pkt *p, int ext);
+void test_put_header(uint8_t *pkt, const struct test_pkt *p, int ext);
 
 // A packet's seq_nr.
-uint16 test_seq_of(const byte *pkt);
+uint16_t test_seq_of(const uint8_t *pkt);
 // The seq_nr of a data packet passed to UTP_SENDTO, or -1 for any other packet.
 int test_data_seq(const utp_callback_arguments *a);
 // The receive window test_pkt() advertises; test_context() sets it to 1 MiB.
-extern uint32 test_peer_window;
+extern uint32_t test_peer_window;
 // The selective-ACK bit for `seq`, in a STATE packet that acks up to `ack_nr`.
-uint32 test_sack_bit(uint16 ack_nr, uint16 seq);
+uint32_t test_sack_bit(uint16_t ack_nr, uint16_t seq);
 
 // 64 KiB of 'x', for utp_write().
-extern byte test_data[64 * 1024];
+extern uint8_t test_data[64 * 1024];
 
 // Walks an MTU probe's extension chain: extension bits, then padding
 // extensions of zeros. Returns where the data starts, or 0 if the chain is
 // not that.
-size_t test_data_offset(const byte *pkt, size_t len);
+size_t test_data_offset(const uint8_t *pkt, size_t len);
 
 // A connection between libutp and the test, which plays the peer.
 struct test_conn {
 	utp_context *ctx;
 	utp_socket *s;
 	const struct test_peer *peer;
-	byte syn[20]; // the SYN, or the SYN-ACK for a connection libutp accepted
-	uint16 probe;
-	uint16 conn_id; // the connection id in the peer's packets
-	uint16 peer_seq; // the seq_nr of the peer's next DATA or FIN
-	uint16 peer_ack; // the ack_nr in the peer's packets
+	uint8_t syn[20]; // the SYN, or the SYN-ACK for a connection libutp accepted
+	uint16_t probe;
+	uint16_t conn_id; // the connection id in the peer's packets
+	uint16_t peer_seq; // the seq_nr of the peer's next DATA or FIN
+	uint16_t peer_ack; // the ack_nr in the peer's packets
 };
 
 
 // A connection libutp opens to `peer`, on a context with test_track(): its
 // SYN has seq_nr `syn_seq` and receive id syn_seq - 1.
-struct test_conn test_syn_sent(const struct test_peer *peer, uint64 udp_mtu, uint16 syn_seq);
+struct test_conn test_syn_sent(const struct test_peer *peer, uint64_t udp_mtu, uint16_t syn_seq);
 // The same, and `rtt_ms` later the peer's SYN-ACK (seq_nr 100) acks it.
-struct test_conn test_connected(const struct test_peer *peer, uint64 udp_mtu, uint64 rtt_ms, uint16 syn_seq);
+struct test_conn test_connected(const struct test_peer *peer, uint64_t udp_mtu, uint64_t rtt_ms, uint16_t syn_seq);
 
 // A connection `peer` opened to libutp, on a context with test_track() and
 // a UDP MTU of 1452: a SYN with connection id `id` and seq_nr `seq`, which
 // libutp answered with a SYN-ACK.
-struct test_conn test_accept(const struct test_peer *peer, uint16 id, uint16 seq);
+struct test_conn test_accept(const struct test_peer *peer, uint16_t id, uint16_t seq);
 
 // A packet of `type` the peer sends on the connection, numbered `seq`.
-struct test_pkt test_conn_pkt(const struct test_conn *c, int type, uint16 seq);
+struct test_pkt test_conn_pkt(const struct test_conn *c, int type, uint16_t seq);
 // The peer sends DATA numbered `seq`, of `len` bytes of 'a' + seq % 26, up to
 // sizeof test_data. This does not advance c->peer_seq, and libutp drops a
 // test_conn_ack() as old once it has read the DATA of that number.
-void test_send_seq(struct test_conn *c, uint16 seq, size_t len);
+void test_send_seq(struct test_conn *c, uint16_t seq, size_t len);
 // The peer sends a packet of `type` numbered `seq`, with the string `data` as
 // its payload; NULL for none.
-void test_send_str(struct test_conn *c, int type, uint16 seq, const char *data);
+void test_send_str(struct test_conn *c, int type, uint16_t seq, const char *data);
 // A STATE packet from the peer that acks up to `ack_nr` and selectively
 // acks `sack` (4 bytes of bits, 0 for none).
-void test_conn_sack(struct test_conn *c, uint16 ack_nr, uint32 sack);
-void test_conn_ack(struct test_conn *c, uint16 ack_nr);
+void test_conn_sack(struct test_conn *c, uint16_t ack_nr, uint32_t sack);
+void test_conn_ack(struct test_conn *c, uint16_t ack_nr);
 // An ICMP port unreachable that quotes the header of `pkt`, a packet of `c`.
-void test_conn_icmp(const struct test_conn *c, const byte *pkt);
+void test_conn_icmp(const struct test_conn *c, const uint8_t *pkt);
 
 // Send libutp's deferred ACK; returns whether there was one.
 int test_flush_ack(struct test_conn *c);
 // The selective ACK's mask in the last packet sent, or NULL; its length in
 // bytes, or 0, goes in `len`.
-const byte *test_sent_sack(size_t *len);
+const uint8_t *test_sent_sack(size_t *len);
 // The first 32 bits of that mask, or 0; its length goes in `len` if that is
 // not NULL.
-uint32 test_sack_of_sent(size_t *len);
+uint32_t test_sack_of_sent(size_t *len);
 // How many bits of that mask are set; `len` as for test_sack_of_sent().
 size_t test_sack_bit_count(size_t *len);
 
 // Write test_data until the window is full; returns how many packets went
 // out, and the seq_nr of the first in `first` (meaningless if none did).
-size_t test_conn_fill(struct test_conn *c, uint16 *first);
+size_t test_conn_fill(struct test_conn *c, uint16_t *first);
 // `rounds` times: fill the window, then ack all of it 10 ms later.
 void test_conn_grow(struct test_conn *c, int rounds);
 // Fill the window, and `rtt_ms` later ack all of it with a timestamp
 // difference of `delay_us`; returns max_window after the ACK.
-long test_conn_round_trip(struct test_conn *c, uint64 rtt_ms, uint32 delay_us);
+long test_conn_round_trip(struct test_conn *c, uint64_t rtt_ms, uint32_t delay_us);
 // Lose `lost`: ACK up to the packet before it and selectively ACK the three
 // after it, which makes libutp resend it.
-void test_conn_sack_lost(struct test_conn *c, uint16 lost);
+void test_conn_sack_lost(struct test_conn *c, uint16_t lost);
 // Lose c->probe with test_conn_sack_lost(), and ACK everything sent before
 // that 10 ms later.
 void test_lose_probe_sack(struct test_conn *c);
@@ -263,14 +263,14 @@ void test_lose_probe_dupack(struct test_conn *c);
 // apart (a second ACK lets a tail Nagle held go out and be acked), until a
 // new probe goes out. Leaves the probe unacked; sets c->probe and returns
 // it.
-uint16 test_write_until_probe(struct test_conn *c, size_t len, int acks);
+uint16_t test_write_until_probe(struct test_conn *c, size_t len, int acks);
 // test_write_until_probe() with all of test_data, past the search's first
 // try at the ceiling `udp_mtu`: that probe is lost twice (MTU_PROBE_TRIES)
 // by a selective ACK, everything else acked, and the next probe, the first
 // of the binary search, is the one left out. Returns it.
-uint16 test_skip_ceiling_try(struct test_conn *c, uint64 udp_mtu);
+uint16_t test_skip_ceiling_try(struct test_conn *c, uint64_t udp_mtu);
 // test_connected() at `syn_seq`, then test_skip_ceiling_try().
-struct test_conn test_probe_out(const struct test_peer *peer, uint64 udp_mtu, uint16 syn_seq);
+struct test_conn test_probe_out(const struct test_peer *peer, uint64_t udp_mtu, uint16_t syn_seq);
 // A connection whose search is done at the 1452-byte ceiling, all acked.
 struct test_conn test_done_at_ceiling(const struct test_peer *peer);
 // After a timeout (each ACK resends at least one packet): ACK everything

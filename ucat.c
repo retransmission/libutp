@@ -191,7 +191,7 @@ out:
 	}
 }
 
-uint64 callback_on_read(utp_callback_arguments *a)
+uint64_t callback_on_read(utp_callback_arguments *a)
 {
 	const unsigned char *p;
 	ssize_t len, left;
@@ -209,7 +209,7 @@ uint64 callback_on_read(utp_callback_arguments *a)
 	return 0;
 }
 
-uint64 callback_on_firewall(utp_callback_arguments *a)
+uint64_t callback_on_firewall(utp_callback_arguments *a)
 {
 	(void)a;
 
@@ -227,7 +227,7 @@ uint64 callback_on_firewall(utp_callback_arguments *a)
 	return 0;
 }
 
-uint64 callback_on_accept(utp_callback_arguments *a)
+uint64_t callback_on_accept(utp_callback_arguments *a)
 {
 	assert(!s);
 	s = a->socket;
@@ -236,7 +236,7 @@ uint64 callback_on_accept(utp_callback_arguments *a)
 	return 0;
 }
 
-uint64 callback_on_error(utp_callback_arguments *a)
+uint64_t callback_on_error(utp_callback_arguments *a)
 {
 	fprintf(stderr, "Error: %s\n", utp_error_code_names[a->error_code]);
 	close_socket();
@@ -246,7 +246,7 @@ uint64 callback_on_error(utp_callback_arguments *a)
 	return 0;
 }
 
-uint64 callback_on_state_change(utp_callback_arguments *a)
+uint64_t callback_on_state_change(utp_callback_arguments *a)
 {
 	debug("state %d: %s\n", a->state, utp_state_names[a->state]);
 	utp_socket_stats *stats;
@@ -354,7 +354,7 @@ void send_pmtudisc(const utp_callback_arguments *a, int probe)
 #define DF_NOTE "  (DF bit requested, but not yet implemented)"
 #endif
 
-uint64 callback_sendto(utp_callback_arguments *a)
+uint64_t callback_sendto(utp_callback_arguments *a)
 {
 	int const probe = (a->flags & UTP_UDP_DONTFRAG) != 0;
 
@@ -374,7 +374,7 @@ uint64 callback_sendto(utp_callback_arguments *a)
 	return 0;
 }
 
-uint64 callback_log(utp_callback_arguments *a)
+uint64_t callback_log(utp_callback_arguments *a)
 {
 	fprintf(stderr, "log: %s\n", a->buf);
 	return 0;

@@ -8,7 +8,7 @@
 enum { UDP_MTU = 1452, BASE = 1000 };
 
 // One ACK with delay sample `delay`, past the 5 s window of the average.
-static void sample(struct test_conn *c, uint32 delay)
+static void sample(struct test_conn *c, uint32_t delay)
 {
 	test_now_ms += 6000;
 	struct test_pkt p = test_conn_pkt(c, TEST_ST_STATE, c->peer_seq);
@@ -20,7 +20,7 @@ static void check(const struct test_peer *peer)
 {
 	// Deltas from the first sample: the widest upwards, the widest downwards,
 	// and two windows of opposite sign, whose difference is the clock drift.
-	static const uint32 cases[][3] = {
+	static const uint32_t cases[][3] = {
 		{ 0x7fffffffu, 0x7fffffffu, 0x7fffffffu },
 		{ 0x80000000u, 0x80000000u, 0x80000000u },
 		{ 0x70000000u, 0x90000000u, 0x70000000u },

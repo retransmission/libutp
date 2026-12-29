@@ -13,7 +13,7 @@
 enum { UDP_MTU = 1452, SYN_SEQ = 0x1001, LATE_MS = 50 };
 
 // The ACK of everything sent, its echo that of a packet sent at `sent`
-static void ack_echoing(struct test_conn *c, uint32 sent)
+static void ack_echoing(struct test_conn *c, uint32_t sent)
 {
 	c->peer_ack = test_seq_of(test_sent);
 	struct test_pkt p = test_conn_pkt(c, TEST_ST_STATE, c->peer_seq);
@@ -23,14 +23,14 @@ static void ack_echoing(struct test_conn *c, uint32 sent)
 
 // The path drops the probe's size, and each resend's ACK echoes a packet sent
 // `echo_us` after the probe. The resend comes LATE_MS after the probe.
-static void lagging_peer(const struct test_peer *peer, uint32 echo_us, int want)
+static void lagging_peer(const struct test_peer *peer, uint32_t echo_us, int want)
 {
 	struct test_conn c = test_connected(peer, UDP_MTU, 10, SYN_SEQ);
 	int probes = 0;
 	for (; probes < 10; ++probes) {
 		(void)test_write_until_probe(&c, sizeof test_data, 1);
 		if (test_dontfrag_len != UDP_MTU) break;
-		uint32 const probe_time = test_be32(test_dontfrag + 4);
+		uint32_t const probe_time = test_be32(test_dontfrag + 4);
 		test_now_ms += LATE_MS;
 		test_conn_sack_lost(&c, c.probe);
 		// a round trip of 0 ms would leave no minimum age for the echo
@@ -51,7 +51,7 @@ static void stale_ack(const struct test_peer *peer)
 	test_lose_probe_sack(&c);
 
 	(void)test_write_until_probe(&c, sizeof test_data, 1);
-	uint32 probe_time = test_be32(test_dontfrag + 4);
+	uint32_t probe_time = test_be32(test_dontfrag + 4);
 	test_now_ms += LATE_MS;
 	test_conn_sack_lost(&c, c.probe);
 	ack_echoing(&c, probe_time);
@@ -79,7 +79,7 @@ static void checks(const struct test_peer *peer)
 {
 	struct test_conn c = test_connected(peer, UDP_MTU, 0, SYN_SEQ);
 	(void)test_write_until_probe(&c, sizeof test_data, 1);
-	uint32 const probe_time = test_be32(test_dontfrag + 4);
+	uint32_t const probe_time = test_be32(test_dontfrag + 4);
 
 	test_now_ms += LATE_MS;
 	test_conn_sack_lost(&c, c.probe);

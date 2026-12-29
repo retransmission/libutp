@@ -623,7 +623,7 @@ struct Peer
         after_call();
     }
 
-    void process_icmp(unsigned char const* buf, size_t len, uint16 next_hop_mtu)
+    void process_icmp(unsigned char const* buf, size_t len, uint16_t next_hop_mtu)
     {
         before_free();
         api.process_icmp_fragmentation(ctx, buf, len, from(), sizeof(sockaddr_in), next_hop_mtu);
@@ -721,7 +721,7 @@ bool writable = false;
 std::atomic<uint64_t> bytes_received{ 0 };
 uint64_t verify_errors = 0;
 
-uint64 on_sendto(utp_callback_arguments* a)
+uint64_t on_sendto(utp_callback_arguments* a)
 {
     Peer& peer = peer_of(a->context);
     ++peer.packets_out;
@@ -729,7 +729,7 @@ uint64 on_sendto(utp_callback_arguments* a)
     return 0;
 }
 
-uint64 on_read(utp_callback_arguments* a)
+uint64_t on_read(utp_callback_arguments* a)
 {
     if (opt.verify)
     {
@@ -747,7 +747,7 @@ uint64 on_read(utp_callback_arguments* a)
     return 0;
 }
 
-uint64 on_state_change(utp_callback_arguments* a)
+uint64_t on_state_change(utp_callback_arguments* a)
 {
     if (a->state == UTP_STATE_DESTROYING)
     {
@@ -760,7 +760,7 @@ uint64 on_state_change(utp_callback_arguments* a)
     return 0;
 }
 
-uint64 on_error(utp_callback_arguments* a)
+uint64_t on_error(utp_callback_arguments* a)
 {
     std::fprintf(stderr, "utp error %d\n", a->error_code);
     // on a --threads worker: std::exit() would destroy the globals the other thread still uses
@@ -768,18 +768,18 @@ uint64 on_error(utp_callback_arguments* a)
     std::_Exit(1);
 }
 
-uint64 on_log(utp_callback_arguments* a)
+uint64_t on_log(utp_callback_arguments* a)
 {
     std::fprintf(stderr, "%s %s\n", peer_of(a->context).tag, reinterpret_cast<char const*>(a->buf));
     return 0;
 }
 
-uint64 on_get_udp_mtu(utp_callback_arguments* /*a*/)
+uint64_t on_get_udp_mtu(utp_callback_arguments* /*a*/)
 {
     return opt.udp_mtu;
 }
 
-uint64 read_buffer_size(utp_callback_arguments* /*a*/)
+uint64_t read_buffer_size(utp_callback_arguments* /*a*/)
 {
     return 0; // on_read consumes everything at once
 }
@@ -799,7 +799,10 @@ void open_peer(Peer& peer, Peer& other, uint16_t port)
     peer.api.set_callback(ctx, UTP_SENDTO, &on_sendto);
     peer.api.set_callback(ctx, UTP_ON_READ, &on_read);
     peer.api.set_callback(ctx, UTP_ON_STATE_CHANGE, &on_state_change);
-    peer.api.set_callback(ctx, UTP_ON_ACCEPT, [](utp_callback_arguments*) -> uint64 { return 0; });
+    peer.api.set_callback(
+        ctx,
+        UTP_ON_ACCEPT,
+        [](utp_callback_arguments*) -> uint64_t { return 0; });
     peer.api.set_callback(ctx, UTP_ON_ERROR, &on_error);
     peer.api.set_callback(ctx, UTP_GET_READ_BUFFER_SIZE, &read_buffer_size);
     if (opt.window > 0)
@@ -1055,7 +1058,7 @@ public:
         Direction& back = dir_[peer.other->side]; // the ICMP for what this peer sent
         for (Packet const& q : back.icmp)
         {
-            peer.process_icmp(q.buf.data(), q.len, static_cast<uint16>(opt.path_mtu));
+            peer.process_icmp(q.buf.data(), q.len, static_cast<uint16_t>(opt.path_mtu));
             ++back.icmp_count;
         }
         back.icmp.clear();
@@ -1732,7 +1735,7 @@ struct Series
         }
         double const interval = std::chrono::duration<double>(now - last).count();
         double const cpu_now = cpu_seconds();
-        uint32 delay_us = 0;
+        uint32_t delay_us = 0;
         sender.api.get_delays(send_sock, &delay_us, nullptr, nullptr); // "ours": the delay LEDBAT steers by
         uint64_t const got = bytes_received.load(std::memory_order_relaxed);
         uint64_t const drops = net->drops();

@@ -89,7 +89,7 @@ static void step_timeouts(utp_context *ctx, int ms)
 }
 
 // Peer resends its FIN `fin`: expect a deferred ACK for it and nothing sent before the flush.
-static void expect_fin_acked(struct test_conn *c, uint16 fin, const char *what)
+static void expect_fin_acked(struct test_conn *c, uint16_t fin, const char *what)
 {
 	size_t const before = test_sent_count;
 	test_send_str(c, TEST_ST_FIN, fin, NULL);
@@ -133,9 +133,9 @@ static void check_late_fin_resend(const struct test_peer *peer, int late_ack)
 	struct test_conn c = test_connected(peer, MTU, RTT, SYN_SEQ);
 	test_expect(utp_write(c.s, test_data, 100) == 100,
 		"late FIN resend %s: write", peer->name);
-	uint16 const data = test_seq_of(test_sent);
+	uint16_t const data = test_seq_of(test_sent);
 	if (!late_ack) test_conn_ack(&c, data);
-	uint16 const fin = c.peer_seq++;
+	uint16_t const fin = c.peer_seq++;
 	test_send_str(&c, TEST_ST_FIN, fin, NULL);
 	utp_issue_deferred_acks(c.ctx);
 	utp_close(c.s);
@@ -153,9 +153,9 @@ static void check_resend_after_fin(const struct test_peer *peer)
 	enum { RTT = 40, ACK_DELAY = 400, FIN_RESEND = 3100 };
 	struct test_conn c = test_connected(peer, MTU, RTT, SYN_SEQ);
 	test_conn_grow(&c, 4);
-	uint16 first;
+	uint16_t first;
 	size_t const n = test_conn_fill(&c, &first);
-	uint16 const fin = c.peer_seq++;
+	uint16_t const fin = c.peer_seq++;
 	test_send_str(&c, TEST_ST_FIN, fin, NULL);
 	utp_issue_deferred_acks(c.ctx);
 	utp_close(c.s);
@@ -165,7 +165,7 @@ static void check_resend_after_fin(const struct test_peer *peer)
 	test_expect(n > 3 && test_sent_count > before && test_seq_of(test_sent) == first,
 		"resend after FIN %s: the lost packet is resent (%zu in flight)", peer->name, n);
 	step_timeouts(c.ctx, ACK_DELAY);
-	test_conn_ack(&c, (uint16)(first + n - 1));
+	test_conn_ack(&c, (uint16_t)(first + n - 1));
 	step_timeouts(c.ctx, FIN_RESEND - ACK_DELAY);
 	test_expect(test_error < 0, "resend after FIN %s: no error (%d)", peer->name, test_error);
 	expect_fin_acked(&c, fin, "resend after FIN");
@@ -179,7 +179,7 @@ static void check_dupack_resend_extends_wait(const struct test_peer *peer)
 	enum { RTT = 200, RESEND_AT = 3900 };
 	struct test_conn c = test_connected(peer, MTU, RTT, SYN_SEQ);
 	test_conn_grow(&c, 2);
-	uint16 first;
+	uint16_t first;
 	size_t const n = test_conn_fill(&c, &first);
 	test_send_str(&c, TEST_ST_FIN, c.peer_seq++, NULL);
 	utp_issue_deferred_acks(c.ctx);
@@ -187,14 +187,14 @@ static void check_dupack_resend_extends_wait(const struct test_peer *peer)
 	step_timeouts(c.ctx, RESEND_AT);
 	size_t const before = test_sent_count;
 	for (int i = 0; i < 3; i++)
-		test_conn_ack(&c, (uint16)(first - 1));
+		test_conn_ack(&c, (uint16_t)(first - 1));
 	test_expect(n > 3 && test_sent_count == before + 1 && test_seq_of(test_sent) == first,
 		"dup-ACK resend %s: oldest resent near close expiry", peer->name);
 	step_timeouts(c.ctx, RTT);
 	test_expect(test_error < 0 && test_on_destroying == 0,
 		"dup-ACK resend %s: stays open a round trip later (error %d)",
 		peer->name, test_error);
-	test_conn_ack(&c, (uint16)(first + n - 1));
+	test_conn_ack(&c, (uint16_t)(first + n - 1));
 	test_now_ms += 60 * 1000;
 	utp_check_timeouts(c.ctx);
 	test_expect(test_error < 0 && test_on_destroying == 1,
@@ -211,13 +211,13 @@ static void check_acks_extend_wait(const struct test_peer *peer, int wrap)
 	struct test_conn c = test_connected(peer, MTU, RTT, SYN_SEQ);
 	if (wrap) test_now_ms = 0xfffffc00U;
 	test_conn_grow(&c, 4);
-	uint16 first;
+	uint16_t first;
 	size_t const n = test_conn_fill(&c, &first);
 	test_send_str(&c, TEST_ST_FIN, c.peer_seq++, NULL);
 	utp_close(c.s);
 	for (int i = 0; i < ACKS; i++) {
-		test_now_ms = wrap ? (uint32)(test_now_ms + 100) : test_now_ms + 100;
-		test_conn_ack(&c, (uint16)(first + i));
+		test_now_ms = wrap ? (uint32_t)(test_now_ms + 100) : test_now_ms + 100;
+		test_conn_ack(&c, (uint16_t)(first + i));
 		utp_check_timeouts(c.ctx);
 	}
 	test_expect(n > ACKS && test_error < 0 && test_on_destroying == 0,
@@ -261,14 +261,14 @@ static void check_close_wait_bounds(const struct test_peer *peer)
 	// Slow ACKs inflating rto > 60 s still cap each extension at 60 s
 	c = test_connected(peer, MTU, 40, SYN_SEQ);
 	test_conn_grow(&c, 2);
-	uint16 first;
+	uint16_t first;
 	size_t const n = test_conn_fill(&c, &first);
 	test_send_str(&c, TEST_ST_FIN, c.peer_seq++, NULL);
 	utp_close(c.s);
 	int const steps[] = { 3900, 8000, 20000, 50000 };
 	for (size_t i = 0; i < sizeof steps / sizeof steps[0]; i++) {
-		test_now_ms += (uint64)steps[i];
-		test_conn_ack(&c, (uint16)(first + i));
+		test_now_ms += (uint64_t)steps[i];
+		test_conn_ack(&c, (uint16_t)(first + i));
 		utp_check_timeouts(c.ctx);
 	}
 	test_expect(n > 4 && test_error < 0 && test_on_destroying == 0,
@@ -284,7 +284,7 @@ static void check_close_wait_bounds(const struct test_peer *peer)
 static struct test_conn *probe_fin_conn;
 static int probe_fin_sent_data;
 
-static uint64 on_probe_sendto(utp_callback_arguments *a)
+static uint64_t on_probe_sendto(utp_callback_arguments *a)
 {
 	test_on_sendto(a);
 	if (probe_fin_conn) {
@@ -303,10 +303,10 @@ static uint64 on_probe_sendto(utp_callback_arguments *a)
 static void check_fin_in_window_probe(const struct test_peer *peer)
 {
 	struct test_conn c = test_connected(peer, MTU, 40, SYN_SEQ);
-	uint32 const window = test_peer_window;
+	uint32_t const window = test_peer_window;
 	test_expect(utp_write(c.s, test_data, 100) == 100,
 		"fin in probe %s: write first", peer->name);
-	uint16 const first = test_seq_of(test_sent);
+	uint16_t const first = test_seq_of(test_sent);
 	test_expect(utp_write(c.s, test_data, 50) == 50,
 		"fin in probe %s: write held", peer->name);
 	test_now_ms += 40;
@@ -333,10 +333,10 @@ static void check_fin_in_window_probe(const struct test_peer *peer)
 static void check_flush_not_on_expiry(const struct test_peer *peer)
 {
 	struct test_conn c = test_connected(peer, MTU, 40, SYN_SEQ);
-	uint32 const window = test_peer_window;
+	uint32_t const window = test_peer_window;
 	test_expect(utp_write(c.s, test_data, 100) == 100,
 		"flush on expiry %s: write first", peer->name);
-	uint16 const first = test_seq_of(test_sent);
+	uint16_t const first = test_seq_of(test_sent);
 	test_now_ms += 40;
 	test_peer_window = 100;
 	test_conn_ack(&c, first);
@@ -364,10 +364,10 @@ static void check_window_opens_late(const struct test_peer *peer)
 {
 	enum { RTT = 200, OPENS = 3900 };
 	struct test_conn c = test_connected(peer, MTU, RTT, SYN_SEQ);
-	uint32 const window = test_peer_window;
+	uint32_t const window = test_peer_window;
 	test_expect(utp_write(c.s, test_data, 100) == 100,
 		"late window %s: write", peer->name);
-	uint16 const first = test_seq_of(test_sent);
+	uint16_t const first = test_seq_of(test_sent);
 	test_expect(utp_write(c.s, test_data, 50) == 50,
 		"late window %s: write a held packet", peer->name);
 	test_now_ms += RTT;
@@ -382,7 +382,7 @@ static void check_window_opens_late(const struct test_peer *peer)
 		"late window %s: held while the window is 0", peer->name);
 	test_peer_window = window;
 	test_conn_ack(&c, first);
-	uint16 const held = (uint16)(first + 1);
+	uint16_t const held = (uint16_t)(first + 1);
 	test_expect(test_sent_count == before + 1 && test_type_of(test_sent) == TEST_ST_DATA
 		&& test_seq_of(test_sent) == held,
 		"late window %s: the held packet goes out", peer->name);
@@ -406,7 +406,7 @@ static void check_fin_before_ack(const struct test_peer *peer, int closes, int a
 	struct test_conn c = test_connected(peer, MTU, RTT, SYN_SEQ);
 	test_expect(utp_write(c.s, test_data, 100) == 100,
 		"fin before ack %s: write", peer->name);
-	uint16 const data = test_seq_of(test_sent);
+	uint16_t const data = test_seq_of(test_sent);
 	test_send_str(&c, TEST_ST_FIN, c.peer_seq++, NULL);
 	if (closes) utp_close(c.s);
 	test_now_ms += RTT;
@@ -430,17 +430,17 @@ static void check_close(const struct test_peer *peer)
 {
 	struct test_conn c = test_connected(peer, MTU, 0, SYN_SEQ);
 	(void)utp_write(c.s, test_data, 100);
-	uint16 const data = test_seq_of(test_sent);
+	uint16_t const data = test_seq_of(test_sent);
 	size_t const before = test_sent_count;
 	utp_close(c.s);
 	test_expect(test_sent_count == before, "close %s: the FIN waits for the DATA's ACK", peer->name);
 	test_now_ms += 10;
 	test_conn_ack(&c, data);
 	test_expect(test_sent_count == before + 1 && test_type_of(test_sent) == TEST_ST_FIN
-		&& test_seq_of(test_sent) == (uint16)(data + 1) && test_sent_len == TEST_HEADER,
+		&& test_seq_of(test_sent) == (uint16_t)(data + 1) && test_sent_len == TEST_HEADER,
 		"close %s: then FIN, seq_nr %u, no payload", peer->name, test_seq_of(test_sent));
 	test_now_ms += 10;
-	test_conn_ack(&c, (uint16)(data + 1));
+	test_conn_ack(&c, (uint16_t)(data + 1));
 	test_now_ms += 500;
 	utp_check_timeouts(c.ctx);
 	test_expect(test_on_destroying == 1 && test_error < 0, "close %s: destroyed once the FIN is acked", peer->name);
@@ -500,9 +500,9 @@ static void check_data_acks_fin(const struct test_peer *peer)
 static void check_data_before_held_fin_acks_fin(const struct test_peer *peer)
 {
 	struct test_conn c = closed_conn(peer);
-	uint16 const our_fin = c.peer_ack;
-	uint16 const fin = (uint16)(c.peer_seq + 1);
-	c.peer_ack = (uint16)(our_fin - 1);
+	uint16_t const our_fin = c.peer_ack;
+	uint16_t const fin = (uint16_t)(c.peer_seq + 1);
+	c.peer_ack = (uint16_t)(our_fin - 1);
 	test_send_str(&c, TEST_ST_FIN, fin, NULL);
 	c.peer_ack = our_fin;
 	size_t const before = test_sent_count;
@@ -521,11 +521,11 @@ static void check_early_fin_acks_fin(const struct test_peer *peer, int arrives)
 	const char *const what = arrives
 		? "early FIN acks FIN, then DATA" : "early FIN acks FIN, no DATA";
 	struct test_conn c = closed_conn(peer);
-	uint16 const fin = (uint16)(c.peer_seq + 1);
+	uint16_t const fin = (uint16_t)(c.peer_seq + 1);
 	test_send_str(&c, TEST_ST_FIN, fin, NULL);
 	utp_issue_deferred_acks(c.ctx);
 	test_expect(test_type_of(test_sent) == TEST_ST_STATE
-		&& test_ack_of(test_sent) == (uint16)(fin - 2)
+		&& test_ack_of(test_sent) == (uint16_t)(fin - 2)
 		&& test_sent[1] == 1 && test_be32(test_sent + TEST_HEADER + 2) == 0x01000000,
 		"%s %s: a selective ACK of the FIN", what, peer->name);
 	if (arrives) {
@@ -547,7 +547,7 @@ static void check_error_after_fins(const struct test_peer *peer, int icmp)
 			(const struct sockaddr *)&peer->ss, peer->len) == 1,
 			"ICMP error after both FINs %s: recognised", peer->name);
 	else
-		test_send_str(&c, TEST_ST_RESET, (uint16)(c.peer_seq + 1), NULL);
+		test_send_str(&c, TEST_ST_RESET, (uint16_t)(c.peer_seq + 1), NULL);
 	expect_gone(&c, icmp ? "ICMP error after both FINs" : "RESET after both FINs");
 }
 
@@ -558,7 +558,7 @@ static void check_fin_resent(const struct test_peer *peer)
 	utp_close(c.s);
 	test_expect(test_type_of(test_sent) == TEST_ST_FIN, "fin resent %s: an idle socket sends FIN at once",
 		peer->name);
-	uint16 const fin = test_seq_of(test_sent);
+	uint16_t const fin = test_seq_of(test_sent);
 	size_t const before = test_sent_count;
 	for (int i = 0; i < 4 && test_sent_count == before; i++) {
 		test_now_ms += 500;
@@ -579,10 +579,10 @@ static void check_reset(const struct test_peer *peer, int ext)
 	rst.ext = ext;
 	struct test_peer const elsewhere = test_other_port(peer);
 	test_receive_pkt(c.ctx, &elsewhere, &rst);
-	rst.conn_id = (uint16)(c.conn_id + 7);
+	rst.conn_id = (uint16_t)(c.conn_id + 7);
 	test_receive_pkt(c.ctx, c.peer, &rst);
-	byte truncated[TEST_HEADER] = {
-		TEST_ST_RESET << 4 | 1, 3, (byte)(c.conn_id >> 8), (byte)c.conn_id,
+	uint8_t truncated[TEST_HEADER] = {
+		TEST_ST_RESET << 4 | 1, 3, (uint8_t)(c.conn_id >> 8), (uint8_t)c.conn_id,
 	};
 	int const taken = utp_process_udp(c.ctx, truncated, sizeof truncated,
 		(const struct sockaddr *)&peer->ss, peer->len);

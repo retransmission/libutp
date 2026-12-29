@@ -10,7 +10,7 @@
 
 enum { SOCKETS = 16, ADDED = 128, ID = 0x2000 };
 
-static uint16 ids[SOCKETS];
+static uint16_t ids[SOCKETS];
 static int resends[SOCKETS];
 static int added;
 static utp_socket *dying;

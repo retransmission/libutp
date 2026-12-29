@@ -8,7 +8,7 @@
 
 enum { UDP_MTU = 1472 };
 
-static uint64 on_mtu(utp_callback_arguments *a)
+static uint64_t on_mtu(utp_callback_arguments *a)
 {
 	(void)a;
 	return UDP_MTU;
@@ -45,22 +45,22 @@ static void check_held_ms(void)
 #define DEFAULT_CLOCK CLOCK_MONOTONIC
 #endif
 
-static uint64 os_clock_us(void)
+static uint64_t os_clock_us(void)
 {
 	struct timespec ts = { 0, 0 };
 	test_expect(clock_gettime(DEFAULT_CLOCK, &ts) == 0, "read the OS clock");
-	return (uint64)ts.tv_sec * 1000000 + (uint64)ts.tv_nsec / 1000;
+	return (uint64_t)ts.tv_sec * 1000000 + (uint64_t)ts.tv_nsec / 1000;
 }
 
 // A caller converts kernel receive timestamps to the default clock, so it is the clock utp.h names.
 static void check_default_clock_is_the_os_clock(void)
 {
 	utp_context *ctx = default_clock_context();
-	uint32 const before = (uint32)os_clock_us();
+	uint32_t const before = (uint32_t)os_clock_us();
 	test_connect(ctx, &test_ipv4);
-	uint32 const after = (uint32)os_clock_us();
+	uint32_t const after = (uint32_t)os_clock_us();
 
-	uint32 const stamp = test_be32(test_sent + 4);
+	uint32_t const stamp = test_be32(test_sent + 4);
 	test_expect(test_type_of(test_sent) == TEST_ST_SYN && stamp - before <= after - before,
 		"the SYN's timestamp %u is between %u and %u",
 		(unsigned)stamp, (unsigned)before, (unsigned)after);
@@ -72,8 +72,8 @@ static void check_default_clock_is_the_os_clock(void)
 static void check_cleared_time_stays_ahead(void)
 {
 	utp_context *ctx = default_clock_context();
-	uint64 const us = os_clock_us();
-	uint64 const ms = us / 1000 + 10000;
+	uint64_t const us = os_clock_us();
+	uint64_t const ms = us / 1000 + 10000;
 	test_expect(utp_context_set_time(ctx, ms, us) == 1, "set a time 10 s ahead");
 	utp_context_clear_time(ctx);
 	test_connect(ctx, &test_ipv4);
@@ -90,15 +90,15 @@ static void check_earlier_set_time_is_raised(void)
 {
 	utp_context *ctx = default_clock_context();
 	struct test_peer const other = test_other_port(&test_ipv4);
-	uint64 const us = os_clock_us();
-	uint64 const ms = us / 1000;
-	uint64 const earlier_ms = ms > 10000 ? ms - 10000 : 0;
-	uint64 const earlier_us = us > 10000000 ? us - 10000000 : 0;
+	uint64_t const us = os_clock_us();
+	uint64_t const ms = us / 1000;
+	uint64_t const earlier_ms = ms > 10000 ? ms - 10000 : 0;
+	uint64_t const earlier_us = us > 10000000 ? us - 10000000 : 0;
 	test_connect(ctx, &test_ipv4); // reads the default clocks
-	uint32 const first_stamp = test_be32(test_sent + 4);
+	uint32_t const first_stamp = test_be32(test_sent + 4);
 	test_expect(utp_context_set_time(ctx, earlier_ms, earlier_us) == 1, "set an earlier time");
 	test_connect(ctx, &other);
-	uint32 const second_stamp = test_be32(test_sent + 4);
+	uint32_t const second_stamp = test_be32(test_sent + 4);
 	test_expect(second_stamp == first_stamp,
 		"earlier microsecond time is raised to the default read (%u vs %u)",
 		(unsigned)second_stamp, (unsigned)first_stamp);

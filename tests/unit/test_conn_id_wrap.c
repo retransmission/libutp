@@ -31,7 +31,7 @@ static void check_accept(const struct test_peer *peer)
 }
 
 // A RESET on `id` ends the connection the test opened with id 0xffff.
-static void check_accept_reset(const struct test_peer *peer, uint16 id)
+static void check_accept_reset(const struct test_peer *peer, uint16_t id)
 {
 	struct test_conn c = test_accept(peer, 0xffff, 300);
 	struct test_pkt const rst = test_pkt(TEST_ST_RESET, id, c.peer_seq, c.peer_ack);
@@ -54,7 +54,7 @@ static void check_connect(const struct test_peer *peer)
 }
 
 // A RESET on `id` ends the connection libutp opened with receive id 0xffff.
-static void check_connect_reset(const struct test_peer *peer, uint16 id)
+static void check_connect_reset(const struct test_peer *peer, uint16_t id)
 {
 	struct test_conn c = test_connected(peer, 1452, 0, 0);
 	struct test_pkt const rst = test_pkt(TEST_ST_RESET, id, c.peer_seq, c.peer_ack);

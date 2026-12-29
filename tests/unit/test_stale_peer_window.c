@@ -9,7 +9,7 @@ static struct test_conn connected(void) { return test_connected(&test_ipv4, UDP_
 // A packet from the peer, with the peer's timestamp `usec`; a DATA packet
 // carries one byte. The harness's own packets take the timestamp from
 // test_now_ms, which also drives our own clock.
-struct peer_pkt { int type; uint16 seq, ack; uint32 window, usec, sack; };
+struct peer_pkt { int type; uint16_t seq, ack; uint32_t window, usec, sack; };
 static void receive(const struct test_conn *c, struct peer_pkt p)
 {
 	struct test_pkt t = test_conn_pkt(c, p.type, p.seq);
@@ -27,7 +27,7 @@ static void receive(const struct test_conn *c, struct peer_pkt p)
 
 // A STATE packet from the peer that acks up to `ack_nr` with a receive
 // window of `window` bytes.
-static void receive_window(struct test_conn *c, uint16 ack_nr, uint32 window)
+static void receive_window(struct test_conn *c, uint16_t ack_nr, uint32_t window)
 {
 	struct test_pkt t = test_conn_pkt(c, TEST_ST_STATE, c->peer_seq);
 	t.ack_nr = ack_nr;
@@ -38,7 +38,7 @@ static void receive_window(struct test_conn *c, uint16 ack_nr, uint32 window)
 static void stale_data_packet(void)
 {
 	struct test_conn c = connected();
-	uint16 const ack = test_seq_of(c.syn);
+	uint16_t const ack = test_seq_of(c.syn);
 
 	// The harness's STATE packets carry seq_nr 100, so the peer's next DATA
 	// is 100. Leave a gap there, so both later packets stay in the reorder
@@ -69,15 +69,15 @@ static void keepalive_reopens_window(void)
 	struct test_conn c = connected();
 
 	test_expect(utp_write(c.s, test_data, DATA_SIZE) == DATA_SIZE, "the first packet goes out");
-	uint16 const last = test_seq_of(test_sent);
+	uint16_t const last = test_seq_of(test_sent);
 	// The peer's buffer is full: it acks all we sent, with room for less
 	// than one packet.
 	receive_window(&c, last, 100);
 	// The ACK before it arrives after it, and acks one packet less, as a keepalive does. The peer
 	// sent it 1 ms earlier, or in the same tick of its clock.
-	for (uint32 age = 0; age <= 1000; age += 1000)
-		receive(&c, (struct peer_pkt){ TEST_ST_STATE, 100, (uint16)(last - 1), 1 << 20,
-			(uint32)(test_now_ms + 1) * 1000 - age, 0 }); // the harness clock is 1 ms ahead
+	for (uint32_t age = 0; age <= 1000; age += 1000)
+		receive(&c, (struct peer_pkt){ TEST_ST_STATE, 100, (uint16_t)(last - 1), 1 << 20,
+			(uint32_t)(test_now_ms + 1) * 1000 - age, 0 }); // the harness clock is 1 ms ahead
 	size_t const before = test_sent_count;
 	test_expect(utp_write(c.s, test_data, DATA_SIZE) == 0 && test_sent_count == before,
 		"a window of 100 bytes holds back a full packet");
@@ -86,7 +86,7 @@ static void keepalive_reopens_window(void)
 	// keepalive acks `last - 1`, with the open window.
 	test_now_ms += 29000;
 	utp_check_timeouts(c.ctx);
-	receive_window(&c, (uint16)(last - 1), 1 << 20);
+	receive_window(&c, (uint16_t)(last - 1), 1 << 20);
 	size_t const reopened = test_sent_count;
 	test_expect(utp_write(c.s, test_data, DATA_SIZE) == DATA_SIZE &&
 		test_sent_count == reopened + 1,
@@ -96,10 +96,14 @@ static void keepalive_reopens_window(void)
 }
 
 static size_t read_buffered;
-static uint64 on_get_read_buffer_size(utp_callback_arguments *a) { (void)a; return read_buffered; }
-static uint32 window_of(const byte *pkt)
+static uint64_t on_get_read_buffer_size(utp_callback_arguments *a)
 {
-	return (uint32)pkt[12] << 24 | (uint32)pkt[13] << 16 | (uint32)pkt[14] << 8 | pkt[15];
+	(void)a;
+	return read_buffered;
+}
+static uint32_t window_of(const uint8_t *pkt)
+{
+	return (uint32_t)pkt[12] << 24 | (uint32_t)pkt[13] << 16 | (uint32_t)pkt[14] << 8 | pkt[15];
 }
 
 // A resend advertises our receive window as it is now, not as it was when
@@ -112,8 +116,8 @@ static void resend_advertises_current_window(void)
 	int const rcvbuf = utp_getsockopt(c.s, UTP_RCVBUF);
 
 	test_expect(utp_write(c.s, test_data, DATA_SIZE) == DATA_SIZE &&
-		window_of(test_sent) == (uint32)rcvbuf, "the first send advertises the whole buffer");
-	uint16 const seq = test_seq_of(test_sent);
+		window_of(test_sent) == (uint32_t)rcvbuf, "the first send advertises the whole buffer");
+	uint16_t const seq = test_seq_of(test_sent);
 
 	// The application stops reading; the packet is lost and times out.
 	read_buffered = (size_t)rcvbuf - 1000;
@@ -133,7 +137,7 @@ static void resend_advertises_current_window(void)
 static void reordered_sack(void)
 {
 	struct test_conn c = connected();
-	uint16 acked = test_seq_of(c.syn);
+	uint16_t acked = test_seq_of(c.syn);
 	// grow the congestion window past three packets
 	for (int round = 0; round < 10; round++) {
 		(void)utp_write(c.s, test_data, DATA_SIZE);
@@ -146,9 +150,9 @@ static void reordered_sack(void)
 		"three packets go out");
 	// The first packet is lost. The peer SACKs the second, then the third,
 	// with less room each time. Its 32-bit clock wraps between the two.
-	uint32 const bit2 = test_sack_bit(acked, (uint16)(acked + 2));
-	uint32 const bit3 = test_sack_bit(acked, (uint16)(acked + 3));
-	uint32 const before_wrap = 0xffffff00, after_wrap = 0x100;
+	uint32_t const bit2 = test_sack_bit(acked, (uint16_t)(acked + 2));
+	uint32_t const bit3 = test_sack_bit(acked, (uint16_t)(acked + 3));
+	uint32_t const before_wrap = 0xffffff00, after_wrap = 0x100;
 	receive(&c, (struct peer_pkt){ TEST_ST_STATE, 100, acked, DATA_SIZE, after_wrap, bit2 | bit3 });
 	size_t const before = test_sent_count;
 	test_expect(utp_write(c.s, test_data, DATA_SIZE) == 0 && test_sent_count == before,

@@ -7,22 +7,22 @@
 enum { ID = 0x2000 };
 
 static utp_socket *connected;
-static uint16 callback_seed;
+static uint16_t callback_seed;
 
-static uint64 on_connect_colliding_id(utp_callback_arguments *a)
+static uint64_t on_connect_colliding_id(utp_callback_arguments *a)
 {
 	test_set_random(a->context, callback_seed);
 	connected = test_connect(a->context, &test_ipv4);
 	return 0;
 }
 
-static uint64 on_clear_accept(utp_callback_arguments *a)
+static uint64_t on_clear_accept(utp_callback_arguments *a)
 {
 	utp_set_callback(a->context, UTP_ON_ACCEPT, NULL);
 	return 0;
 }
 
-static void check_connect_in_callback(const char *what, int callback, uint16 seed)
+static void check_connect_in_callback(const char *what, int callback, uint16_t seed)
 {
 	utp_context *ctx = test_context(1452);
 	test_track(ctx);
@@ -65,12 +65,12 @@ static void check_connect_seed_collision(void)
 	test_track(ctx);
 	test_set_random(ctx, ID);
 	utp_socket *first = test_connect(ctx, &test_ipv4);
-	uint16 const first_id = test_conn_id_of(test_sent);
+	uint16_t const first_id = test_conn_id_of(test_sent);
 
 	// Drawing the same seed again must retry instead of replacing `first`.
 	test_set_random(ctx, ID);
 	utp_socket *second = test_connect(ctx, &test_ipv4);
-	uint16 const second_id = test_conn_id_of(test_sent);
+	uint16_t const second_id = test_conn_id_of(test_sent);
 
 	test_expect(first_id == ID && second_id != ID,
 		"seed collision: ids %u and %u", first_id, second_id);
@@ -84,7 +84,7 @@ static void check_connect_seed_collision(void)
 int main(void)
 {
 	for (int offset = -1; offset <= 1; offset++) {
-		uint16 const seed = (uint16)(ID + offset);
+		uint16_t const seed = (uint16_t)(ID + offset);
 		check_connect_in_callback("firewall", UTP_ON_FIREWALL, seed);
 		check_connect_in_callback("get_random", UTP_GET_RANDOM, seed);
 	}

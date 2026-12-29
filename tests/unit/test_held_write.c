@@ -7,10 +7,10 @@
 enum { RCVBUF = 1 << 20 };
 
 static size_t read_buffered;
-static uint64 on_get_read_buffer_size(utp_callback_arguments *a) { (void)a; return read_buffered; }
+static uint64_t on_get_read_buffer_size(utp_callback_arguments *a) { (void)a; return read_buffered; }
 
 // Nagle holds the second write, or with UTP_NODELAY a send window with no room for a full packet.
-static void check_held_write(const struct test_peer *peer, int nodelay, uint32 initial_win)
+static void check_held_write(const struct test_peer *peer, int nodelay, uint32_t initial_win)
 {
 	struct test_conn c = test_accept(peer, 77, 500);
 	utp_set_callback(c.ctx, UTP_GET_READ_BUFFER_SIZE, on_get_read_buffer_size);
@@ -30,7 +30,7 @@ static void check_held_write(const struct test_peer *peer, int nodelay, uint32 i
 			&& test_type_of(test_sent) == TEST_ST_DATA && test_be32(test_sent + 12) == initial_win,
 		"%s, nodelay %d, win %u: the first write goes out", peer->name, nodelay,
 		(unsigned)initial_win);
-	uint16 const first_seq = test_seq_of(test_sent);
+	uint16_t const first_seq = test_seq_of(test_sent);
 
 	read_buffered = 0;
 	before = test_sent_count;
@@ -50,12 +50,12 @@ static void check_held_write(const struct test_peer *peer, int nodelay, uint32 i
 	}
 
 	// Releasing the held packet stamps the current window onto its header.
-	uint32 const after_win = RCVBUF - 4096;
+	uint32_t const after_win = RCVBUF - 4096;
 	read_buffered = RCVBUF - after_win;
 	before = test_sent_count;
 	test_conn_ack(&c, first_seq);
 	test_expect(test_sent_count == before + 1 && test_type_of(test_sent) == TEST_ST_DATA
-			&& test_seq_of(test_sent) == (uint16)(first_seq + 1)
+			&& test_seq_of(test_sent) == (uint16_t)(first_seq + 1)
 			&& test_be32(test_sent + 12) == after_win,
 		"%s, nodelay %d, win %u: the released packet advertises the current window", peer->name,
 		nodelay, (unsigned)initial_win);

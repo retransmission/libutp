@@ -48,7 +48,7 @@ static void check_end_waits_for_window_only(void)
 	test_expect(utp_setsockopt(c.s, UTP_SNDBUF, 4 * FULL + TAIL) == 0, "full window: SNDBUF set");
 	test_now_ms += 1000; // past the RTO, so the window-probe timer has elapsed
 	ssize_t const n = utp_write(c.s, test_data, 4 * FULL + TAIL);
-	uint16 const fourth = test_seq_of(test_sent);
+	uint16_t const fourth = test_seq_of(test_sent);
 	size_t const after_write = test_sent_count;
 	test_expect(n == 4 * FULL + TAIL && test_sent_len == TEST_HEADER + FULL,
 		"full window: the write is accepted whole, and its end waits");
@@ -60,8 +60,8 @@ static void check_end_waits_for_window_only(void)
 		"full window: timeout check does not send the tail while packets are in flight");
 
 	test_now_ms += 10;
-	test_conn_ack(&c, (uint16)(fourth - 2)); // two of the four
-	test_expect(test_sent_count == after_write + 1 && test_seq_of(test_sent) == (uint16)(fourth + 1)
+	test_conn_ack(&c, (uint16_t)(fourth - 2)); // two of the four
+	test_expect(test_sent_count == after_write + 1 && test_seq_of(test_sent) == (uint16_t)(fourth + 1)
 			&& test_sent_len == TEST_HEADER + TAIL,
 		"full window: the end goes once there is room, with two packets in flight");
 	utp_destroy(c.ctx);
@@ -90,13 +90,13 @@ static void check_off_again(void)
 {
 	struct test_conn c = open_conn(1);
 	utp_write(c.s, test_data, FULL + TAIL);
-	uint16 const end = test_seq_of(test_sent);
+	uint16_t const end = test_seq_of(test_sent);
 	test_expect(test_sent_len == TEST_HEADER + TAIL, "off again: the first write's end is out");
 	utp_setsockopt(c.s, UTP_NODELAY, 0);
 	utp_write(c.s, test_data, TAIL);
 	test_expect(test_seq_of(test_sent) == end, "off again: the second write is held");
 	utp_write(c.s, test_data, FULL - TAIL);
-	test_expect(test_seq_of(test_sent) == (uint16)(end + 1)
+	test_expect(test_seq_of(test_sent) == (uint16_t)(end + 1)
 			&& test_sent_len == TEST_HEADER + FULL,
 		"off again: the third fills its packet");
 	utp_destroy(c.ctx);
@@ -171,7 +171,7 @@ static void check_fin(int nodelay)
 	struct test_conn c = open_conn(nodelay);
 	size_t const before = test_sent_count;
 	utp_write(c.s, test_data, 2 * FULL);
-	uint16 const last_data = test_seq_of(test_sent);
+	uint16_t const last_data = test_seq_of(test_sent);
 	utp_close(c.s);
 	size_t const packets = nodelay ? 3 : 2;
 	test_expect(test_sent_count - before == packets

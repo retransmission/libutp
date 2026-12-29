@@ -18,27 +18,27 @@ static void check_address(utp_callback_arguments *a)
 	test_expect(actual == cached_address, "%s callbacks reuse one address", expected_peer->name);
 }
 
-static uint64 on_send(utp_callback_arguments *a)
+static uint64_t on_send(utp_callback_arguments *a)
 {
 	check_address(a);
 	return test_on_sendto(a);
 }
 
-static uint64 on_mtu(utp_callback_arguments *a)
+static uint64_t on_mtu(utp_callback_arguments *a)
 {
 	++mtu_queries;
 	check_address(a);
 	return test_udp_mtu;
 }
 
-static uint64 on_overhead(utp_callback_arguments *a)
+static uint64_t on_overhead(utp_callback_arguments *a)
 {
 	++overhead_queries;
 	check_address(a);
 	return 0;
 }
 
-static uint64 on_overhead_statistics(utp_callback_arguments *a) { (void)a; return 0; }
+static uint64_t on_overhead_statistics(utp_callback_arguments *a) { (void)a; return 0; }
 
 static void check_peer(const struct test_peer *peer, const struct test_peer *normalized)
 {
@@ -78,7 +78,7 @@ static void check_peer(const struct test_peer *peer, const struct test_peer *nor
 	memcpy(c.syn, test_sent, sizeof c.syn);
 	c.conn_id = test_conn_id_of(c.syn);
 	test_conn_ack(&c, test_seq_of(c.syn));
-	uint16 first;
+	uint16_t first;
 	test_expect(test_conn_fill(&c, &first) != 0 && mtu_queries != 0 && overhead_queries != 0,
 		"%s exercises MTU, overhead, SYN and DATA callbacks", peer->name);
 

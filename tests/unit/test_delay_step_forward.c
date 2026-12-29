@@ -29,15 +29,15 @@ enum {
 
 static int last_delay_sample_ms;
 
-static uint64 on_delay_sample(utp_callback_arguments *a)
+static uint64_t on_delay_sample(utp_callback_arguments *a)
 {
 	last_delay_sample_ms = a->sample_ms;
 	return 0;
 }
 
-static uint32 our_delay_us(utp_socket *s)
+static uint32_t our_delay_us(utp_socket *s)
 {
-	uint32 ours = 0, theirs = 0, age = 0;
+	uint32_t ours = 0, theirs = 0, age = 0;
 	utp_get_delays(s, &ours, &theirs, &age);
 	return ours;
 }
@@ -50,25 +50,25 @@ static void fill_window(struct test_conn *c)
 }
 
 // One 1-byte peer DATA packet with peer clock stepped by `step_us`.
-static void send_peer_data(struct test_conn *c, uint32 step_us)
+static void send_peer_data(struct test_conn *c, uint32_t step_us)
 {
 	struct test_pkt p = test_conn_pkt(c, TEST_ST_DATA, c->peer_seq++);
-	p.tv_usec = (uint32)(p.tv_usec + step_us);
-	p.reply_micro = (uint32)(BASE_DELAY_US + step_us);
-	p.data = (const byte *)"d";
+	p.tv_usec = (uint32_t)(p.tv_usec + step_us);
+	p.reply_micro = (uint32_t)(BASE_DELAY_US + step_us);
+	p.data = (const uint8_t *)"d";
 	p.len = 1;
 	test_receive_pkt(c->ctx, c->peer, &p);
 }
 
 // One full-window round trip taking `rtt_ms`, with peer clock stepped by `step_us` and
 // timestamp difference `reply_micro`.
-static long ack_round_trip(struct test_conn *c, uint32 rtt_ms, uint32 step_us, uint32 reply_micro)
+static long ack_round_trip(struct test_conn *c, uint32_t rtt_ms, uint32_t step_us, uint32_t reply_micro)
 {
 	fill_window(c);
 	test_now_ms += rtt_ms;
 	c->peer_ack = test_seq_of(test_sent);
 	struct test_pkt p = test_conn_pkt(c, TEST_ST_STATE, c->peer_seq);
-	p.tv_usec = (uint32)(p.tv_usec + step_us);
+	p.tv_usec = (uint32_t)(p.tv_usec + step_us);
 	p.reply_micro = reply_micro;
 	test_receive_pkt(c->ctx, c->peer, &p);
 	return test_max_window;
@@ -76,14 +76,14 @@ static long ack_round_trip(struct test_conn *c, uint32 rtt_ms, uint32 step_us, u
 
 // One full-window round trip with `queue_ms` of forward queue and peer clock stepped by
 // `step_us` (stepping both tv_usec and reply_micro, as a real peer clock jump does).
-static long step_round_trip(struct test_conn *c, uint32 queue_ms, uint32 base_us, uint32 step_us)
+static long step_round_trip(struct test_conn *c, uint32_t queue_ms, uint32_t base_us, uint32_t step_us)
 {
 	return ack_round_trip(c, RTT_MS + queue_ms, step_us,
-		(uint32)(base_us + queue_ms * 1000u + step_us));
+		(uint32_t)(base_us + queue_ms * 1000u + step_us));
 }
 
-static long round_trips(struct test_conn *c, int rounds, uint32 queue_ms,
-	uint32 base_us, uint32 step_us)
+static long round_trips(struct test_conn *c, int rounds, uint32_t queue_ms,
+	uint32_t base_us, uint32_t step_us)
 {
 	long max_window = 0;
 	for (int i = 0; i < rounds; i++)
@@ -92,8 +92,8 @@ static long round_trips(struct test_conn *c, int rounds, uint32 queue_ms,
 }
 
 // Warm up a connection, then run COMPARE_ROUNDS round trips with `queue_ms` and `step_us`.
-static long run_queue(const struct test_peer *peer, uint32 queue_ms,
-	uint32 base_us, uint32 step_us, uint32 *delay_out)
+static long run_queue(const struct test_peer *peer, uint32_t queue_ms,
+	uint32_t base_us, uint32_t step_us, uint32_t *delay_out)
 {
 	struct test_conn c = test_connected(peer, UDP_MTU, RTT_MS, 1000);
 	(void)round_trips(&c, WARMUP_ROUNDS, 0, base_us, 0);
@@ -105,7 +105,7 @@ static long run_queue(const struct test_peer *peer, uint32 queue_ms,
 
 // Zero-queue step: the triggering ACK already reads 0 delay, takes no spurious cut, and the
 // window keeps growing identically to an unstepped connection (also across 32-bit wrap).
-static void check_no_queue(const struct test_peer *peer, uint32 base_us, uint32 step_us,
+static void check_no_queue(const struct test_peer *peer, uint32_t base_us, uint32_t step_us,
 	long ref_after)
 {
 	struct test_conn c = test_connected(peer, UDP_MTU, RTT_MS, 1000);
@@ -114,7 +114,7 @@ static void check_no_queue(const struct test_peer *peer, uint32 base_us, uint32 
 	long const before = round_trips(&c, WARMUP_ROUNDS, 0, base_us, 0);
 	long const pre_trigger = round_trips(&c, FILTER_ROUNDS - 1, 0, base_us, step_us);
 	long const at_trigger = step_round_trip(&c, 0, base_us, step_us);
-	uint32 const trigger_delay = our_delay_us(c.s);
+	uint32_t const trigger_delay = our_delay_us(c.s);
 	int const trigger_sample_ms = last_delay_sample_ms;
 	long const after = round_trips(&c, COMPARE_ROUNDS - FILTER_ROUNDS, 0, base_us, step_us);
 	utp_destroy(c.ctx);
@@ -134,13 +134,13 @@ static void check_no_queue(const struct test_peer *peer, uint32 base_us, uint32 
 // Check both zero queue (window grows) and a queued first ACK (real queue is not absorbed).
 static void check_accepted_first_ack(const struct test_peer *peer)
 {
-	uint32 const step_us = 10000000u;
+	uint32_t const step_us = 10000000u;
 
 	struct test_conn c = test_accept(peer, 100, 500);
 	send_peer_data(&c, 0);
 	for (int i = 0; i < FILTER_ROUNDS - 1; i++) send_peer_data(&c, step_us);
 	long const first_win = step_round_trip(&c, 0, BASE_DELAY_US, step_us);
-	uint32 const first_delay = our_delay_us(c.s);
+	uint32_t const first_delay = our_delay_us(c.s);
 	long const later_win = round_trips(&c, COMPARE_ROUNDS, 0, BASE_DELAY_US, step_us);
 	utp_destroy(c.ctx);
 
@@ -152,7 +152,7 @@ static void check_accepted_first_ack(const struct test_peer *peer)
 	send_peer_data(&c, 0);
 	for (int i = 0; i < FILTER_ROUNDS - 1; i++) send_peer_data(&c, step_us);
 	(void)round_trips(&c, FILTER_ROUNDS, ABOVE_TARGET_MS, BASE_DELAY_US, step_us);
-	uint32 const queued_delay = our_delay_us(c.s);
+	uint32_t const queued_delay = our_delay_us(c.s);
 	utp_destroy(c.ctx);
 
 	test_expect(queued_delay == ABOVE_TARGET_MS * 1000u,
@@ -164,12 +164,12 @@ static void check_accepted_first_ack(const struct test_peer *peer)
 // or when an older queue exceeds the current RTT.
 static void check_unsampled_ack(const struct test_peer *peer)
 {
-	uint32 const step_us = 500000u;
+	uint32_t const step_us = 500000u;
 	struct test_conn c = test_connected(peer, UDP_MTU, RTT_MS, 1000);
 	(void)round_trips(&c, FILTER_ROUNDS, ABOVE_TARGET_MS, BASE_DELAY_US, step_us);
 	(void)ack_round_trip(&c, RTT_MS + ABOVE_TARGET_MS, step_us, 0);
 	(void)step_round_trip(&c, ABOVE_TARGET_MS, BASE_DELAY_US, step_us);
-	uint32 const after_shift = our_delay_us(c.s);
+	uint32_t const after_shift = our_delay_us(c.s);
 	utp_destroy(c.ctx);
 
 	test_expect(after_shift == ABOVE_TARGET_MS * 1000u,
@@ -181,7 +181,7 @@ static void check_unsampled_ack(const struct test_peer *peer)
 	(void)round_trips(&c, FILTER_ROUNDS, OVER_RTT_QUEUE_MS, BASE_DELAY_US, 0);
 	(void)ack_round_trip(&c, RTT_MS, 0, 0);
 	(void)round_trips(&c, FILTER_ROUNDS, ABOVE_TARGET_MS, BASE_DELAY_US, 0);
-	uint32 const after_drain = our_delay_us(c.s);
+	uint32_t const after_drain = our_delay_us(c.s);
 	utp_destroy(c.ctx);
 
 	test_expect(after_drain == ABOVE_TARGET_MS * 1000u,
@@ -193,7 +193,7 @@ static void check_unsampled_ack(const struct test_peer *peer)
 // delay_base once the queue drains.
 static void check_ramping_queue(const struct test_peer *peer)
 {
-	uint32 const step_us = 10000000u;
+	uint32_t const step_us = 10000000u;
 	struct test_conn c = test_connected(peer, UDP_MTU, RTT_MS, 1000);
 	(void)round_trips(&c, WARMUP_ROUNDS, 0, BASE_DELAY_US, 0);
 	(void)step_round_trip(&c, 0, BASE_DELAY_US, step_us);
@@ -201,7 +201,7 @@ static void check_ramping_queue(const struct test_peer *peer)
 	(void)step_round_trip(&c, ABOVE_TARGET_MS, BASE_DELAY_US, step_us);
 	// Queue drains back to 0: delay must clear and the window must keep growing.
 	long const drained = step_round_trip(&c, 0, BASE_DELAY_US, step_us);
-	uint32 const delay = our_delay_us(c.s);
+	uint32_t const delay = our_delay_us(c.s);
 	long const after = step_round_trip(&c, 0, BASE_DELAY_US, step_us);
 	utp_destroy(c.ctx);
 
@@ -213,7 +213,7 @@ static void check_ramping_queue(const struct test_peer *peer)
 // A reordered pre-step packet arriving after the shift recovers within FILTER_ROUNDS packets.
 static void check_reordered_pre_step(const struct test_peer *peer)
 {
-	uint32 const step_us = 10000000u;
+	uint32_t const step_us = 10000000u;
 	struct test_conn c = test_connected(peer, UDP_MTU, RTT_MS, 1000);
 	(void)step_round_trip(&c, 0, BASE_DELAY_US, 0);
 	(void)round_trips(&c, FILTER_ROUNDS, 0, BASE_DELAY_US, step_us);
@@ -221,7 +221,7 @@ static void check_reordered_pre_step(const struct test_peer *peer)
 	// Late pre-step DATA pulls delay_base back; FILTER_ROUNDS post-step ACKs restore it.
 	send_peer_data(&c, 0);
 	long const recovered = round_trips(&c, FILTER_ROUNDS, 0, BASE_DELAY_US, step_us);
-	uint32 const delay = our_delay_us(c.s);
+	uint32_t const delay = our_delay_us(c.s);
 	long const after = step_round_trip(&c, 0, BASE_DELAY_US, step_us);
 	utp_destroy(c.ctx);
 
@@ -232,7 +232,7 @@ static void check_reordered_pre_step(const struct test_peer *peer)
 
 // Advance 12 of 13 buckets via stepped peer DATA (min_rtt == INT64_MAX), then step to the
 // 13th-minute bucket rotation that evicts the last pre-step slot.
-static struct test_conn setup_rollover(const struct test_peer *peer, uint32 step_us)
+static struct test_conn setup_rollover(const struct test_peer *peer, uint32_t step_us)
 {
 	enum { MINUTES_TO_EVICT = 13, MINUTE_STEP_MS = 61000 };
 	struct test_conn c = test_connected(peer, UDP_MTU, RTT_MS, 1000);
@@ -249,14 +249,14 @@ static struct test_conn setup_rollover(const struct test_peer *peer, uint32 step
 // a single forward spike stays filtered by the two preceding zero-queue samples.
 static void check_rollover_on_trigger(const struct test_peer *peer)
 {
-	uint32 const step_us = 10000000u;
+	uint32_t const step_us = 10000000u;
 
 	// Reverse-only queue on the rollover ACK: sample_delay is 0 while RTT adds 150 ms.
 	struct test_conn c = setup_rollover(peer, step_us);
 	(void)ack_round_trip(&c, RTT_MS + ABOVE_TARGET_MS, step_us, BASE_DELAY_US + step_us);
-	uint32 const rev_immediate = our_delay_us(c.s);
+	uint32_t const rev_immediate = our_delay_us(c.s);
 	(void)round_trips(&c, FILTER_ROUNDS, 0, BASE_DELAY_US, step_us);
-	uint32 const rev_after = our_delay_us(c.s);
+	uint32_t const rev_after = our_delay_us(c.s);
 	utp_destroy(c.ctx);
 
 	test_expect(rev_immediate == 0 && rev_after == 0,
@@ -267,9 +267,9 @@ static void check_rollover_on_trigger(const struct test_peer *peer)
 	// filtering the single spike; two more queued ACKs report the full 150 ms queue.
 	c = setup_rollover(peer, step_us);
 	(void)step_round_trip(&c, ABOVE_TARGET_MS, BASE_DELAY_US, step_us);
-	uint32 const spike_delay = our_delay_us(c.s);
+	uint32_t const spike_delay = our_delay_us(c.s);
 	(void)round_trips(&c, FILTER_ROUNDS - 1, ABOVE_TARGET_MS, BASE_DELAY_US, step_us);
-	uint32 const sustained_delay = our_delay_us(c.s);
+	uint32_t const sustained_delay = our_delay_us(c.s);
 	utp_destroy(c.ctx);
 
 	test_expect(spike_delay == 0 && sustained_delay == ABOVE_TARGET_MS * 1000u,
@@ -280,13 +280,13 @@ static void check_rollover_on_trigger(const struct test_peer *peer)
 static void check(const struct test_peer *peer)
 {
 	// One a little longer than the round trip, and one far longer.
-	static const uint32 steps_us[] = { 500000u, 10000000u };
-	static const uint32 queues_ms[] = { ABOVE_TARGET_MS, BELOW_TARGET_MS };
+	static const uint32_t steps_us[] = { 500000u, 10000000u };
+	static const uint32_t queues_ms[] = { ABOVE_TARGET_MS, BELOW_TARGET_MS };
 
 	// Baselines without a clock step.
 	long const no_step_zero = run_queue(peer, 0, BASE_DELAY_US, 0, NULL);
 	long no_step_win[sizeof queues_ms / sizeof queues_ms[0]];
-	uint32 no_step_delay[sizeof queues_ms / sizeof queues_ms[0]];
+	uint32_t no_step_delay[sizeof queues_ms / sizeof queues_ms[0]];
 	for (size_t q = 0; q < sizeof queues_ms / sizeof queues_ms[0]; q++)
 		no_step_win[q] = run_queue(peer, queues_ms[q], BASE_DELAY_US, 0, &no_step_delay[q]);
 
@@ -300,7 +300,7 @@ static void check(const struct test_peer *peer)
 		check_no_queue(peer, BASE_DELAY_US, steps_us[i], no_step_zero);
 
 		for (size_t q = 0; q < sizeof queues_ms / sizeof queues_ms[0]; q++) {
-			uint32 delay = 0;
+			uint32_t delay = 0;
 			long const after = run_queue(peer, queues_ms[q], BASE_DELAY_US,
 				steps_us[i], &delay);
 			test_expect(after == no_step_win[q] && delay == no_step_delay[q],

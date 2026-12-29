@@ -18,7 +18,7 @@ enum {
 struct flow {
 	struct test_conn c;
 	size_t payload; // of a full packet
-	uint16 last; // the highest seq_nr sent
+	uint16_t last; // the highest seq_nr sent
 	utp_socket_stats const *st;
 	utp_socket_stats at;
 	size_t window;
@@ -34,7 +34,7 @@ static size_t delay_cut(const struct flow *f) { return (size_t)(f->st->delay_cut
 static size_t loss_cut(const struct flow *f) { return (size_t)(f->st->loss_cut_bytes - f->at.loss_cut_bytes); }
 
 // Since mark(), delay took `delay` bytes off the window, and `cuts` loss cuts took `loss`.
-static void expect_cut(const struct flow *f, size_t delay, size_t loss, uint32 cuts, const char *what)
+static void expect_cut(const struct flow *f, size_t delay, size_t loss, uint32_t cuts, const char *what)
 {
 	test_expect(delay_cut(f) == delay && loss_cut(f) == loss && f->st->loss_cuts - f->at.loss_cuts == cuts,
 		"%s %s: from %zu bytes, delay takes %zu (want %zu), loss %zu in %u cuts (want %zu in %u)",
@@ -49,16 +49,16 @@ static void expect_halved(const struct flow *f, size_t delay, const char *what)
 }
 
 // The selective-ACK bits for `first` to `last`, in a STATE packet that acks up to `ack_nr`.
-static uint32 sack_bits(uint16 ack_nr, uint16 first, uint16 last)
+static uint32_t sack_bits(uint16_t ack_nr, uint16_t first, uint16_t last)
 {
-	uint32 sack = 0;
-	for (uint16 seq = first; seq != (uint16)(last + 1); ++seq)
+	uint32_t sack = 0;
+	for (uint16_t seq = first; seq != (uint16_t)(last + 1); ++seq)
 		sack |= test_sack_bit(ack_nr, seq);
 	return sack;
 }
 
 // `reply_micro` is the delay the peer reports, 0 for no sample.
-static void receive_state(struct flow *f, uint16 ack_nr, uint32 sack, uint32 reply_micro)
+static void receive_state(struct flow *f, uint16_t ack_nr, uint32_t sack, uint32_t reply_micro)
 {
 	f->c.peer_ack = ack_nr;
 	struct test_pkt p = test_conn_pkt(&f->c, TEST_ST_STATE, f->c.peer_seq);
@@ -69,27 +69,27 @@ static void receive_state(struct flow *f, uint16 ack_nr, uint32 sack, uint32 rep
 }
 
 // ACK up to `ack_nr`, a round trip after the last packet went out.
-static void receive_ack(struct flow *f, uint16 ack_nr, uint32 reply_micro)
+static void receive_ack(struct flow *f, uint16_t ack_nr, uint32_t reply_micro)
 {
 	test_now_ms += HIGH_RTT_MS;
 	receive_state(f, ack_nr, 0, reply_micro);
 }
 
 // A selective ACK of the three packets after `lost` shows its loss.
-static void receive_loss(struct flow *f, uint16 lost, uint32 reply_micro)
+static void receive_loss(struct flow *f, uint16_t lost, uint32_t reply_micro)
 {
-	uint16 const acked = (uint16)(lost - 1);
-	receive_state(f, acked, sack_bits(acked, (uint16)(lost + 1), (uint16)(lost + 3)), reply_micro);
+	uint16_t const acked = (uint16_t)(lost - 1);
+	receive_state(f, acked, sack_bits(acked, (uint16_t)(lost + 1), (uint16_t)(lost + 3)), reply_micro);
 }
 
-static void receive_dupacks(struct flow *f, uint16 ack_nr, uint32 reply_micro)
+static void receive_dupacks(struct flow *f, uint16_t ack_nr, uint32_t reply_micro)
 {
 	for (int i = 0; i < 3; ++i)
 		receive_state(f, ack_nr, 0, reply_micro);
 }
 
 // Fill the delay history, which keeps the lowest of its last three samples, without ACKing a packet.
-static void set_delay_history(struct flow *f, uint16 ack_nr, uint32 reply_micro)
+static void set_delay_history(struct flow *f, uint16_t ack_nr, uint32_t reply_micro)
 {
 	for (int i = 0; i < 4; ++i) {
 		--test_peer_window; // window update, not a duplicate ACK
@@ -98,7 +98,7 @@ static void set_delay_history(struct flow *f, uint16 ack_nr, uint32 reply_micro)
 }
 
 // Returns the last seq_nr.
-static uint16 send_packets(struct flow *f, size_t packets)
+static uint16_t send_packets(struct flow *f, size_t packets)
 {
 	size_t const len = packets * f->payload;
 	test_expect(utp_write(f->c.s, test_data, len) == (ssize_t)len, "%s: send %zu packets", f->c.peer->name, packets);
@@ -106,9 +106,9 @@ static uint16 send_packets(struct flow *f, size_t packets)
 }
 
 // Fill the window, with at least `min_packets`. Returns the first seq_nr.
-static uint16 fill_window(struct flow *f, size_t min_packets)
+static uint16_t fill_window(struct flow *f, size_t min_packets)
 {
-	uint16 first;
+	uint16_t first;
 	size_t const packets = test_conn_fill(&f->c, &first);
 	f->last = test_seq_of(test_sent);
 	test_expect(packets >= min_packets, "%s: fill the window (%zu packets)", f->c.peer->name, packets);
@@ -120,7 +120,7 @@ static uint16 fill_window(struct flow *f, size_t min_packets)
 static struct flow new_flow(const struct test_peer *peer, size_t sndbuf_packets)
 {
 	int const mtu = test_family_floor(peer);
-	struct flow f = { .c = test_connected(peer, (uint64)mtu, RTT_MS, SYN_SEQ), .payload = (size_t)mtu - TEST_HEADER };
+	struct flow f = { .c = test_connected(peer, (uint64_t)mtu, RTT_MS, SYN_SEQ), .payload = (size_t)mtu - TEST_HEADER };
 	f.st = utp_get_stats(f.c.s);
 	(void)utp_setsockopt(f.c.s, UTP_TARGET_DELAY, DELAY_TARGET_US);
 	if (sndbuf_packets != 0)
@@ -132,7 +132,8 @@ static struct flow new_flow(const struct test_peer *peer, size_t sndbuf_packets)
 }
 
 // The same past slow start, which one packet above the target ends, with a delay history of `delay_us`.
-static struct flow steady_flow(const struct test_peer *peer, size_t sndbuf_packets, uint32 delay_us)
+static struct flow steady_flow(const struct test_peer *peer,
+	size_t sndbuf_packets, uint32_t delay_us)
 {
 	struct flow f = new_flow(peer, sndbuf_packets);
 	set_delay_history(&f, f.last, HIGH_DELAY_US);
@@ -143,7 +144,7 @@ static struct flow steady_flow(const struct test_peer *peer, size_t sndbuf_packe
 }
 
 // Grow the window to the UTP_SNDBUF of `packets` packets, then fill the delay history anew.
-static void grow_to_sndbuf(struct flow *f, size_t packets, uint32 delay_us)
+static void grow_to_sndbuf(struct flow *f, size_t packets, uint32_t delay_us)
 {
 	for (int i = 0; i < 32 && (size_t)test_max_window < packets * f->payload; ++i)
 		(void)test_conn_round_trip(&f->c, RTT_MS, LOW_DELAY_US);
@@ -172,14 +173,14 @@ static void check_loss_then_delay(const struct test_peer *peer)
 {
 	const char *const what = "loss, then delay";
 	struct flow f = steady_flow(peer, 24, HIGH_DELAY_US);
-	uint16 const first = fill_window(&f, 16);
-	uint16 const acked = (uint16)(first - 1);
+	uint16_t const first = fill_window(&f, 16);
+	uint16_t const acked = (uint16_t)(first - 1);
 
 	test_now_ms += HIGH_RTT_MS;
 	receive_loss(&f, first, HIGH_DELAY_US);
 	expect_halved(&f, 0, what);
-	for (uint16 seq = (uint16)(first + 4); seq != (uint16)(f.last + 1); ++seq)
-		receive_state(&f, acked, sack_bits(acked, (uint16)(first + 1), seq), HIGH_DELAY_US);
+	for (uint16_t seq = (uint16_t)(first + 4); seq != (uint16_t)(f.last + 1); ++seq)
+		receive_state(&f, acked, sack_bits(acked, (uint16_t)(first + 1), seq), HIGH_DELAY_US);
 	expect_halved(&f, 0, what);
 
 	// Only the resend went out after the cut.
@@ -200,10 +201,10 @@ static void check_late_originals(const struct test_peer *peer)
 {
 	const char *const what = "late originals";
 	struct flow f = steady_flow(peer, 24, HIGH_DELAY_US);
-	uint16 const acked = f.last;
+	uint16_t const acked = f.last;
 	(void)send_packets(&f, 6);
 	test_now_ms += 40; // past RACK's reordering window, a quarter of the round trip
-	uint16 const rest = fill_window(&f, 10);
+	uint16_t const rest = fill_window(&f, 10);
 
 	test_now_ms += HIGH_RTT_MS;
 	receive_state(&f, acked, sack_bits(acked, rest, f.last), HIGH_DELAY_US);
@@ -219,13 +220,13 @@ static void check_late_originals(const struct test_peer *peer)
 static void send_probe(struct flow *f, const char *what)
 {
 	size_t const sent = test_sent_count;
-	uint32 const cuts = f->st->loss_cuts;
+	uint32_t const cuts = f->st->loss_cuts;
 	for (int i = 0; i < 100 && test_sent_count == sent; ++i) {
 		test_now_ms += 5;
 		utp_check_timeouts(f->c.ctx);
 	}
 	test_expect(test_sent_count == sent + 1 && f->st->loss_cuts == cuts
-		&& test_seq_of(test_sent) == (uint16)(f->c.peer_ack + 1),
+		&& test_seq_of(test_sent) == (uint16_t)(f->c.peer_ack + 1),
 		"%s %s: a probe resends the oldest packet", what, f->c.peer->name);
 }
 
@@ -237,7 +238,7 @@ static void check_probe_repair(const struct test_peer *peer, int after_delay)
 	const char *const what = after_delay ? "delay, then probe" : "probe, single packet";
 	struct flow f = steady_flow(peer, 16, HIGH_DELAY_US);
 	if (after_delay)
-		receive_ack(&f, (uint16)(fill_window(&f, 8) + 3), HIGH_DELAY_US);
+		receive_ack(&f, (uint16_t)(fill_window(&f, 8) + 3), HIGH_DELAY_US);
 	else
 		(void)send_packets(&f, 1);
 	size_t const before = delay_cut(&f);
@@ -246,7 +247,7 @@ static void check_probe_repair(const struct test_peer *peer, int after_delay)
 
 	send_probe(&f, what);
 	size_t const repairs = test_tlp_repairs;
-	receive_ack(&f, after_delay ? (uint16)(f.c.peer_ack + 4) : f.last, HIGH_DELAY_US);
+	receive_ack(&f, after_delay ? (uint16_t)(f.c.peer_ack + 4) : f.last, HIGH_DELAY_US);
 	test_expect(test_tlp_repairs == repairs + 1, "%s %s: repairs the loss", what, peer->name);
 	receive_state(&f, f.last, 0, HIGH_DELAY_US);
 	expect_cut(&f, before + share, f.window - f.window / 2 - before, 1, what);
@@ -259,8 +260,8 @@ static void check_lost_probe(const struct test_peer *peer)
 	const char *const what = "lost probe";
 	struct flow f = steady_flow(peer, 16, HIGH_DELAY_US);
 	(void)fill_window(&f, 8);
-	uint16 const tail = f.last;
-	receive_ack(&f, (uint16)(tail - 1), HIGH_DELAY_US);
+	uint16_t const tail = f.last;
+	receive_ack(&f, (uint16_t)(tail - 1), HIGH_DELAY_US);
 	mark(&f);
 	send_probe(&f, what);
 	(void)send_packets(&f, 4);
@@ -276,7 +277,7 @@ static void check_delay_then_loss(const struct test_peer *peer, int rack)
 {
 	const char *const what = rack ? "delay, then RACK loss" : "delay, then loss";
 	struct flow f = steady_flow(peer, 24, HIGH_DELAY_US);
-	uint16 const acked = (uint16)(send_packets(&f, 8) - 2);
+	uint16_t const acked = (uint16_t)(send_packets(&f, 8) - 2);
 	test_now_ms += 40; // past RACK's reordering window
 	(void)fill_window(&f, 8);
 
@@ -286,10 +287,10 @@ static void check_delay_then_loss(const struct test_peer *peer, int rack)
 	if (rack)
 		receive_state(&f, acked, test_sack_bit(acked, f.last), HIGH_DELAY_US);
 	else
-		receive_loss(&f, (uint16)(acked + 1), HIGH_DELAY_US);
+		receive_loss(&f, (uint16_t)(acked + 1), HIGH_DELAY_US);
 	expect_halved(&f, delay, what);
 
-	receive_state(&f, acked, sack_bits(acked, (uint16)(acked + 2), f.last), HIGH_DELAY_US);
+	receive_state(&f, acked, sack_bits(acked, (uint16_t)(acked + 2), f.last), HIGH_DELAY_US);
 	expect_halved(&f, delay, what);
 	finish(&f, what);
 }
@@ -303,11 +304,11 @@ static void check_two_packet_floor(const struct test_peer *peer)
 	grow_to_sndbuf(&f, 3, HIGH_DELAY_US);
 
 	(void)fill_window(&f, 3);
-	receive_ack(&f, (uint16)(f.last - 1), HIGH_DELAY_US);
+	receive_ack(&f, (uint16_t)(f.last - 1), HIGH_DELAY_US);
 	expect_cut(&f, f.payload, 0, 0, what);
 
 	size_t const sent = test_sent_count;
-	receive_dupacks(&f, (uint16)(f.last - 1), HIGH_DELAY_US);
+	receive_dupacks(&f, (uint16_t)(f.last - 1), HIGH_DELAY_US);
 	test_expect(test_sent_count == sent + 1 && test_seq_of(test_sent) == f.last, "%s %s: resends the last packet", what, peer->name);
 	expect_cut(&f, f.payload, 0, 0, what);
 	finish(&f, what);
@@ -320,13 +321,13 @@ static size_t window_after_two_flights(const struct test_peer *peer, int lose_ta
 	const char *const what = lose_tail ? "tail lost" : "no loss";
 	struct flow f = steady_flow(peer, 24, HIGH_DELAY_US);
 	(void)fill_window(&f, 16);
-	uint16 const acked = (uint16)(f.last - 1);
+	uint16_t const acked = (uint16_t)(f.last - 1);
 	receive_ack(&f, lose_tail ? acked : f.last, HIGH_DELAY_US);
 	*after_first = (size_t)test_max_window;
-	uint16 const refill = fill_window(&f, 8);
+	uint16_t const refill = fill_window(&f, 8);
 
 	test_now_ms += HIGH_RTT_MS;
-	for (uint16 seq = refill; seq != (uint16)(f.last + 1); ++seq)
+	for (uint16_t seq = refill; seq != (uint16_t)(f.last + 1); ++seq)
 		receive_state(&f, lose_tail ? acked : seq, lose_tail ? sack_bits(acked, refill, seq) : 0, HIGH_DELAY_US);
 	size_t const window = (size_t)test_max_window;
 	if (lose_tail) {
@@ -359,13 +360,13 @@ static void check_refill_loss_after_tail_loss(const struct test_peer *peer)
 	struct flow f = steady_flow(peer, 24, HIGH_DELAY_US);
 	size_t const window = f.window;
 	(void)fill_window(&f, 16);
-	uint16 const tail = f.last;
-	receive_ack(&f, (uint16)(tail - 1), HIGH_DELAY_US);
+	uint16_t const tail = f.last;
+	receive_ack(&f, (uint16_t)(tail - 1), HIGH_DELAY_US);
 	mark(&f);
-	uint16 const refill = fill_window(&f, 8);
+	uint16_t const refill = fill_window(&f, 8);
 
 	test_now_ms += HIGH_RTT_MS;
-	receive_dupacks(&f, (uint16)(tail - 1), HIGH_DELAY_US);
+	receive_dupacks(&f, (uint16_t)(tail - 1), HIGH_DELAY_US);
 	expect_cut(&f, 0, f.window - window / 2, 1, what);
 
 	test_now_ms += 90;
@@ -380,19 +381,20 @@ static void check_burst_in_refill(const struct test_peer *peer)
 {
 	const char *const what = "burst in refill";
 	struct flow f = steady_flow(peer, 24, HIGH_DELAY_US);
-	uint16 const first = fill_window(&f, 20);
-	uint16 const refill = (uint16)(f.last + 1);
+	uint16_t const first = fill_window(&f, 20);
+	uint16_t const refill = (uint16_t)(f.last + 1);
 	test_now_ms += HIGH_RTT_MS;
-	for (uint16 seq = (uint16)(first + 3); seq != (uint16)(first + 19); seq = (uint16)(seq + 4)) {
+	for (uint16_t seq = (uint16_t)(first + 3);
+		seq != (uint16_t)(first + 19); seq = (uint16_t)(seq + 4)) {
 		receive_state(&f, seq, 0, HIGH_DELAY_US);
 		(void)fill_window(&f, 2);
 	}
-	receive_state(&f, (uint16)(refill - 1), 0, HIGH_DELAY_US);
+	receive_state(&f, (uint16_t)(refill - 1), 0, HIGH_DELAY_US);
 	size_t const delay = delay_cut(&f);
 
 	test_now_ms += HIGH_RTT_MS;
-	uint16 const acked = (uint16)(refill - 1);
-	receive_state(&f, acked, sack_bits(acked, (uint16)(f.last - 2), f.last), 0);
+	uint16_t const acked = (uint16_t)(refill - 1);
+	receive_state(&f, acked, sack_bits(acked, (uint16_t)(f.last - 2), f.last), 0);
 	test_expect(f.st->loss_cuts == f.at.loss_cuts + 1 && delay_cut(&f) == delay
 		&& delay + loss_cut(&f) > f.window - f.window / 2 + f.payload,
 		"%s %s: from %zu bytes, delay takes %zu, loss %zu in %u cuts", what, peer->name, f.window, delay_cut(&f), loss_cut(&f),
@@ -408,16 +410,16 @@ static void check_loss_after_two_halvings(const struct test_peer *peer)
 	const char *const what = "loss after two halvings";
 	struct flow f = steady_flow(peer, 8, LOW_DELAY_US);
 	grow_to_sndbuf(&f, 8, HIGH_DELAY_US);
-	uint16 const acked = send_packets(&f, 7);
+	uint16_t const acked = send_packets(&f, 7);
 	test_now_ms += HIGH_RTT_MS - 10;
-	uint16 const lost = send_packets(&f, 1);
+	uint16_t const lost = send_packets(&f, 1);
 	test_now_ms += 10;
 	receive_state(&f, acked, 0, HIGH_DELAY_US);
 
-	for (uint16 packets = 2; packets != 0; --packets) {
+	for (uint16_t packets = 2; packets != 0; --packets) {
 		(void)send_packets(&f, packets);
 		test_now_ms += HIGH_RTT_MS;
-		receive_state(&f, acked, sack_bits(acked, (uint16)(lost + 1), f.last), HIGH_DELAY_US);
+		receive_state(&f, acked, sack_bits(acked, (uint16_t)(lost + 1), f.last), HIGH_DELAY_US);
 		test_expect(delay_cut(&f) > f.window - f.window / 2 && test_seq_of(test_sent) == (packets == 2 ? f.last : lost),
 			"%s %s: delay takes %zu of %zu bytes, then the third packet shows the loss", what, peer->name, delay_cut(&f), f.window);
 		expect_cut(&f, delay_cut(&f), 0, 0, what);
@@ -427,13 +429,13 @@ static void check_loss_after_two_halvings(const struct test_peer *peer)
 
 // The delay takes part of a halving, and lets out a refill; a loss takes the rest. Returns the
 // refill's first seq_nr. The round trip is `rtt_ms`.
-static uint16 delay_refill_loss(struct flow *f, uint64 rtt_ms, const char *what)
+static uint16_t delay_refill_loss(struct flow *f, uint64_t rtt_ms, const char *what)
 {
-	uint16 const acked = (uint16)(fill_window(f, 20) + 11);
+	uint16_t const acked = (uint16_t)(fill_window(f, 20) + 11);
 	test_now_ms += rtt_ms;
 	receive_state(f, acked, 0, HIGH_DELAY_US);
-	uint16 const refill = fill_window(f, 4);
-	receive_loss(f, (uint16)(acked + 1), HIGH_DELAY_US);
+	uint16_t const refill = fill_window(f, 4);
+	receive_loss(f, (uint16_t)(acked + 1), HIGH_DELAY_US);
 	expect_halved(f, delay_cut(f), what);
 	return refill;
 }
@@ -444,11 +446,11 @@ static size_t window_after_refill(const struct test_peer *peer, int split)
 {
 	const char *const what = split ? "refill, two ACKs" : "refill, one ACK";
 	struct flow f = steady_flow(peer, 24, HIGH_DELAY_US);
-	uint16 const refill = delay_refill_loss(&f, HIGH_RTT_MS, what);
+	uint16_t const refill = delay_refill_loss(&f, HIGH_RTT_MS, what);
 	size_t const delay = delay_cut(&f);
 	test_now_ms += HIGH_RTT_MS;
 	if (split)
-		receive_state(&f, (uint16)(refill - 1), 0, HIGH_DELAY_US);
+		receive_state(&f, (uint16_t)(refill - 1), 0, HIGH_DELAY_US);
 	receive_state(&f, refill, 0, HIGH_DELAY_US);
 	test_expect(delay_cut(&f) > delay, "%s %s: the refill's delay takes %zu bytes", what, peer->name, delay_cut(&f) - delay);
 	size_t const window = (size_t)test_max_window;
@@ -471,15 +473,15 @@ static void check_two_losses_in_one_ack(const struct test_peer *peer)
 {
 	const char *const what = "two losses in one ACK";
 	struct flow f = steady_flow(peer, 24, HIGH_DELAY_US);
-	uint16 const acked = (uint16)(fill_window(&f, 20) + 9);
+	uint16_t const acked = (uint16_t)(fill_window(&f, 20) + 9);
 	receive_ack(&f, acked, HIGH_DELAY_US);
-	uint16 const tail = f.last;
+	uint16_t const tail = f.last;
 	size_t const refill_window = f.window - delay_cut(&f);
-	uint16 const refill = fill_window(&f, 4);
-	receive_ack(&f, (uint16)(tail - 1), 0);
+	uint16_t const refill = fill_window(&f, 4);
+	receive_ack(&f, (uint16_t)(tail - 1), 0);
 	mark(&f);
 	test_now_ms += HIGH_RTT_MS;
-	receive_state(&f, (uint16)(tail - 1), sack_bits((uint16)(tail - 1), (uint16)(refill + 1), (uint16)(refill + 3)), 0);
+	receive_state(&f, (uint16_t)(tail - 1), sack_bits((uint16_t)(tail - 1), (uint16_t)(refill + 1), (uint16_t)(refill + 3)), 0);
 	expect_cut(&f, 0, f.window - refill_window / 2, 1, what);
 	finish(&f, what);
 }
@@ -487,26 +489,26 @@ static void check_two_losses_in_one_ack(const struct test_peer *peer)
 // The delay takes `delay_acks` packets' share of a halving, and a loss the rest. The window grows, and
 // a second loss shows a round trip after the first. If the packet went out under the same window,
 // its loss takes nothing. If the delay let it out after taking a few bytes, its loss takes a few.
-static void check_growth_between_losses(const struct test_peer *peer, uint16 delay_acks, uint32 delay_us, int lose_refill)
+static void check_growth_between_losses(const struct test_peer *peer, uint16_t delay_acks, uint32_t delay_us, int lose_refill)
 {
 	const char *const what = lose_refill ? "refill lost after growth" : "tail lost after growth";
 	struct flow f = steady_flow(peer, 10, delay_us);
-	uint16 const acked = (uint16)(fill_window(&f, 9) + delay_acks - 1);
-	uint16 lost = f.last;
+	uint16_t const acked = (uint16_t)(fill_window(&f, 9) + delay_acks - 1);
+	uint16_t lost = f.last;
 	receive_ack(&f, acked, delay_us);
 	if (lose_refill) {
 		(void)fill_window(&f, 1);
 		lost = f.last;
 	}
-	receive_loss(&f, (uint16)(acked + 1), LOW_DELAY_US);
+	receive_loss(&f, (uint16_t)(acked + 1), LOW_DELAY_US);
 	size_t const loss = loss_cut(&f);
 	expect_halved(&f, delay_cut(&f), what);
 
-	receive_ack(&f, (uint16)(lost - 1), LOW_DELAY_US);
+	receive_ack(&f, (uint16_t)(lost - 1), LOW_DELAY_US);
 	test_expect((size_t)test_max_window > f.window - f.window / 2 + f.payload, "%s %s: the window grows to %ld bytes",
 		what, peer->name, test_max_window);
 	(void)fill_window(&f, 3);
-	receive_dupacks(&f, (uint16)(lost - 1), LOW_DELAY_US);
+	receive_dupacks(&f, (uint16_t)(lost - 1), LOW_DELAY_US);
 	size_t const second = loss_cut(&f) - loss;
 	test_expect(second <= (lose_refill ? f.payload / 10 : 0) && f.st->loss_cuts - f.at.loss_cuts == 1,
 		"%s %s: the second loss takes %zu bytes", what, peer->name, second);
@@ -522,16 +524,16 @@ static void check_loss_at_floor(const struct test_peer *peer)
 	grow_to_sndbuf(&f, 3, HIGH_DELAY_US);
 	(void)fill_window(&f, 3);
 	(void)utp_setsockopt(f.c.s, UTP_SNDBUF, 1000 * 1000);
-	receive_ack(&f, (uint16)(f.last - 1), HIGH_DELAY_US);
-	receive_dupacks(&f, (uint16)(f.last - 1), 0);
+	receive_ack(&f, (uint16_t)(f.last - 1), HIGH_DELAY_US);
+	receive_dupacks(&f, (uint16_t)(f.last - 1), 0);
 	expect_cut(&f, f.payload, 0, 0, what);
 
-	set_delay_history(&f, (uint16)(f.last - 1), LOW_DELAY_US);
+	set_delay_history(&f, (uint16_t)(f.last - 1), LOW_DELAY_US);
 	test_now_ms += RTT_MS;
 	receive_state(&f, f.last, 0, LOW_DELAY_US);
-	uint16 const lost = send_packets(&f, 1);
+	uint16_t const lost = send_packets(&f, 1);
 	receive_state(&f, lost, 0, LOW_DELAY_US);
-	uint16 const next = fill_window(&f, 3);
+	uint16_t const next = fill_window(&f, 3);
 	test_now_ms += RTT_MS;
 	receive_loss(&f, next, 0);
 	expect_cut(&f, f.payload, 0, 0, what);
@@ -545,7 +547,7 @@ static void check_short_round_trip(const struct test_peer *peer)
 	const char *const what = "short round trip";
 	struct flow f = steady_flow(peer, 24, HIGH_DELAY_US);
 	(void)utp_setsockopt(f.c.s, UTP_TARGET_DELAY, 1000); // the round trip caps the delay
-	uint16 const refill = delay_refill_loss(&f, RTT_MS, what);
+	uint16_t const refill = delay_refill_loss(&f, RTT_MS, what);
 	size_t const delay = delay_cut(&f);
 	test_now_ms += RTT_MS;
 	receive_loss(&f, refill, 0);
@@ -553,7 +555,7 @@ static void check_short_round_trip(const struct test_peer *peer)
 
 	receive_state(&f, f.last, 0, 0);
 	size_t const loss = loss_cut(&f);
-	uint16 const next = fill_window(&f, 4);
+	uint16_t const next = fill_window(&f, 4);
 	test_now_ms += RTT_MS;
 	receive_loss(&f, next, 0);
 	expect_cut(&f, delay, loss, 1, what);
@@ -567,16 +569,16 @@ static void check_loss_after_small_delay(const struct test_peer *peer)
 	enum { SMALL_OVERSHOOT_US = LOW_DELAY_US + DELAY_TARGET_US + 500, ROUND_TRIP_MS = 80 };
 	const char *const what = "loss after a small delay";
 	struct flow f = steady_flow(peer, 24, SMALL_OVERSHOOT_US);
-	uint16 const first = fill_window(&f, 16);
+	uint16_t const first = fill_window(&f, 16);
 	test_now_ms += ROUND_TRIP_MS;
 	receive_state(&f, first, 0, SMALL_OVERSHOOT_US);
 	size_t const delay = delay_cut(&f);
 	test_expect(delay > 0 && delay < f.payload / 10, "%s %s: delay takes %zu bytes", what, peer->name, delay);
-	receive_loss(&f, (uint16)(first + 1), 0);
+	receive_loss(&f, (uint16_t)(first + 1), 0);
 	expect_halved(&f, delay, what);
 
 	receive_state(&f, f.last, 0, 0);
-	uint16 const next = fill_window(&f, 8);
+	uint16_t const next = fill_window(&f, 8);
 	test_now_ms += ROUND_TRIP_MS;
 	receive_loss(&f, next, 0);
 	expect_cut(&f, delay, f.window - delay - (f.window - delay) / 2, 1, what);
@@ -590,16 +592,16 @@ static void check_losses_in_a_row(const struct test_peer *peer)
 {
 	const char *const what = "losses in a row";
 	struct flow f = steady_flow(peer, 24, HIGH_DELAY_US);
-	uint16 const first = fill_window(&f, 20);
-	uint16 tail = f.last;
-	receive_ack(&f, (uint16)(first + 9), HIGH_DELAY_US);
+	uint16_t const first = fill_window(&f, 20);
+	uint16_t tail = f.last;
+	receive_ack(&f, (uint16_t)(first + 9), HIGH_DELAY_US);
 	(void)fill_window(&f, 3);
-	static uint32 const cuts[] = { 1, 1, 2 };
+	static uint32_t const cuts[] = { 1, 1, 2 };
 	for (size_t i = 0; i < 3; ++i) {
-		receive_ack(&f, (uint16)(tail - 1), 0);
+		receive_ack(&f, (uint16_t)(tail - 1), 0);
 		(void)fill_window(&f, 1);
 		size_t const loss = loss_cut(&f);
-		receive_dupacks(&f, (uint16)(tail - 1), 0);
+		receive_dupacks(&f, (uint16_t)(tail - 1), 0);
 		test_expect(loss_cut(&f) > loss && f.st->loss_cuts - f.at.loss_cuts == cuts[i],
 			"%s %s: loss %zu takes %zu bytes, %u cuts (want %u)", what, peer->name, i, loss_cut(&f) - loss,
 			f.st->loss_cuts - f.at.loss_cuts, cuts[i]);
@@ -616,8 +618,8 @@ static void check_growth_then_loss(const struct test_peer *peer)
 	enum { SMALL_OVERSHOOT_US = LOW_DELAY_US + DELAY_TARGET_US + 500 };
 	const char *const what = "growth, then loss";
 	struct flow f = steady_flow(peer, 0, SMALL_OVERSHOOT_US);
-	uint16 const first = fill_window(&f, 16);
-	uint16 const middle = (uint16)(first + (uint16)(f.last - first) / 2);
+	uint16_t const first = fill_window(&f, 16);
+	uint16_t const middle = (uint16_t)(first + (uint16_t)(f.last - first) / 2);
 
 	receive_ack(&f, first, SMALL_OVERSHOOT_US);
 	test_expect(delay_cut(&f) > 0, "%s %s: delay takes %zu bytes", what, peer->name, delay_cut(&f));
@@ -627,7 +629,7 @@ static void check_growth_then_loss(const struct test_peer *peer)
 	mark(&f);
 
 	set_delay_history(&f, middle, HIGH_DELAY_US);
-	receive_loss(&f, (uint16)(middle + 1), HIGH_DELAY_US);
+	receive_loss(&f, (uint16_t)(middle + 1), HIGH_DELAY_US);
 	expect_halved(&f, 0, what);
 	receive_state(&f, f.last, 0, HIGH_DELAY_US);
 	expect_halved(&f, 0, what);
@@ -643,17 +645,17 @@ static void check_resend_before_cut(const struct test_peer *peer)
 	struct flow f = { .c = test_probe_out(peer, 1452, SYN_SEQ) };
 	f.st = utp_get_stats(f.c.s);
 	mark(&f);
-	uint16 const probe = f.c.probe;
-	uint16 const acked = (uint16)(probe - 1);
+	uint16_t const probe = f.c.probe;
+	uint16_t const acked = (uint16_t)(probe - 1);
 	f.last = test_seq_of(test_sent);
 	test_now_ms += HIGH_RTT_MS;
-	receive_state(&f, acked, sack_bits(acked, (uint16)(probe + 2), (uint16)(probe + 4)), 0);
+	receive_state(&f, acked, sack_bits(acked, (uint16_t)(probe + 2), (uint16_t)(probe + 4)), 0);
 	expect_halved(&f, 0, what);
 
-	receive_state(&f, acked, sack_bits(acked, (uint16)(probe + 2), f.last), 0);
-	uint16 const next = fill_window(&f, 3);
+	receive_state(&f, acked, sack_bits(acked, (uint16_t)(probe + 2), f.last), 0);
+	uint16_t const next = fill_window(&f, 3);
 	test_now_ms += HIGH_RTT_MS;
-	receive_state(&f, acked, sack_bits(acked, (uint16)(probe + 1), (uint16)(next + 2)), 0);
+	receive_state(&f, acked, sack_bits(acked, (uint16_t)(probe + 1), (uint16_t)(next + 2)), 0);
 	expect_cut(&f, 0, f.window - f.window / 2 / 2, 2, what);
 	utp_destroy(f.c.ctx);
 }
@@ -664,7 +666,7 @@ static void check_growth_at_sndbuf(const struct test_peer *peer)
 	const char *const what = "growth at UTP_SNDBUF";
 	struct flow f = steady_flow(peer, 16, LOW_DELAY_US);
 	grow_to_sndbuf(&f, 16, LOW_DELAY_US);
-	uint16 acked = fill_window(&f, 16);
+	uint16_t acked = fill_window(&f, 16);
 	receive_ack(&f, acked, LOW_DELAY_US);
 	for (int i = 0; i < 6; ++i)
 		receive_state(&f, ++acked, 0, LOW_DELAY_US);
@@ -672,7 +674,7 @@ static void check_growth_at_sndbuf(const struct test_peer *peer)
 
 	receive_state(&f, ++acked, 0, HIGH_DELAY_US);
 	expect_cut(&f, f.payload / 2, 0, 0, what);
-	receive_loss(&f, (uint16)(acked + 1), HIGH_DELAY_US);
+	receive_loss(&f, (uint16_t)(acked + 1), HIGH_DELAY_US);
 	expect_halved(&f, f.payload / 2, what);
 	finish(&f, what);
 }
@@ -685,17 +687,17 @@ static void check_lowered_sndbuf_in_slow_start(const struct test_peer *peer)
 	const char *const what = "slow start, lower UTP_SNDBUF";
 	struct flow f = new_flow(peer, 0);
 	size_t const sndbuf = f.window - f.payload;
-	uint16 const first = fill_window(&f, 40);
-	uint16 acked = (uint16)(first + (uint16)(f.last - first) / 2);
+	uint16_t const first = fill_window(&f, 40);
+	uint16_t acked = (uint16_t)(first + (uint16_t)(f.last - first) / 2);
 	(void)utp_setsockopt(f.c.s, UTP_SNDBUF, (int)sndbuf);
 	receive_ack(&f, acked, LOW_DELAY_US);
 	mark(&f);
 	test_expect(f.window == sndbuf, "%s %s: clamped to %zu bytes (want %zu)", what, peer->name, f.window, sndbuf);
 
 	set_delay_history(&f, acked, HIGH_DELAY_US);
-	acked = (uint16)(acked + 8);
+	acked = (uint16_t)(acked + 8);
 	receive_state(&f, acked, 0, HIGH_DELAY_US);
-	receive_loss(&f, (uint16)(acked + 1), HIGH_DELAY_US);
+	receive_loss(&f, (uint16_t)(acked + 1), HIGH_DELAY_US);
 	size_t const cut = delay_cut(&f) + loss_cut(&f);
 	test_expect(delay_cut(&f) == 4 * f.payload && cut >= sndbuf / 2 && cut <= sndbuf / 2 + 1,
 		"%s %s: delay takes %zu bytes and loss %zu of %zu", what, peer->name, delay_cut(&f), loss_cut(&f), sndbuf);
@@ -708,15 +710,15 @@ static void check_lowered_sndbuf(const struct test_peer *peer)
 {
 	const char *const what = "delay, loss, lower UTP_SNDBUF";
 	struct flow f = steady_flow(peer, 24, HIGH_DELAY_US);
-	uint16 const acked = (uint16)(fill_window(&f, 16) + 4);
+	uint16_t const acked = (uint16_t)(fill_window(&f, 16) + 4);
 	receive_ack(&f, acked, HIGH_DELAY_US);
-	receive_loss(&f, (uint16)(acked + 1), HIGH_DELAY_US);
+	receive_loss(&f, (uint16_t)(acked + 1), HIGH_DELAY_US);
 	expect_halved(&f, delay_cut(&f), what);
 
 	size_t const sndbuf = 9 * f.payload;
 	(void)utp_setsockopt(f.c.s, UTP_SNDBUF, (int)sndbuf);
-	for (uint16 seq = (uint16)(acked + 5); seq != (uint16)(f.last + 1); ++seq)
-		receive_state(&f, acked, sack_bits(acked, (uint16)(acked + 2), seq), HIGH_DELAY_US);
+	for (uint16_t seq = (uint16_t)(acked + 5); seq != (uint16_t)(f.last + 1); ++seq)
+		receive_state(&f, acked, sack_bits(acked, (uint16_t)(acked + 2), seq), HIGH_DELAY_US);
 	test_expect((size_t)test_max_window + 1 >= sndbuf && (size_t)test_max_window <= sndbuf,
 		"%s %s: the window stays at UTP_SNDBUF (%ld, want %zu)", what, peer->name, test_max_window, sndbuf);
 	mark(&f); // the counters leave out what UTP_SNDBUF took
@@ -729,16 +731,16 @@ static void check_undone_timeout(const struct test_peer *peer)
 {
 	const char *const what = "undone timeout";
 	struct flow f = steady_flow(peer, 16, HIGH_DELAY_US);
-	uint64 const sent_ms = test_now_ms;
-	uint16 const first = fill_window(&f, 8);
+	uint64_t const sent_ms = test_now_ms;
+	uint16_t const first = fill_window(&f, 8);
 	send_probe(&f, what);
 	test_now_ms += 600;
 	utp_check_timeouts(f.c.ctx);
 	test_expect(f.st->loss_cuts == f.at.loss_cuts + 1, "%s %s: times out", what, peer->name);
 
 	test_now_ms += 1;
-	receive_state(&f, f.last, 0, (uint32)((test_now_ms - sent_ms) * 1000)); // echoes the originals
-	expect_cut(&f, (uint16)(f.last - first) * f.payload / 2, 0, 0, what);
+	receive_state(&f, f.last, 0, (uint32_t)((test_now_ms - sent_ms) * 1000)); // echoes the originals
+	expect_cut(&f, (uint16_t)(f.last - first) * f.payload / 2, 0, 0, what);
 	finish(&f, what);
 }
 

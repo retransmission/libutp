@@ -19,21 +19,21 @@
 
 enum { SEEDS = 300, STEPS = 400 };
 
-static uint32 rng;
+static uint32_t rng;
 
-static uint32 next(void)
+static uint32_t next(void)
 {
 	rng = rng * 1664525u + 1013904223u;
 	return rng >> 8;
 }
 
-static uint32 pick(uint32 n) { return next() % n; }
+static uint32_t pick(uint32_t n) { return next() % n; }
 
 static int inconsistent;
 
 // Checks each MTU line as it is logged, in place of the harness's log
 // callback: floor <= ceiling, and a probe's size fits its ceiling.
-static uint64 on_log(utp_callback_arguments *a)
+static uint64_t on_log(utp_callback_arguments *a)
 {
 	const char *line = strstr((const char *)a->buf, "MTU [");
 	if (line == NULL) return 0;
@@ -43,32 +43,32 @@ static uint64 on_log(utp_callback_arguments *a)
 	return 0;
 }
 
-static int run(uint32 seed)
+static int run(uint32_t seed)
 {
-	static const uint16 next_hops[] = { 0, 68, 575, 576, 1000, 1279, 1280, 1300, 1400, 1452, 1500, 8191, 9000, 65535 };
-	static const uint64 host_mtus[] = { 576, 1000, 1232, 1280, 1400, 1452, 1472 };
-	static const uint32 windows[] = { 0, 1000, 5000, 1 << 20 };
+	static const uint16_t next_hops[] = { 0, 68, 575, 576, 1000, 1279, 1280, 1300, 1400, 1452, 1500, 8191, 9000, 65535 };
+	static const uint64_t host_mtus[] = { 576, 1000, 1232, 1280, 1400, 1452, 1472 };
+	static const uint32_t windows[] = { 0, 1000, 5000, 1 << 20 };
 
 	rng = seed;
 	const struct test_peer *peer = test_families[seed % TEST_FAMILIES].peer;
 	inconsistent = 0;
 	struct test_conn c = test_connected(peer, host_mtus[pick(sizeof host_mtus / sizeof host_mtus[0])], 0,
-		(uint16)next());
+		(uint16_t)next());
 	utp_context *const ctx = c.ctx;
 	utp_set_callback(ctx, UTP_LOG, on_log);
-	uint16 acked = c.peer_ack;
+	uint16_t acked = c.peer_ack;
 	int timeouts = 0; // in a row: four kill the connection
-	uint32 dup_sack = 0; // the selective ACK of the duplicate ACKs since the last cumulative one
+	uint32_t dup_sack = 0; // the selective ACK of the duplicate ACKs since the last cumulative one
 
 	for (int step = 0; step < STEPS && test_error < 0 && !inconsistent; step++) {
-		uint16 const last = test_seq_of(test_sent);
-		uint16 const in_flight = (uint16)(last - acked);
+		uint16_t const last = test_seq_of(test_sent);
+		uint16_t const in_flight = (uint16_t)(last - acked);
 		switch (pick(10)) {
 		case 0: case 1:
 			(void)utp_write(c.s, test_data, 1 + pick(sizeof test_data));
 			break;
 		case 2: // a cumulative ACK of some of what is in flight
-			if (in_flight > 0 && in_flight < 1000) acked = (uint16)(acked + 1 + pick(in_flight));
+			if (in_flight > 0 && in_flight < 1000) acked = (uint16_t)(acked + 1 + pick(in_flight));
 			test_conn_ack(&c, acked);
 			timeouts = 0;
 			dup_sack = 0;
@@ -115,13 +115,13 @@ static int run(uint32 seed)
 
 int main(int argc, char **argv)
 {
-	uint32 first = 1, count = SEEDS;
+	uint32_t first = 1, count = SEEDS;
 	if (argc > 1) {
-		first = (uint32)strtoul(argv[1], NULL, 10);
+		first = (uint32_t)strtoul(argv[1], NULL, 10);
 		count = 1;
 	}
 	int failed = 0;
-	for (uint32 seed = first; seed < first + count; seed++) {
+	for (uint32_t seed = first; seed < first + count; seed++) {
 		if (!run(seed)) {
 			printf("FAIL seed %u: an MTU line with floor > ceiling, or a probe over its ceiling\n", (unsigned)seed);
 			failed++;

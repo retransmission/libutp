@@ -18,7 +18,7 @@ enum { KEEPALIVE_MS = 29000 };
 
 static struct test_conn c;
 static int depth;
-static uint16 handed_seq; // what hand_over_in_sendto() hands libutp
+static uint16_t handed_seq; // what hand_over_in_sendto() hands libutp
 
 // The peer's next DATA arrives.
 static void receive_data(void)
@@ -40,7 +40,7 @@ static void hand_over_in_sendto(utp_callback_arguments *a)
 	test_send_seq(&c, handed_seq, DATA_LEN);
 }
 
-static uint64 hand_over_and_ack_in_delay_sample(utp_callback_arguments *a)
+static uint64_t hand_over_and_ack_in_delay_sample(utp_callback_arguments *a)
 {
 	utp_set_callback(a->context, UTP_ON_DELAY_SAMPLE, NULL);
 	hand_over_in_sendto(a);
@@ -49,7 +49,7 @@ static uint64 hand_over_and_ack_in_delay_sample(utp_callback_arguments *a)
 }
 
 // Keep what is read, and write an answer to the DATA of handed_seq.
-static uint64 write_on_read(utp_callback_arguments *a)
+static uint64_t write_on_read(utp_callback_arguments *a)
 {
 	memcpy(test_read + test_read_len, a->buf, a->len);
 	test_read_len += a->len;
@@ -98,7 +98,7 @@ static void write_and_wait(void)
 // The ACKs scheduled now cover the peer's last DATA.
 static void expect_acked(const char *what)
 {
-	uint16 const last = (uint16)(c.peer_seq - 1);
+	uint16_t const last = (uint16_t)(c.peer_seq - 1);
 	utp_issue_deferred_acks(c.ctx);
 	test_expect(test_type_of(test_sent) == TEST_ST_STATE && test_ack_of(test_sent) == last,
 		"DATA %u arrives as %s goes out %s: then a packet of type %d acks %u",
@@ -167,12 +167,12 @@ static void check_issue_acks(const struct test_peer *peer)
 static void check_data_arrives_in_keepalive(const struct test_peer *peer)
 {
 	open_conn(peer);
-	uint16 const acked = test_ack_of(test_sent);
+	uint16_t const acked = test_ack_of(test_sent);
 	size_t const before = test_sent_count, read = test_read_len;
 	test_sendto_hook = receive_in_sendto;
 	test_now_ms += KEEPALIVE_MS;
 	utp_check_timeouts(c.ctx);
-	test_expect(test_sent_count == before + 1 && test_ack_of(test_sent) == (uint16)(acked - 1),
+	test_expect(test_sent_count == before + 1 && test_ack_of(test_sent) == (uint16_t)(acked - 1),
 		"a keepalive goes out %s: ack_nr %u after an ACK of %u", peer->name,
 		test_ack_of(test_sent), acked);
 	test_expect(test_read_len == read + DATA_LEN,
@@ -189,7 +189,7 @@ static void check_duplicate_of_handed_over(const struct test_peer *peer)
 	open_conn(peer);
 	write_and_wait();
 	handed_seq = c.peer_seq;
-	uint32 const duplicates = utp_get_stats(c.s)->nduprecv;
+	uint32_t const duplicates = utp_get_stats(c.s)->nduprecv;
 	utp_set_callback(c.ctx, UTP_ON_DELAY_SAMPLE, hand_over_and_ack_in_delay_sample);
 	receive_data();
 	test_expect(utp_get_stats(c.s)->nduprecv == duplicates + 1,
@@ -206,9 +206,9 @@ static void check_duplicate_of_handed_over(const struct test_peer *peer)
 
 // Whether test_read holds the DATA of 3 seq_nrs from `first` on after its first `at` bytes, and
 // nothing else.
-static int read_three(size_t at, uint16 first)
+static int read_three(size_t at, uint16_t first)
 {
-	byte want[3 * DATA_LEN];
+	uint8_t want[3 * DATA_LEN];
 	for (int i = 0; i < 3; i++) memset(want + i * DATA_LEN, 'a' + (first + i) % 26, DATA_LEN);
 	return test_read_len == at + sizeof want && memcmp(test_read + at, want, sizeof want) == 0;
 }
@@ -218,9 +218,9 @@ static int read_three(size_t at, uint16 first)
 static void check_handed_over(const struct test_peer *peer, int writable, int arrives, int handed)
 {
 	open_conn(peer);
-	uint16 const n = c.peer_seq;
+	uint16_t const n = c.peer_seq;
 	if (writable) { // the ACK makes room in a full window, and UTP_STATE_WRITABLE writes
-		uint16 first;
+		uint16_t first;
 		(void)test_conn_fill(&c, &first);
 		c.peer_ack = test_seq_of(test_sent);
 		test_on_state = write_on_writable;
@@ -229,18 +229,18 @@ static void check_handed_over(const struct test_peer *peer, int writable, int ar
 	}
 	test_now_ms += 10;
 	size_t const at = test_read_len;
-	handed_seq = (uint16)(n + handed);
+	handed_seq = (uint16_t)(n + handed);
 	test_sendto_hook = hand_over_in_sendto;
-	test_send_seq(&c, (uint16)(n + arrives), DATA_LEN);
+	test_send_seq(&c, (uint16_t)(n + arrives), DATA_LEN);
 	test_expect(test_sendto_hook == NULL, "%s: DATA n+%d makes libutp send", peer->name, arrives);
 	for (int i = 0; i < 3; i++)
-		if (i != arrives && i != handed) test_send_seq(&c, (uint16)(n + i), DATA_LEN);
+		if (i != arrives && i != handed) test_send_seq(&c, (uint16_t)(n + i), DATA_LEN);
 	test_expect(read_three(at, n),
 		"%s, %s: DATA n+%d arrives, UTP_SENDTO hands over n+%d: each read once, in order (%zu bytes)",
 		peer->name, writable ? "writable" : "Nagle", arrives, handed, test_read_len - at);
 	utp_issue_deferred_acks(c.ctx);
-	test_expect(test_ack_of(test_sent) == (uint16)(n + 2), "%s: ack_nr %u, want %u", peer->name,
-		test_ack_of(test_sent), (uint16)(n + 2));
+	test_expect(test_ack_of(test_sent) == (uint16_t)(n + 2), "%s: ack_nr %u, want %u", peer->name,
+		test_ack_of(test_sent), (uint16_t)(n + 2));
 	test_on_state = NULL;
 	utp_destroy(c.ctx);
 }
@@ -251,17 +251,17 @@ static void check_handed_over_in_read(const struct test_peer *peer, int held, in
 {
 	open_conn(peer);
 	utp_set_callback(c.ctx, UTP_ON_READ, write_on_read);
-	uint16 const n = c.peer_seq;
+	uint16_t const n = c.peer_seq;
 	size_t const at = test_read_len;
-	handed_seq = (uint16)(n + handed);
+	handed_seq = (uint16_t)(n + handed);
 	test_sendto_hook = hand_over_in_sendto;
-	for (int i = 0; i < 3; i++) test_send_seq(&c, (uint16)(n + (held ? 2 - i : i)), DATA_LEN);
+	for (int i = 0; i < 3; i++) test_send_seq(&c, (uint16_t)(n + (held ? 2 - i : i)), DATA_LEN);
 	test_expect(test_sendto_hook == NULL && read_three(at, n),
 		"%s, %s: a copy of DATA n+%d arrives in its UTP_ON_READ: each read once, in order (%zu bytes)",
 		peer->name, held ? "held" : "in order", handed, test_read_len - at);
 	utp_issue_deferred_acks(c.ctx);
-	test_expect(test_ack_of(test_sent) == (uint16)(n + 2), "%s: ack_nr %u, want %u", peer->name,
-		test_ack_of(test_sent), (uint16)(n + 2));
+	test_expect(test_ack_of(test_sent) == (uint16_t)(n + 2), "%s: ack_nr %u, want %u", peer->name,
+		test_ack_of(test_sent), (uint16_t)(n + 2));
 	utp_destroy(c.ctx);
 }
 

@@ -19,8 +19,8 @@ enum { MAX_FLIGHT = 1 + 252 * 8, FLIGHT_BUFFER = 4 << 20 };
 // Data packets seen by the hook, by seq_nr; length is the payload.
 static unsigned transmissions[65536];
 static size_t length[65536];
-static uint16 acked;      // every seq_nr up to this one is acked
-static uint16 last_seq;   // the newest data packet sent
+static uint16_t acked;      // every seq_nr up to this one is acked
+static uint16_t last_seq;   // the newest data packet sent
 static int in_order;      // first transmissions came in seq_nr order
 static size_t max_in_flight;
 static size_t payload_sent;
@@ -36,14 +36,14 @@ static int sends_since_lowered; // data packets sent after UTP_SNDBUF was lowere
 static size_t sndbuf_limit; // UTP_SNDBUF after lowering
 
 // Byte `offset` of the stream the tests write; not periodic within a packet.
-static byte stream_byte(size_t offset) { return (byte)((offset * 2654435761u) >> 24); }
+static uint8_t stream_byte(size_t offset) { return (uint8_t)((offset * 2654435761u) >> 24); }
 
 static size_t stream_written; // bytes utp_write() has accepted
 
 // utp_write() `len` bytes of the stream; returns what it accepted.
 static ssize_t write_stream_bytes(utp_socket *s, size_t len)
 {
-	static byte buf[64 * 1024];
+	static uint8_t buf[64 * 1024];
 	if (len > sizeof buf) len = sizeof buf;
 	for (size_t i = 0; i < len; i++) buf[i] = stream_byte(stream_written + i);
 	ssize_t const n = utp_write(s, buf, len);
@@ -54,7 +54,7 @@ static ssize_t write_stream_bytes(utp_socket *s, size_t len)
 static size_t in_flight(void)
 {
 	size_t sum = 0;
-	for (uint16 seq = (uint16)(acked + 1); seq != (uint16)(last_seq + 1); seq++) {
+	for (uint16_t seq = (uint16_t)(acked + 1); seq != (uint16_t)(last_seq + 1); seq++) {
 		sum += length[seq];
 	}
 	return sum;
@@ -64,13 +64,13 @@ static void on_send(utp_callback_arguments *a)
 {
 	int const data_seq = test_data_seq(a);
 	if (data_seq < 0) return;
-	uint16 const seq = (uint16)data_seq;
+	uint16_t const seq = (uint16_t)data_seq;
 	// newer than last_seq: a first transmission; seq_nr wraps in a long test
 	int const first = (int16_t)(seq - last_seq) > 0;
 	if (first) transmissions[seq] = 0;
 	if (transmissions[seq]++ > 0) resends_now++;
 	if (first) {
-		if (seq != (uint16)(last_seq + 1)) in_order = 0;
+		if (seq != (uint16_t)(last_seq + 1)) in_order = 0;
 		last_seq = seq;
 		// an MTU probe carries padding in an extension
 		size_t const off = a->buf[1] != 0 ? test_data_offset(a->buf, a->len) : HEADER;
@@ -102,7 +102,7 @@ static struct test_conn conn; // the connection open_connection() made
 
 // A connected socket to IPv4, with the hook installed and the bookkeeping reset.
 // `udp_mtu`: as test_context()'s.
-static utp_socket *open_connection(utp_context **ctx, uint64 udp_mtu)
+static utp_socket *open_connection(utp_context **ctx, uint64_t udp_mtu)
 {
 	conn = test_connected(&test_ipv4, udp_mtu, 0, 1000);
 	*ctx = conn.ctx;
@@ -135,7 +135,7 @@ static void ack_all(void)
 static void ack_received(void)
 {
 	test_now_ms += 10;
-	while (acked != last_seq && transmissions[(uint16)(acked + 1)] > lost[(uint16)(acked + 1)]) acked++;
+	while (acked != last_seq && transmissions[(uint16_t)(acked + 1)] > lost[(uint16_t)(acked + 1)]) acked++;
 	test_conn_ack(&conn, acked);
 }
 
@@ -145,10 +145,10 @@ static size_t warm_up(utp_socket *s, const char *what)
 	size_t accepted = 0;
 	int run = 0;
 	for (int round = 0; round < 200 && run < 8; round++) {
-		uint16 const before = last_seq;
+		uint16_t const before = last_seq;
 		ssize_t const n = write_stream_bytes(s, sizeof test_data);
 		if (n > 0) accepted += (size_t)n;
-		run = (uint16)(last_seq - before);
+		run = (uint16_t)(last_seq - before);
 		ack_all();
 	}
 	test_expect(run >= 8, "%s: a write sends a run of 8 packets after warm-up (%d)", what, run);
@@ -209,7 +209,7 @@ static void check_sndbuf_lowered_in_callback(void)
 		"lowered UTP_SNDBUF: no packet sent in the same run after it (%d)", sends_since_lowered);
 
 	// the rest of the run waits for room; the ACK makes it, with nothing more written
-	uint16 const before_ack = last_seq;
+	uint16_t const before_ack = last_seq;
 	ack_all();
 	test_expect(last_seq != before_ack, "lowered UTP_SNDBUF: the ACK sends what the run left unsent");
 
@@ -227,13 +227,13 @@ static void check_resend_after_timeout(void)
 	utp_socket *s = open_connection(&ctx, 0);
 	size_t accepted = warm_up(s, "timeout");
 
-	uint16 const first = (uint16)(last_seq + 1);
+	uint16_t const first = (uint16_t)(last_seq + 1);
 	lossy = 1;
 	ssize_t const n = write_stream_bytes(s, sizeof test_data);
 	lossy = 0;
 	if (n > 0) accepted += (size_t)n;
-	uint16 const last = last_seq;
-	test_expect(last != (uint16)(first - 1), "timeout: the write sends packets");
+	uint16_t const last = last_seq;
+	test_expect(last != (uint16_t)(first - 1), "timeout: the write sends packets");
 
 	// The timeout resends the oldest packet, and the ACKs after it the rest.
 	for (int round = 0; round < 400 && acked != last_seq; round++) {
@@ -244,7 +244,8 @@ static void check_resend_after_timeout(void)
 	}
 	test_expect(acked == last_seq, "timeout: every packet acked (%u of %u)", acked, last_seq);
 	int not_resent = 0;
-	for (uint16 seq = first; seq != (uint16)(last + 1); seq++) not_resent += transmissions[seq] < 2;
+	for (uint16_t seq = first; seq != (uint16_t)(last + 1); seq++)
+		not_resent += transmissions[seq] < 2;
 	test_expect(not_resent == 0, "timeout: every lost packet resent (%d not)", not_resent);
 
 	accepted += write_stream(s, 64 * 1024);
@@ -259,7 +260,7 @@ static void check_write_onto_held_packet(void)
 	utp_context *ctx;
 	// at the 576-byte MTU floor no MTU probe is sent, so every full packet has one size
 	utp_socket *s = open_connection(&ctx, 576);
-	uint16 const first_data = (uint16)(acked + 1);
+	uint16_t const first_data = (uint16_t)(acked + 1);
 	warm_up(s, "held packet");
 	for (int round = 0; round < 10 && payload_sent < stream_written; round++) ack_all();
 	size_t const packet = length[first_data];
@@ -270,15 +271,15 @@ static void check_write_onto_held_packet(void)
 
 	// ACK all but the newest packet: it stays in flight, so Nagle keeps holding the partial one
 	test_now_ms += 10;
-	acked = (uint16)(last_seq - 1);
+	acked = (uint16_t)(last_seq - 1);
 	test_conn_ack(&conn, acked);
 	test_expect(stream_written - payload_sent == packet / 2,
 		"held packet: still held after the ACK (%zu bytes unsent)", stream_written - payload_sent);
 
-	uint16 const before = last_seq;
+	uint16_t const before = last_seq;
 	write_stream_bytes(s, 8 * packet);
-	test_expect((uint16)(last_seq - before) == 8,
-		"held packet: the write sends the filled packet and 7 more (%d)", (uint16)(last_seq - before));
+	test_expect((uint16_t)(last_seq - before) == 8,
+		"held packet: the write sends the filled packet and 7 more (%d)", (uint16_t)(last_seq - before));
 
 	write_stream(s, 64 * 1024);
 	test_expect(payload_sent == stream_written,
@@ -312,29 +313,29 @@ static void check_full_flight(void)
 	for (int round = 0; round < 400 && !flight_full; round++) {
 		for (int w = 0; w < 64 && write_stream_bytes(s, 64 * packet) == (ssize_t)(64 * packet); w++) {
 		}
-		flight_full = (uint16)(last_seq - acked) == MAX_FLIGHT;
+		flight_full = (uint16_t)(last_seq - acked) == MAX_FLIGHT;
 		if (flight_full) break;
 		test_now_ms += 50;
 		acked = last_seq;
 		test_conn_ack(&conn, acked);
 	}
-	test_expect(flight_full, "full flight: %u packets in flight", (uint16)(last_seq - acked));
+	test_expect(flight_full, "full flight: %u packets in flight", (uint16_t)(last_seq - acked));
 	test_expect(payload_sent == stream_written, "full flight: no packet waits (%zu bytes unsent)",
 		stream_written - payload_sent);
 
-	uint16 const before = last_seq;
+	uint16_t const before = last_seq;
 	int const writable = test_on_writable;
-	uint32 const limited_ms = utp_get_stats(s)->cwnd_limited_ms;
+	uint32_t const limited_ms = utp_get_stats(s)->cwnd_limited_ms;
 	test_now_ms += 50;
 	test_conn_ack(&conn, acked); // acks nothing new
 	test_expect(test_on_writable == writable, "full flight: not writable");
-	acked = (uint16)(acked + 1);
+	acked = (uint16_t)(acked + 1);
 	test_conn_ack(&conn, acked);
 	test_expect(test_on_writable == writable + 1, "full flight: writable after an ACK of one packet");
-	uint32 const waited_ms = utp_get_stats(s)->cwnd_limited_ms - limited_ms;
+	uint32_t const waited_ms = utp_get_stats(s)->cwnd_limited_ms - limited_ms;
 	test_expect(waited_ms == 50, "full flight: %u ms count as waiting for the send window", waited_ms);
 	ssize_t const n = write_stream_bytes(s, 64 * packet);
-	test_expect(n == (ssize_t)packet && last_seq == (uint16)(before + 1),
+	test_expect(n == (ssize_t)packet && last_seq == (uint16_t)(before + 1),
 		"full flight: after an ACK of one packet, one more goes out (%zd bytes accepted)", n);
 	test_expect(payload_sent == stream_written,
 		"full flight: %zu bytes sent for %zu accepted", payload_sent, stream_written);
@@ -364,7 +365,7 @@ static void check_full_unsent_queue(void)
 	int const sndbuf = utp_getsockopt(s, UTP_SNDBUF);
 	utp_setsockopt(s, UTP_SNDBUF, (int)packet);
 	write_stream_bytes(s, 100);
-	test_expect(payload_sent == stream_written && last_seq == (uint16)(acked + 1),
+	test_expect(payload_sent == stream_written && last_seq == (uint16_t)(acked + 1),
 		"unsent queue: one small packet in flight");
 	size_t const sent_before = payload_sent;
 	while (write_stream_bytes(s, 100) > 0) {
@@ -375,8 +376,8 @@ static void check_full_unsent_queue(void)
 	utp_setsockopt(s, UTP_SNDBUF, sndbuf);
 	test_conn_ack(&conn, acked);
 	// Nagle holds the last packet, which is not full, while others are in flight
-	test_expect((uint16)(last_seq - acked) == MAX_FLIGHT - 1,
-		"unsent queue: %u packets go out when there is room", (uint16)(last_seq - acked));
+	test_expect((uint16_t)(last_seq - acked) == MAX_FLIGHT - 1,
+		"unsent queue: %u packets go out when there is room", (uint16_t)(last_seq - acked));
 	ack_all();
 	test_expect(payload_sent == stream_written,
 		"unsent queue: %zu bytes sent for %zu accepted", payload_sent, stream_written);
@@ -432,7 +433,7 @@ static void check_unsent_run_after_timeout(void)
 	sends_since_lowered = -1;
 
 	// the retransmission timeout is at most 3000 ms here
-	uint16 const before = last_seq;
+	uint16_t const before = last_seq;
 	resends_now = 0;
 	test_now_ms += 3000;
 	utp_check_timeouts(ctx);

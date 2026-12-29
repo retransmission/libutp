@@ -10,7 +10,7 @@ enum { ETHERNET_MTU = 1500, DEFAULT_RCVBUF = 1 << 20 };
 
 static size_t read_buffered;
 static size_t read_buffer_calls;
-static uint64 on_get_read_buffer_size(utp_callback_arguments *a)
+static uint64_t on_get_read_buffer_size(utp_callback_arguments *a)
 {
 	(void)a;
 	++read_buffer_calls;
@@ -18,12 +18,12 @@ static uint64 on_get_read_buffer_size(utp_callback_arguments *a)
 }
 
 // Full uTP payload at Ethernet MTU for `peer`'s IP family (1452 IPv4/v4-mapped, 1432 IPv6).
-static uint32 full_packet_of(const struct test_peer *peer)
+static uint32_t full_packet_of(const struct test_peer *peer)
 {
-	return ETHERNET_MTU - (uint32)test_ip_overhead(peer) - TEST_HEADER;
+	return ETHERNET_MTU - (uint32_t)test_ip_overhead(peer) - TEST_HEADER;
 }
 
-static int sent_window(uint32 window)
+static int sent_window(uint32_t window)
 {
 	return test_type_of(test_sent) == TEST_ST_STATE && test_be32(test_sent + 12) == window;
 }
@@ -31,7 +31,7 @@ static int sent_window(uint32 window)
 // A connection whose ACK of the peer's DATA advertised `window` of a `rcvbuf` byte buffer.
 // libutp sends no data here, so its own packets stay at the floor of the MTU search, under a
 // full packet.
-static struct test_conn advertised(const struct test_peer *peer, uint32 rcvbuf, uint32 window)
+static struct test_conn advertised(const struct test_peer *peer, uint32_t rcvbuf, uint32_t window)
 {
 	read_buffered = rcvbuf - window;
 	struct test_conn c = test_accept(peer, 77, 500);
@@ -45,12 +45,12 @@ static struct test_conn advertised(const struct test_peer *peer, uint32 rcvbuf, 
 }
 
 // The application reads until the window is `window`, and calls utp_read_drained().
-static void check_read(struct test_conn *c, uint32 window, int at_once)
+static void check_read(struct test_conn *c, uint32_t window, int at_once)
 {
 	int const opt = utp_getsockopt(c->s, UTP_RCVBUF);
 	test_expect(opt > 0, "%s: UTP_RCVBUF %d", c->peer->name, opt);
 	// opt > 0 checked above, so the sign-changing cast to uint32 is safe.
-	uint32 const rcvbuf = (uint32)opt;
+	uint32_t const rcvbuf = (uint32_t)opt;
 	read_buffered = rcvbuf - window;
 	size_t const before = test_sent_count;
 	utp_read_drained(c->s);
@@ -65,7 +65,7 @@ static void check_read(struct test_conn *c, uint32 window, int at_once)
 // packet do not re-query the read buffer.
 static void check_timer(const struct test_peer *peer)
 {
-	uint32 const rcvbuf = DEFAULT_RCVBUF;
+	uint32_t const rcvbuf = DEFAULT_RCVBUF;
 	struct test_conn c = advertised(peer, rcvbuf, 2000);
 	check_read(&c, rcvbuf, 0);
 	read_buffer_calls = 0;
@@ -89,9 +89,9 @@ static void check_timer(const struct test_peer *peer)
 // (2 * last_rcv_win < rcvbuf) and step 4 tests the empty-buffer cap (2 * last_rcv_win > rcvbuf).
 static void check_doubling(const struct test_peer *peer)
 {
-	uint32 const rcvbuf = DEFAULT_RCVBUF;
-	uint32 const doubled = rcvbuf * 3 / 4;
-	struct { uint32 window; size_t due; } const reads[] = {
+	uint32_t const rcvbuf = DEFAULT_RCVBUF;
+	uint32_t const doubled = rcvbuf * 3 / 4;
+	struct { uint32_t window; size_t due; } const reads[] = {
 		{ doubled - 1, 0 }, { doubled, 1 }, { rcvbuf - 1, 0 }, { rcvbuf, 1 },
 	};
 	struct test_conn c = advertised(peer, rcvbuf, rcvbuf * 3 / 8);
@@ -110,7 +110,7 @@ static void check_doubling(const struct test_peer *peer)
 
 // One read of the whole buffer after a window of `window`. An update that waits goes out with
 // the deferred ACKs.
-static void check_drain(const struct test_peer *peer, uint32 rcvbuf, uint32 window, int at_once)
+static void check_drain(const struct test_peer *peer, uint32_t rcvbuf, uint32_t window, int at_once)
 {
 	struct test_conn c = advertised(peer, rcvbuf, window);
 	check_read(&c, rcvbuf, at_once);
@@ -126,10 +126,10 @@ static void check_drain(const struct test_peer *peer, uint32 rcvbuf, uint32 wind
 // Small reads after a window of 0 send one update, not one each, until the window reaches a full
 // packet, or the whole of a smaller buffer. Deferred updates go out on flush, and an immediate
 // update clears any earlier deferred one.
-static void check_small_reads(const struct test_peer *peer, uint32 rcvbuf)
+static void check_small_reads(const struct test_peer *peer, uint32_t rcvbuf)
 {
-	uint32 const eth = full_packet_of(peer);
-	uint32 const full = rcvbuf < eth ? rcvbuf : eth;
+	uint32_t const eth = full_packet_of(peer);
+	uint32_t const full = rcvbuf < eth ? rcvbuf : eth;
 	struct test_conn c = advertised(peer, rcvbuf, 0);
 	check_read(&c, 100, 1);
 	test_expect(!test_flush_ack(&c), "%s, rcvbuf %u: no deferred ACK after leaving 0",
@@ -150,7 +150,7 @@ static void check_small_reads(const struct test_peer *peer, uint32 rcvbuf)
 // Raising UTP_RCVBUF and calling utp_read_drained() in UTP_ON_ACCEPT when the context default is
 // below a full packet must not query the read buffer, emit a premature SYN-ACK (with
 // reply_micro 0), or duplicate the SYN-ACK.
-static uint64 on_accept_raise_window(utp_callback_arguments *a)
+static uint64_t on_accept_raise_window(utp_callback_arguments *a)
 {
 	test_expect(utp_setsockopt(a->socket, UTP_RCVBUF, DEFAULT_RCVBUF) == 0,
 		"UTP_ON_ACCEPT: UTP_RCVBUF");
@@ -190,7 +190,7 @@ static void check_accept_small_ctx_rcvbuf(const struct test_peer *peer)
 // window reaches a full packet.
 static void check_syn_recv_after_synack(const struct test_peer *peer)
 {
-	uint32 const full = full_packet_of(peer);
+	uint32_t const full = full_packet_of(peer);
 	utp_context *ctx = test_context(1452);
 	test_track(ctx);
 	utp_set_callback(ctx, UTP_GET_READ_BUFFER_SIZE, on_get_read_buffer_size);
@@ -223,7 +223,7 @@ static void check_syn_recv_after_synack(const struct test_peer *peer)
 
 // Calling utp_read_drained() inside UTP_ON_READ must not send a premature ACK with stale ack_nr
 // or a false selective ACK while held packets are draining from the reorder buffer.
-static uint64 on_read_drain(utp_callback_arguments *a)
+static uint64_t on_read_drain(utp_callback_arguments *a)
 {
 	read_buffered = 0;
 	utp_read_drained(a->socket);
@@ -234,9 +234,9 @@ static void check_in_on_read(const struct test_peer *peer)
 {
 	struct test_conn c = advertised(peer, DEFAULT_RCVBUF, 500);
 	// Hold 3 out-of-order packets past c.peer_seq + 1.
-	uint16 const missing = (uint16)(c.peer_seq + 1);
-	for (uint16 i = 1; i <= 3; i++)
-		test_send_seq(&c, (uint16)(missing + i), 100);
+	uint16_t const missing = (uint16_t)(c.peer_seq + 1);
+	for (uint16_t i = 1; i <= 3; i++)
+		test_send_seq(&c, (uint16_t)(missing + i), 100);
 	test_expect(test_flush_ack(&c) && sent_window(500), "%s: SACK advertises 500", peer->name);
 
 	utp_set_callback(c.ctx, UTP_ON_READ, on_read_drain);
@@ -248,7 +248,7 @@ static void check_in_on_read(const struct test_peer *peer)
 	size_t sack_len = 0;
 	int const flushed = test_flush_ack(&c);
 	test_expect(flushed && sent_window(DEFAULT_RCVBUF)
-		&& test_ack_of(test_sent) == (uint16)(missing + 3)
+		&& test_ack_of(test_sent) == (uint16_t)(missing + 3)
 		&& test_sent_sack(&sack_len) == NULL,
 		"%s: deferred ACK carries final ack_nr %u, window %u, no SACK",
 		peer->name, test_ack_of(test_sent), test_be32(test_sent + 12));
@@ -298,7 +298,7 @@ static void check_inactive_states(const struct test_peer *peer)
 	// CS_GOT_FIN
 	{
 		struct test_conn c = advertised(peer, DEFAULT_RCVBUF, 500);
-		struct test_pkt const fin = test_conn_pkt(&c, TEST_ST_FIN, (uint16)(c.peer_seq + 1));
+		struct test_pkt const fin = test_conn_pkt(&c, TEST_ST_FIN, (uint16_t)(c.peer_seq + 1));
 		test_receive_pkt(c.ctx, peer, &fin);
 		test_expect(test_on_eof == 1, "%s: CS_GOT_FIN reached", peer->name);
 		(void)test_flush_ack(&c);
@@ -349,7 +349,7 @@ static void check_unsent_write_keeps_window(const struct test_peer *peer)
 
 static void check_all(const struct test_peer *peer)
 {
-	uint32 const full = full_packet_of(peer);
+	uint32_t const full = full_packet_of(peer);
 	check_timer(peer);
 	check_doubling(peer);
 	check_drain(peer, DEFAULT_RCVBUF, 0, 1);

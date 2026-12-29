@@ -42,8 +42,8 @@ static void check_timeout_flush(int sack_tail)
 		test_now_ms += 20;
 		test_conn_ack(&c, test_seq_of(test_sent));
 	}
-	uint16 const prior_ack = test_seq_of(test_sent);
-	uint16 const oldest = (uint16)(prior_ack + 1);
+	uint16_t const prior_ack = test_seq_of(test_sent);
+	uint16_t const oldest = (uint16_t)(prior_ack + 1);
 	size_t const before = test_sent_count;
 	test_expect(utp_write(c.s, test_data, FLIGHT * DATA_SIZE) == FLIGHT * DATA_SIZE &&
 		test_sent_count == before + FLIGHT, "send a six-packet flight");
@@ -54,7 +54,7 @@ static void check_timeout_flush(int sack_tail)
 	test_expect(test_seq_of(test_sent) == oldest, "the timeout resends the oldest packet");
 	test_now_ms += 20;
 	test_conn_ack(&c, oldest);
-	test_expect(test_sent_count == before + FLIGHT + 4 && test_seq_of(test_sent) == (uint16)(oldest + 2),
+	test_expect(test_sent_count == before + FLIGHT + 4 && test_seq_of(test_sent) == (uint16_t)(oldest + 2),
 		"ACK flushes two retransmissions with %s tail", sack_tail ? "a selectively acknowledged" : "an outstanding");
 
 	utp_destroy(c.ctx);
@@ -111,16 +111,16 @@ enum { REPEAT_FLIGHT = 64 };
 // A flight of REPEAT_FLIGHT packets times out twice, with a selective ACK in between of the
 // farthest packet one reports on (32 bits). The SACK clears retransmit_count, so a probe goes before the second timeout too.
 // Returns the ACK before the flight; `sent_ms` is when the flight went out.
-static uint16 repeat_timeout(struct test_conn *c, uint64 *sent_ms)
+static uint16_t repeat_timeout(struct test_conn *c, uint64_t *sent_ms)
 {
-	uint16 const prior_ack = test_seq_of(test_sent);
-	uint16 const last = (uint16)(prior_ack + REPEAT_FLIGHT);
+	uint16_t const prior_ack = test_seq_of(test_sent);
+	uint16_t const last = (uint16_t)(prior_ack + REPEAT_FLIGHT);
 	*sent_ms = test_now_ms;
 	test_expect(utp_write(c->s, test_data, REPEAT_FLIGHT * DATA_SIZE) == REPEAT_FLIGHT * DATA_SIZE &&
 		test_seq_of(test_sent) == last, "repeat: send a %d-packet flight", REPEAT_FLIGHT);
 	probe_then_timeout(c->ctx);
 	test_now_ms += 20;
-	test_conn_sack(c, prior_ack, test_sack_bit(prior_ack, (uint16)(prior_ack + 33)));
+	test_conn_sack(c, prior_ack, test_sack_bit(prior_ack, (uint16_t)(prior_ack + 33)));
 	probe_then_timeout(c->ctx);
 	return prior_ack;
 }
@@ -131,10 +131,10 @@ static void check_repeat_timeout_keeps_ssthresh(void)
 {
 	enum { FLIGHT = REPEAT_FLIGHT };
 	struct test_conn c = open_grown(FLIGHT);
-	uint64 sent_ms;
-	uint16 const prior_ack = repeat_timeout(&c, &sent_ms);
-	uint16 const last = (uint16)(prior_ack + FLIGHT);
-	test_expect(test_seq_of(test_sent) == (uint16)(prior_ack + 1), "repeat: a second timeout resends the oldest packet");
+	uint64_t sent_ms;
+	uint16_t const prior_ack = repeat_timeout(&c, &sent_ms);
+	uint16_t const last = (uint16_t)(prior_ack + FLIGHT);
+	test_expect(test_seq_of(test_sent) == (uint16_t)(prior_ack + 1), "repeat: a second timeout resends the oldest packet");
 	test_now_ms += 20;
 	test_conn_ack(&c, last);
 
@@ -217,14 +217,14 @@ static void check_probe_resend_timeout_kept(void)
 {
 	struct test_conn c = lone_probe("kept");
 	expire(c.ctx, 1);
-	uint64 const unpadded_ms = test_now_ms;
-	uint32 const cuts = utp_get_stats(c.s)->loss_cuts;
+	uint64_t const unpadded_ms = test_now_ms;
+	uint32_t const cuts = utp_get_stats(c.s)->loss_cuts;
 	expire(c.ctx, 1);
 	test_expect(utp_get_stats(c.s)->loss_cuts == cuts + 1, "kept: the timeout cuts the window");
 	test_now_ms += 1;
 	c.peer_ack = c.probe;
 	struct test_pkt ack = test_conn_pkt(&c, TEST_ST_STATE, c.peer_seq);
-	ack.reply_micro = (uint32)((test_now_ms - unpadded_ms) * 1000);
+	ack.reply_micro = (uint32_t)((test_now_ms - unpadded_ms) * 1000);
 	test_receive_pkt(c.ctx, c.peer, &ack);
 	test_expect(utp_get_stats(c.s)->loss_cuts == cuts + 1, "kept: an ACK of the unpadded resend keeps the cut (%u cuts, %u before)",
 		utp_get_stats(c.s)->loss_cuts, cuts);
@@ -238,18 +238,18 @@ static void check_probe_resend_timeout_undone(void)
 {
 	struct test_conn c = lone_probe("undo");
 	expire(c.ctx, 1);
-	uint64 const unpadded_ms = test_now_ms;
-	uint32 const cuts = utp_get_stats(c.s)->loss_cuts;
+	uint64_t const unpadded_ms = test_now_ms;
+	uint32_t const cuts = utp_get_stats(c.s)->loss_cuts;
 	// Open the peer's window for the packet after the probe.
-	c.peer_ack = (uint16)(c.probe - 1);
+	c.peer_ack = (uint16_t)(c.probe - 1);
 	struct test_pkt wide = test_conn_pkt(&c, TEST_ST_STATE, c.peer_seq);
 	test_receive_pkt(c.ctx, c.peer, &wide);
 	size_t const before = test_sent_count;
 	(void)utp_write(c.s, test_data, DATA_SIZE);
-	test_expect(test_sent_count == before + 1 && test_seq_of(test_sent) == (uint16)(c.probe + 1),
+	test_expect(test_sent_count == before + 1 && test_seq_of(test_sent) == (uint16_t)(c.probe + 1),
 		"undo: the packet after the probe goes out");
 	test_now_ms += 20;
-	test_conn_sack(&c, c.peer_ack, test_sack_bit(c.peer_ack, (uint16)(c.probe + 1)));
+	test_conn_sack(&c, c.peer_ack, test_sack_bit(c.peer_ack, (uint16_t)(c.probe + 1)));
 	expire(c.ctx, 1);
 	test_expect(test_seq_of(test_sent) == c.probe && utp_get_stats(c.s)->loss_cuts == cuts,
 		"undo: the tail loss probe resends the probe, without a cut");
@@ -257,9 +257,9 @@ static void check_probe_resend_timeout_undone(void)
 	test_expect(test_seq_of(test_sent) == c.probe && utp_get_stats(c.s)->loss_cuts == cuts + 1,
 		"undo: the timeout resends the probe and cuts the window");
 	test_now_ms += 1;
-	c.peer_ack = (uint16)(c.probe + 1);
+	c.peer_ack = (uint16_t)(c.probe + 1);
 	struct test_pkt ack = test_conn_pkt(&c, TEST_ST_STATE, c.peer_seq);
-	ack.reply_micro = (uint32)((test_now_ms - unpadded_ms) * 1000);
+	ack.reply_micro = (uint32_t)((test_now_ms - unpadded_ms) * 1000);
 	test_receive_pkt(c.ctx, c.peer, &ack);
 	test_expect(utp_get_stats(c.s)->loss_cuts == cuts, "undo: an ACK of the unpadded resend takes the cut back (%u cuts, %u before)",
 		utp_get_stats(c.s)->loss_cuts, cuts);
@@ -272,7 +272,7 @@ static void check_probe_resend_timeout_undone(void)
 static void check_probe_timeout_in_closed_window(void)
 {
 	struct test_conn c = lone_probe("closed");
-	c.peer_ack = (uint16)(c.probe - 1);
+	c.peer_ack = (uint16_t)(c.probe - 1);
 	struct test_pkt closed = test_conn_pkt(&c, TEST_ST_STATE, c.peer_seq);
 	closed.window = 0;
 	test_receive_pkt(c.ctx, c.peer, &closed);
@@ -290,11 +290,11 @@ static void check_spurious_timeout_keeps_ssthresh(void)
 {
 	enum { FLIGHT = 16 };
 	struct test_conn c = open_grown(FLIGHT);
-	uint16 const first = (uint16)(test_seq_of(test_sent) + 1);
-	uint64 const sent_ms = test_now_ms;
+	uint16_t const first = (uint16_t)(test_seq_of(test_sent) + 1);
+	uint64_t const sent_ms = test_now_ms;
 	test_expect(utp_write(c.s, test_data, FLIGHT * DATA_SIZE) == FLIGHT * DATA_SIZE,
 		"spurious: send a 16-packet flight");
-	uint16 const last = test_seq_of(test_sent);
+	uint16_t const last = test_seq_of(test_sent);
 
 	size_t const before = test_sent_count;
 	probe_then_timeout(c.ctx);
@@ -305,7 +305,7 @@ static void check_spurious_timeout_keeps_ssthresh(void)
 	test_now_ms += 1;
 	c.peer_ack = last;
 	struct test_pkt ack = test_conn_pkt(&c, TEST_ST_STATE, c.peer_seq);
-	ack.reply_micro = (uint32)((test_now_ms - sent_ms) * 1000);
+	ack.reply_micro = (uint32_t)((test_now_ms - sent_ms) * 1000);
 	test_receive_pkt(c.ctx, c.peer, &ack);
 
 	// The undo restores the 16-packet window, and this ACK doubles it. With ssthresh still cut
@@ -326,7 +326,7 @@ static void check_spurious_timeout_keeps_ssthresh(void)
 
 // Write up to `packets`, and `rtt_ms` later ACK all that went out, the peer measuring a delay of
 // `delay_us`. Returns max_window after the ACK.
-static long ack_round(struct test_conn *c, size_t packets, uint64 rtt_ms, uint32 delay_us)
+static long ack_round(struct test_conn *c, size_t packets, uint64_t rtt_ms, uint32_t delay_us)
 {
 	(void)utp_write(c->s, test_data, packets * DATA_SIZE);
 	test_now_ms += rtt_ms;
@@ -345,7 +345,7 @@ enum { FILL = sizeof test_data / DATA_SIZE }; // packets in one test_data write
 static void check_delay_exit(void)
 {
 	for (int queued = 0; queued < 2; ++queued) {
-		uint32 const delay_us = queued ? 41000 : 21000;
+		uint32_t const delay_us = queued ? 41000 : 21000;
 		struct test_conn c = test_connected(&test_ipv4, UDP_MTU, 20, 1000);
 		for (int round = 0; round < 2; ++round)
 			(void)ack_round(&c, FILL, 20, 1000);
@@ -404,7 +404,7 @@ static void check_app_limited(void)
 // The peer acks a full flight in three parts, and the application writes nothing in between, as
 // when it reads a batch of ACKs before it writes. Each part is in flight at its ACK, so the window
 // still doubles over the round trip, also on a path whose round trip rounds to 0 ms.
-static void check_batched_acks(uint64 rtt_us)
+static void check_batched_acks(uint64_t rtt_us)
 {
 	struct test_conn c = test_connected(&test_ipv4, UDP_MTU, rtt_us / 1000, 1000);
 	long before = 0;
@@ -414,11 +414,11 @@ static void check_batched_acks(uint64 rtt_us)
 		test_conn_ack(&c, test_seq_of(test_sent));
 		before = test_max_window;
 	}
-	uint16 first;
+	uint16_t first;
 	size_t const n = test_conn_fill(&c, &first);
 	test_advance_us(rtt_us);
 	for (size_t part = 1; part <= 3; ++part)
-		test_conn_ack(&c, (uint16)(first + n * part / 3 - 1));
+		test_conn_ack(&c, (uint16_t)(first + n * part / 3 - 1));
 	test_expect(test_max_window >= 2 * before - DATA_SIZE,
 		"batched ACKs, %llu us round trip: %zu packets acked in 3 parts grow the window %ld to %ld",
 		(unsigned long long)rtt_us, n, before, test_max_window);
@@ -435,7 +435,7 @@ static void check_one_ack_doubles_at_most(void)
 	size_t const before = test_sent_count;
 	(void)utp_write(c.s, test_data, FILL * DATA_SIZE);
 	size_t const flight = test_sent_count - before;
-	uint16 const last = test_seq_of(test_sent);
+	uint16_t const last = test_seq_of(test_sent);
 	probe_then_timeout(c.ctx);
 	// A round trip after the resend, so no undo: the timeout stands. Slow start at most doubles
 	// the one packet; LEDBAT's MAX_CWND_INCREASE_BYTES_PER_RTT (3000 bytes) can add more, and
@@ -458,28 +458,28 @@ static void check_one_ack_doubles_at_most(void)
 static void check_repeat_timeout_not_undone(void)
 {
 	struct test_conn c = open_grown(REPEAT_FLIGHT);
-	uint64 sent_ms;
-	uint16 const oldest = (uint16)(repeat_timeout(&c, &sent_ms) + 1);
+	uint64_t sent_ms;
+	uint16_t const oldest = (uint16_t)(repeat_timeout(&c, &sent_ms) + 1);
 
 	size_t const before = test_sent_count;
 	test_now_ms += 1;
 	c.peer_ack = oldest;
 	struct test_pkt ack = test_conn_pkt(&c, TEST_ST_STATE, c.peer_seq);
-	ack.reply_micro = (uint32)((test_now_ms - sent_ms) * 1000);
+	ack.reply_micro = (uint32_t)((test_now_ms - sent_ms) * 1000);
 	test_receive_pkt(c.ctx, c.peer, &ack);
 	// An undo would count the packets the timeouts marked lost as in flight again: none resent.
-	test_expect(test_sent_count > before && test_seq_of(test_sent_nth(before)->head) == (uint16)(oldest + 1),
+	test_expect(test_sent_count > before && test_seq_of(test_sent_nth(before)->head) == (uint16_t)(oldest + 1),
 		"not undone: the ACK resends the next lost packets (sent %zu)", test_sent_count - before);
 	utp_destroy(c.ctx);
 }
 
 // Since `from`, packets of `type` sent, and how many of them ack less than `ack_nr`.
-static size_t sent_of_type(size_t from, int type, uint16 ack_nr, size_t *stale)
+static size_t sent_of_type(size_t from, int type, uint16_t ack_nr, size_t *stale)
 {
 	size_t n = 0;
 	*stale = 0;
 	for (size_t i = from; i < test_sent_count; i++) {
-		const byte *h = test_sent_nth(i)->head;
+		const uint8_t *h = test_sent_nth(i)->head;
 		if (test_type_of(h) != type) continue;
 		n++;
 		*stale += test_ack_of(h) != ack_nr;
@@ -497,14 +497,14 @@ static void check_later_timeout_cuts_again(void)
 	struct test_conn c = test_connected(&test_ipv6, 1232, 20, 1000);
 	for (int round = 0; round < ROUNDS; ++round)
 		(void)test_conn_round_trip(&c, 20, 1000);
-	uint16 first;
+	uint16_t first;
 	size_t const n = test_conn_fill(&c, &first);
 	probe_then_timeout(c.ctx);
 	test_now_ms += 20;
 	test_conn_ack(&c, first);
 	probe_then_timeout(c.ctx);
 	test_now_ms += 20;
-	test_conn_ack(&c, (uint16)(first + n - 1));
+	test_conn_ack(&c, (uint16_t)(first + n - 1));
 	long window = 0;
 	for (int round = 0; round < ROUNDS; ++round)
 		window = test_conn_round_trip(&c, 20, 1000);
@@ -515,7 +515,7 @@ static void check_later_timeout_cuts_again(void)
 
 // The peer's DATA acks the oldest packet of a timed-out flight. Returns how many packets went out
 // before it.
-static size_t receive_acking_data(struct test_conn *c, uint16 first, uint16 seq)
+static size_t receive_acking_data(struct test_conn *c, uint16_t first, uint16_t seq)
 {
 	size_t const before = test_sent_count;
 	test_now_ms += 20;
@@ -529,7 +529,7 @@ static size_t receive_acking_data(struct test_conn *c, uint16 first, uint16 seq)
 }
 
 // A flight that timed out; `first` is its oldest packet.
-static struct test_conn timed_out_flight(uint16 *first)
+static struct test_conn timed_out_flight(uint16_t *first)
 {
 	struct test_conn c = test_connected(&test_ipv4, UDP_MTU, 20, 1000);
 	test_conn_grow(&c, 2);
@@ -542,7 +542,7 @@ static struct test_conn timed_out_flight(uint16 *first)
 // a DATA packet's ack_nr would take a stale one as a loss.
 static void check_no_extra_state(void)
 {
-	uint16 first;
+	uint16_t first;
 	struct test_conn c = timed_out_flight(&first);
 	size_t stale;
 	size_t const before = receive_acking_data(&c, first, c.peer_seq);
@@ -559,16 +559,16 @@ static void check_oldest_resend_past_window(void)
 {
 	struct test_conn c = test_connected(&test_ipv4, UDP_MTU, 20, 1000);
 	test_conn_grow(&c, 3);
-	uint16 first;
+	uint16_t first;
 	(void)test_conn_fill(&c, &first);
 	test_peer_window = 0;
-	test_conn_sack(&c, (uint16)(first - 1), 0xE0); // holds first + 6 to + 8
+	test_conn_sack(&c, (uint16_t)(first - 1), 0xE0); // holds first + 6 to + 8
 	probe_then_timeout(c.ctx);
 	size_t const before = test_sent_count;
-	test_conn_sack(&c, (uint16)(first + 3), 0xEE); // and first + 10 to + 12
+	test_conn_sack(&c, (uint16_t)(first + 3), 0xEE); // and first + 10 to + 12
 	int oldest = 0;
 	for (size_t i = before; i < test_sent_count; i++)
-		oldest += test_seq_of(test_sent_nth(i)->head) == (uint16)(first + 4);
+		oldest += test_seq_of(test_sent_nth(i)->head) == (uint16_t)(first + 4);
 	test_expect(oldest == 1 && test_sent_count == before + 2,
 		"closed window: the oldest packet is resent %d times (%zu sent)", oldest, test_sent_count - before);
 	utp_destroy(c.ctx);
@@ -577,7 +577,7 @@ static void check_oldest_resend_past_window(void)
 // The peer's DATA past a gap, one packet of the peer's still missing: libutp holds it.
 static void receive_past_gap(struct test_conn *c)
 {
-	struct test_pkt later = test_conn_pkt(c, TEST_ST_DATA, (uint16)(c->peer_seq + 2));
+	struct test_pkt later = test_conn_pkt(c, TEST_ST_DATA, (uint16_t)(c->peer_seq + 2));
 	later.data = test_data;
 	later.len = 10;
 	test_receive_pkt(c->ctx, c->peer, &later);
@@ -587,7 +587,7 @@ static void receive_past_gap(struct test_conn *c)
 // The same with a packet of the peer's still missing: an ST_STATE still goes, for its selective ACK.
 static void check_state_for_sack(void)
 {
-	uint16 first;
+	uint16_t first;
 	struct test_conn c = timed_out_flight(&first);
 	receive_past_gap(&c);
 	size_t stale;
@@ -599,7 +599,7 @@ static void check_state_for_sack(void)
 
 static int writable_writes;
 
-static uint64 write_when_writable(utp_callback_arguments *a)
+static uint64_t write_when_writable(utp_callback_arguments *a)
 {
 	if (a->state == UTP_STATE_WRITABLE && utp_write(a->socket, test_data, DATA_SIZE) > 0)
 		writable_writes++;
@@ -612,7 +612,7 @@ static void check_writable_after_ack_nr(void)
 {
 	struct test_conn c = test_connected(&test_ipv4, UDP_MTU, 20, 1000);
 	test_conn_grow(&c, 2);
-	uint16 first;
+	uint16_t first;
 	(void)test_conn_fill(&c, &first);
 	utp_set_callback(c.ctx, UTP_ON_STATE_CHANGE, write_when_writable);
 	size_t stale;
@@ -629,9 +629,9 @@ static void check_sack_after_writable(void)
 {
 	struct test_conn c = test_connected(&test_ipv4, UDP_MTU, 20, 1000);
 	test_conn_grow(&c, 2);
-	uint16 first;
+	uint16_t first;
 	(void)test_conn_fill(&c, &first);
-	uint16 const last = test_seq_of(test_sent);
+	uint16_t const last = test_seq_of(test_sent);
 	utp_set_callback(c.ctx, UTP_ON_STATE_CHANGE, write_when_writable);
 	receive_past_gap(&c);
 	writable_writes = 0;
@@ -662,14 +662,14 @@ static void check_probe_keeps_ack(void)
 	test_conn_ack(&c, test_seq_of(test_sent));
 	// Fill the window with full packets, and queue one more that it has no room for.
 	(void)utp_write(c.s, test_data, (size_t)test_max_window / DATA_SIZE * DATA_SIZE);
-	uint16 const last = test_seq_of(test_sent);
+	uint16_t const last = test_seq_of(test_sent);
 	for (int i = 0; i < DATA_SIZE; i++) (void)utp_write(c.s, test_data, 1);
 	// The peer's DATA acks all but our last packet: the queued one goes out, as the probe.
 	test_now_ms += 20;
 	size_t const before = test_sent_count;
-	c.peer_ack = (uint16)(last - 1);
+	c.peer_ack = (uint16_t)(last - 1);
 	struct test_pkt p = test_conn_pkt(&c, TEST_ST_DATA, c.peer_seq);
-	p.data = (const byte *)"request";
+	p.data = (const uint8_t *)"request";
 	p.len = 7;
 	test_receive_pkt(c.ctx, c.peer, &p);
 	utp_issue_deferred_acks(c.ctx);
@@ -698,11 +698,11 @@ static void check_probe_leaves_carried_ack(int closing)
 	size_t probes = test_dontfrag_count;
 	test_expect(utp_write(c.s, test_data, full) == (ssize_t)full && test_dontfrag_count == probes + 1,
 		"probe leaves ACK: a probe is in flight");
-	uint16 const probe = test_seq_of(test_sent);
+	uint16_t const probe = test_seq_of(test_sent);
 
 	// The peer's DATA past a hole is held and schedules an ACK.
-	struct test_pkt p = test_conn_pkt(&c, TEST_ST_DATA, (uint16)(c.peer_seq + 1));
-	p.data = (const byte *)"held";
+	struct test_pkt p = test_conn_pkt(&c, TEST_ST_DATA, (uint16_t)(c.peer_seq + 1));
+	p.data = (const uint8_t *)"held";
 	p.len = 4;
 	test_receive_pkt(c.ctx, c.peer, &p);
 	size_t before = test_sent_count;
@@ -771,7 +771,7 @@ static void check_first_send_by_timeout(void)
 
 static long logged_cur_window = -1;
 
-static uint64 read_cur_window(utp_callback_arguments *a)
+static uint64_t read_cur_window(utp_callback_arguments *a)
 {
 	const char *window = strstr((const char *)a->buf, " cur_window:");
 	if (window != NULL) logged_cur_window = strtol(window + strlen(" cur_window:"), NULL, 10);
@@ -784,7 +784,7 @@ static void check_logged_cur_window(void)
 {
 	struct test_conn c = test_connected(&test_ipv4, UDP_MTU, 20, 1000);
 	test_conn_grow(&c, 3);
-	uint16 first;
+	uint16_t first;
 	size_t const n = test_conn_fill(&c, &first);
 	utp_set_callback(c.ctx, UTP_LOG, read_cur_window);
 	test_now_ms += 20;
@@ -839,7 +839,7 @@ static void check_raised_sndbuf(void)
 	test_expect(utp_setsockopt(c.s, UTP_SNDBUF, RAISED * DATA_SIZE) == 0,
 		"raised sndbuf: raise the socket's UTP_SNDBUF");
 
-	uint16 first;
+	uint16_t first;
 	for (size_t want = SNDBUF; want <= RAISED; want *= 2) {
 		size_t const now = test_conn_fill(&c, &first);
 		test_expect(now == want, "raised sndbuf: a flight of %zu packets (sent %zu)", want, now);
@@ -872,13 +872,13 @@ static void check_raised_sndbuf_after_delay(void)
 	// Rebuild to 24 packets (still in slow start below SNDBUF), then ACK that flight one packet
 	// at a time so slow start crosses and exits at SNDBUF on 1-packet ACKs.
 	test_conn_grow(&c, 3);
-	uint16 first;
+	uint16_t first;
 	size_t const n = test_conn_fill(&c, &first);
 	test_expect(n == 24, "delay at sndbuf: rebuilt flight of 24 packets below %d (sent %zu)",
 		SNDBUF, n);
 	test_now_ms += 20;
 	for (size_t i = 0; i < n; ++i)
-		test_conn_ack(&c, (uint16)(first + i));
+		test_conn_ack(&c, (uint16_t)(first + i));
 
 	// One brief idle decay drops max_window to 2/3 of SNDBUF without restarting slow start;
 	// because slow start exited at SNDBUF, the next round grows linearly, not back to SNDBUF.
@@ -952,7 +952,7 @@ static void check_lowered_sndbuf_keeps_slow_start(void)
 	struct test_conn c = open_grown(FLIGHT);
 	test_expect(utp_write(c.s, test_data, FLIGHT * DATA_SIZE) == FLIGHT * DATA_SIZE,
 		"lowered sndbuf: send %d packets", FLIGHT);
-	uint16 const last = test_seq_of(test_sent);
+	uint16_t const last = test_seq_of(test_sent);
 	probe_then_timeout(c.ctx);
 	test_now_ms += 20;
 	test_conn_ack(&c, last);
@@ -965,7 +965,7 @@ static void check_lowered_sndbuf_keeps_slow_start(void)
 	test_expect(utp_setsockopt(c.s, UTP_SNDBUF, FLIGHT * DATA_SIZE) == 0,
 		"lowered sndbuf: raise UTP_SNDBUF back");
 
-	uint16 first;
+	uint16_t first;
 	size_t const capped = test_conn_fill(&c, &first);
 	test_expect(capped == LOWERED, "lowered sndbuf: flight at lowered cap is %d (sent %zu)",
 		LOWERED, capped);
@@ -999,7 +999,7 @@ static void check_idle_at_sndbuf(void)
 		expected, after_burst);
 
 	// Full flights double back to SNDBUF in two round trips (14 -> 28 -> 32 packets).
-	uint16 first;
+	uint16_t first;
 	size_t const first_full = test_conn_fill(&c, &first);
 	test_now_ms += 20;
 	test_conn_ack(&c, test_seq_of(test_sent));
@@ -1029,7 +1029,7 @@ int main(void)
 
 	// Leave a full third packet queued behind two in flight. The peer's
 	// window admits each partial write, but lacks one byte for the packet.
-	uint16 const last_ack = test_seq_of(test_sent);
+	uint16_t const last_ack = test_seq_of(test_sent);
 	c.peer_ack = last_ack;
 	struct test_pkt narrow = test_conn_pkt(&c, TEST_ST_STATE, c.peer_seq);
 	narrow.window = 3 * DATA_SIZE - 1;
@@ -1043,7 +1043,7 @@ int main(void)
 
 	test_conn_ack(&c, last_ack);
 	test_expect(test_sent_count == before + 3 && test_sent_len == UDP_MTU &&
-		test_seq_of(test_sent) == (uint16)(last_ack + 3),
+		test_seq_of(test_sent) == (uint16_t)(last_ack + 3),
 		"reopening the receive window flushes queued work without a new ACK");
 
 	utp_destroy(c.ctx);

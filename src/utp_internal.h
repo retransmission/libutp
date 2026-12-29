@@ -33,6 +33,7 @@
 #include <vector>
 
 #include "utp.h"
+#include "internal_types.h"
 #include "utp_callbacks.h"
 #include "utp_templates.h"
 #include "utp_packedsockaddr.h"

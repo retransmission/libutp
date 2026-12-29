@@ -10,7 +10,11 @@
 
 static size_t read_buffered;
 
-static uint64 on_get_read_buffer_size(utp_callback_arguments *a) { (void)a; return read_buffered; }
+static uint64_t on_get_read_buffer_size(utp_callback_arguments *a)
+{
+	(void)a;
+	return read_buffered;
+}
 
 // The SYN: random connection id and seq_nr (BEP 29 starts seq_nr at 1; libutp
 // draws it), the clock, no timestamp difference yet, and the receive window.
@@ -44,30 +48,30 @@ enum {
 	SYN_ACK_SEQ = 0x7000,
 };
 
-static uint64 accept_socket_us = 5000000;
+static uint64_t accept_socket_us = 5000000;
 static const struct test_peer *accept_peer;
 
-static uint64 on_accept_socket_us(utp_callback_arguments *a)
+static uint64_t on_accept_socket_us(utp_callback_arguments *a)
 {
-	const uint64 *now = a->socket ? utp_get_userdata(a->socket) : NULL;
+	const uint64_t *now = a->socket ? utp_get_userdata(a->socket) : NULL;
 	test_expect(now != NULL, "syn ack custom clock: UTP_GET_MICROSECONDS sees socket userdata");
 	return now ? *now : 0;
 }
 
-static uint64 on_accept_set_userdata(utp_callback_arguments *a)
+static uint64_t on_accept_set_userdata(utp_callback_arguments *a)
 {
 	utp_set_userdata(a->socket, &accept_socket_us);
 	return 0;
 }
 
-static uint64 on_accept_install_clock(utp_callback_arguments *a)
+static uint64_t on_accept_install_clock(utp_callback_arguments *a)
 {
 	utp_set_userdata(a->socket, &accept_socket_us);
 	utp_set_callback(a->context, UTP_GET_MICROSECONDS, on_accept_socket_us);
 	return 0;
 }
 
-static uint64 on_accept_reset_same_clock(utp_callback_arguments *a)
+static uint64_t on_accept_reset_same_clock(utp_callback_arguments *a)
 {
 	accept_socket_us = 1000000;
 	utp_set_userdata(a->socket, &accept_socket_us);
@@ -75,29 +79,29 @@ static uint64 on_accept_reset_same_clock(utp_callback_arguments *a)
 	return 0;
 }
 
-static uint64 on_accept_receive_data(utp_callback_arguments *a)
+static uint64_t on_accept_receive_data(utp_callback_arguments *a)
 {
 	utp_set_userdata(a->socket, &accept_socket_us);
 	// Out-of-order DATA (past a hole at SYN_SEQ + 1) on the peer's send id (SYN_ID + 1),
 	// acking before the SYN-ACK's seq_nr so the SYN-ACK stays the only packet sent.
 	struct test_pkt data = test_pkt(TEST_ST_DATA, SYN_ID + 1, SYN_SEQ + 2, SYN_ACK_SEQ - 1);
-	data.tv_usec = (uint32)(accept_socket_us - 4000);
+	data.tv_usec = (uint32_t)(accept_socket_us - 4000);
 	data.data = test_data;
 	data.len = 5;
 	test_receive_pkt(a->context, accept_peer, &data);
 	return 0;
 }
 
-static uint64 on_accept_receive_syn(utp_callback_arguments *a)
+static uint64_t on_accept_receive_syn(utp_callback_arguments *a)
 {
 	utp_set_userdata(a->socket, &accept_socket_us);
 	struct test_pkt syn = test_pkt(TEST_ST_SYN, SYN_ID, SYN_SEQ, 0);
-	syn.tv_usec = (uint32)(accept_socket_us - 3000);
+	syn.tv_usec = (uint32_t)(accept_socket_us - 3000);
 	test_receive_pkt(a->context, accept_peer, &syn);
 	return 0;
 }
 
-static uint64 on_accept_clear_held(utp_callback_arguments *a)
+static uint64_t on_accept_clear_held(utp_callback_arguments *a)
 {
 	utp_set_userdata(a->socket, &accept_socket_us);
 	utp_context_clear_time(a->context);
@@ -111,8 +115,8 @@ static void check_syn_ack(const struct test_peer *peer)
 {
 	static const struct {
 		const char *what;
-		uint64 now_us, received_us;
-		uint32 syn_usec, want_diff;
+		uint64_t now_us, received_us;
+		uint32_t syn_usec, want_diff;
 	} cases[] = {
 		{ "7 ms delay", 1000000, 0, 993000, 7000 },
 		{ "0 timestamp", 1000000, 0, 0, 0 },
@@ -130,15 +134,15 @@ static void check_syn_ack(const struct test_peer *peer)
 		syn.tv_usec = cases[i].syn_usec;
 		test_receive_pkt(ctx, peer, &syn);
 		test_expect(test_sent_count == 1 && test_type_of(test_sent) == TEST_ST_STATE
-			&& test_be32(test_sent + 4) == (uint32)cases[i].now_us
+			&& test_be32(test_sent + 4) == (uint32_t)cases[i].now_us
 			&& test_be32(test_sent + 8) == cases[i].want_diff,
 			"syn ack %s: %s: tv_usec %u, diff %u (want %u, %u)", peer->name, cases[i].what,
 			(unsigned)test_be32(test_sent + 4), (unsigned)test_be32(test_sent + 8),
-			(unsigned)(uint32)cases[i].now_us, (unsigned)cases[i].want_diff);
+			(unsigned)(uint32_t)cases[i].now_us, (unsigned)cases[i].want_diff);
 
 		if (i == 0) {
 			test_now_ms += 1000;
-			syn.tv_usec = (uint32)(test_now_ms * 1000 - 9000);
+			syn.tv_usec = (uint32_t)(test_now_ms * 1000 - 9000);
 			test_receive_pkt(ctx, peer, &syn);
 			test_expect(test_sent_count == 2 && test_be32(test_sent + 8) == 9000,
 				"syn ack %s: resent SYN: timestamp difference 9000 us (%u)", peer->name,
@@ -147,10 +151,10 @@ static void check_syn_ack(const struct test_peer *peer)
 			// A resent SYN with received_us uses received_us while stamping with the clock.
 			test_now_ms += 1000;
 			test_received_us = test_now_ms * 1000 - 5000;
-			syn.tv_usec = (uint32)(test_received_us - 6000);
+			syn.tv_usec = (uint32_t)(test_received_us - 6000);
 			test_receive_pkt(ctx, peer, &syn);
 			test_expect(test_sent_count == 3
-				&& test_be32(test_sent + 4) == (uint32)(test_now_ms * 1000)
+				&& test_be32(test_sent + 4) == (uint32_t)(test_now_ms * 1000)
 				&& test_be32(test_sent + 8) == 6000,
 				"syn ack %s: resent SYN received_us: tv_usec %u, diff %u", peer->name,
 				(unsigned)test_be32(test_sent + 4), (unsigned)test_be32(test_sent + 8));
@@ -176,10 +180,10 @@ static void check_syn_ack_accept_clock(const struct test_peer *peer)
 	static const struct {
 		const char *what;
 		int default_clock;
-		uint64 received_us;
+		uint64_t received_us;
 		utp_callback_t *on_accept;
 		size_t want_sent;
-		uint32 syn_usec, want_diff;
+		uint32_t syn_usec, want_diff;
 	} cases[] = {
 		{ "per-socket clock", 0, 0, on_accept_set_userdata, 1, 5000000 - 7000, 7000 },
 		{ "DATA in accept", 0, 0, on_accept_receive_data, 1, 5000000 - 7000, 4000 },
@@ -208,7 +212,7 @@ static void check_syn_ack_accept_clock(const struct test_peer *peer)
 		syn.tv_usec = cases[i].syn_usec;
 		test_receive_pkt(ctx, peer, &syn);
 		test_expect(test_sent_count == cases[i].want_sent
-			&& test_be32(test_sent + 4) == (uint32)accept_socket_us
+			&& test_be32(test_sent + 4) == (uint32_t)accept_socket_us
 			&& test_be32(test_sent + 8) == cases[i].want_diff,
 			"syn ack accept clock %s: %s: sent %zu, tv_usec %u, diff %u", peer->name,
 			cases[i].what, test_sent_count, (unsigned)test_be32(test_sent + 4),
@@ -221,7 +225,7 @@ static void check_syn_ack_accept_clock(const struct test_peer *peer)
 	static const struct {
 		const char *what;
 		utp_callback_t *on_accept;
-		uint32 syn_usec;
+		uint32_t syn_usec;
 	} held_cases[] = {
 		{ "held time cleared in accept", on_accept_clear_held, 5000000 - 7000 },
 		{ "same-pointer clock reset with held time", on_accept_reset_same_clock, 1000000 - 7000 },
@@ -237,7 +241,7 @@ static void check_syn_ack_accept_clock(const struct test_peer *peer)
 		syn.tv_usec = held_cases[i].syn_usec;
 		test_receive_pkt(ctx, peer, &syn);
 		test_expect(test_sent_count == 1
-			&& test_be32(test_sent + 4) == (uint32)accept_socket_us
+			&& test_be32(test_sent + 4) == (uint32_t)accept_socket_us
 			&& test_be32(test_sent + 8) == 7000,
 			"syn ack accept clock %s: %s: tv_usec %u, diff %u", peer->name, held_cases[i].what,
 			(unsigned)test_be32(test_sent + 4), (unsigned)test_be32(test_sent + 8));
@@ -253,20 +257,20 @@ static void check_data(const struct test_peer *peer)
 	struct test_conn c = test_connected(peer, 1452, 0, 0x1001);
 	struct test_pkt p = test_conn_pkt(&c, TEST_ST_STATE, c.peer_seq);
 	p.ack_nr = test_seq_of(c.syn);
-	p.tv_usec = (uint32)(test_now_ms * 1000 - 7000); // the packet took 7 ms on the peer's clock
+	p.tv_usec = (uint32_t)(test_now_ms * 1000 - 7000); // the packet took 7 ms on the peer's clock
 	test_receive_pkt(c.ctx, c.peer, &p);
 	test_now_ms += 5;
 	(void)utp_write(c.s, test_data, 100);
 	test_expect(test_type_of(test_sent) == TEST_ST_DATA && (test_sent[0] & 15) == 1,
 		"data %s: type DATA, version 1 (0x%02x)", peer->name, test_sent[0]);
-	test_expect(test_conn_id_of(test_sent) == (uint16)(c.conn_id + 1), "data %s: connection id is the send id",
+	test_expect(test_conn_id_of(test_sent) == (uint16_t)(c.conn_id + 1), "data %s: connection id is the send id",
 		peer->name);
-	test_expect(test_seq_of(test_sent) == (uint16)(test_seq_of(c.syn) + 1), "data %s: seq_nr follows the SYN's",
+	test_expect(test_seq_of(test_sent) == (uint16_t)(test_seq_of(c.syn) + 1), "data %s: seq_nr follows the SYN's",
 		peer->name);
 	// the SYN-ACK's seq_nr is the peer's next one, so nothing is acked yet
-	test_expect(test_ack_of(test_sent) == (uint16)(c.peer_seq - 1), "data %s: ack_nr %u (want %u)", peer->name,
-		test_ack_of(test_sent), (uint16)(c.peer_seq - 1));
-	test_expect(test_be32(test_sent + 4) == (uint32)(test_now_ms * 1000), "data %s: timestamp", peer->name);
+	test_expect(test_ack_of(test_sent) == (uint16_t)(c.peer_seq - 1), "data %s: ack_nr %u (want %u)", peer->name,
+		test_ack_of(test_sent), (uint16_t)(c.peer_seq - 1));
+	test_expect(test_be32(test_sent + 4) == (uint32_t)(test_now_ms * 1000), "data %s: timestamp", peer->name);
 	test_expect(test_be32(test_sent + 8) == 7000, "data %s: timestamp difference 7000 us (%u)", peer->name,
 		(unsigned)test_be32(test_sent + 8));
 	test_expect(test_sent_len == TEST_HEADER + 100, "data %s: header and payload (%zu bytes)", peer->name,
@@ -278,7 +282,7 @@ static void check_data(const struct test_peer *peer)
 // not read yet.
 static void check_window(const struct test_peer *peer)
 {
-	static const struct { size_t buffered; uint32 window; } cases[] = {
+	static const struct { size_t buffered; uint32_t window; } cases[] = {
 		{ 0, 50000 }, { 20000, 30000 }, { 50000, 0 }, { 60000, 0 },
 	};
 	for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
@@ -298,7 +302,7 @@ static void check_window(const struct test_peer *peer)
 // answered. A SYN whose chain is whole opens a connection.
 static void check_syn_extensions(const struct test_peer *peer)
 {
-	static const struct { const char *what; byte ext; byte chain[16]; size_t len; } cases[] = {
+	static const struct { const char *what; uint8_t ext; uint8_t chain[16]; size_t len; } cases[] = {
 		{ "extension bits", 2, { 0, 8 }, 10 },
 		{ "extension bits, then an unknown extension", 2, { 255, 8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2 }, 14 },
 		{ "a selective ACK that is not there", 1, { 0 }, 0 },
@@ -312,7 +316,7 @@ static void check_syn_extensions(const struct test_peer *peer)
 	for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
 		utp_context *ctx = test_context(1452);
 		test_track(ctx);
-		byte pkt[TEST_HEADER + sizeof cases[0].chain] = { TEST_ST_SYN << 4 | 1, 0, 0x20, 0x00 };
+		uint8_t pkt[TEST_HEADER + sizeof cases[0].chain] = { TEST_ST_SYN << 4 | 1, 0, 0x20, 0x00 };
 		pkt[17] = 1; // seq_nr 1
 		pkt[1] = cases[i].ext;
 		memcpy(pkt + TEST_HEADER, cases[i].chain, cases[i].len);
@@ -338,7 +342,7 @@ static void check_syn_extensions(const struct test_peer *peer)
 // A SYN that is malformed in one way is not taken for uTP and opens nothing.
 static void check_malformed(const struct test_peer *peer)
 {
-	static const struct { const char *what; size_t at; byte value; size_t len; } cases[] = {
+	static const struct { const char *what; size_t at; uint8_t value; size_t len; } cases[] = {
 		{ "a valid SYN", 0, TEST_ST_SYN << 4 | 1, TEST_HEADER },
 		{ "shorter than a header", 0, TEST_ST_SYN << 4 | 1, TEST_HEADER - 1 },
 		{ "version 0", 0, TEST_ST_SYN << 4, TEST_HEADER },
@@ -350,7 +354,7 @@ static void check_malformed(const struct test_peer *peer)
 	for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
 		utp_context *ctx = test_context(1452);
 		test_track(ctx);
-		byte pkt[TEST_HEADER] = { TEST_ST_SYN << 4 | 1, 0, 0x20, 0x00 };
+		uint8_t pkt[TEST_HEADER] = { TEST_ST_SYN << 4 | 1, 0, 0x20, 0x00 };
 		pkt[17] = 1; // seq_nr 1
 		pkt[cases[i].at] = cases[i].value;
 		int const valid = i == 0;
@@ -393,12 +397,12 @@ static void check_unknown_extension(const struct test_peer *peer)
 		memcpy(c.syn, test_sent, sizeof c.syn);
 		c.conn_id = 0x2001;
 		c.peer_seq = 1001;
-		c.peer_ack = (uint16)(test_seq_of(c.syn) - 1);
+		c.peer_ack = (uint16_t)(test_seq_of(c.syn) - 1);
 
 		p = test_conn_pkt(&c, TEST_ST_DATA, 1001);
 		p.ext = ext;
 		p.sack_len = 4;
-		p.data = (const byte *)"ab";
+		p.data = (const uint8_t *)"ab";
 		p.len = 2;
 		test_receive_pkt(c.ctx, c.peer, &p);
 		test_expect(test_read_len == 2 && memcmp(test_read, "ab", 2) == 0,
@@ -407,7 +411,7 @@ static void check_unknown_extension(const struct test_peer *peer)
 
 		p.seq_nr = 1002;
 		p.sack_len = 0;
-		p.data = (const byte *)"cd";
+		p.data = (const uint8_t *)"cd";
 		test_receive_pkt(c.ctx, c.peer, &p);
 		test_expect(test_read_len == 4 && memcmp(test_read, "abcd", 4) == 0,
 			"unknown extension %s: DATA with type %d first is read (%zu bytes)", peer->name, ext,
@@ -431,16 +435,16 @@ static void check_unknown_extension(const struct test_peer *peer)
 			peer->name, ext, test_sent_count - before);
 
 		test_conn_grow(&c, 2);
-		uint16 first;
+		uint16_t first;
 		size_t const flight = test_conn_fill(&c, &first);
-		uint16 const ack = (uint16)(first - 1);
-		byte sack_pkt[TEST_HEADER + 6 + 6] = {
-			TEST_ST_STATE << 4 | 1, (byte)ext,
-			(byte)(c.conn_id >> 8), (byte)c.conn_id,
+		uint16_t const ack = (uint16_t)(first - 1);
+		uint8_t sack_pkt[TEST_HEADER + 6 + 6] = {
+			TEST_ST_STATE << 4 | 1, (uint8_t)ext,
+			(uint8_t)(c.conn_id >> 8), (uint8_t)c.conn_id,
 			0, 0, 0, 0, 0, 0, 0, 0,
 			0, 0x10, 0, 0,
-			(byte)(c.peer_seq >> 8), (byte)c.peer_seq,
-			(byte)(ack >> 8), (byte)ack,
+			(uint8_t)(c.peer_seq >> 8), (uint8_t)c.peer_seq,
+			(uint8_t)(ack >> 8), (uint8_t)ack,
 			1, 4, 0xff, 0xff, 0xff, 0xff,
 			0, 4, 0x07, 0, 0, 0,
 		};
@@ -496,7 +500,7 @@ static void check_reset_unknown(const struct test_peer *peer)
 	test_receive_pkt(ctx, peer, &p);
 	test_expect(test_sent_count == 3, "unknown %s: answered again once 10 s have passed", peer->name);
 
-	byte truncated[TEST_HEADER] = { TEST_ST_DATA << 4 | 1, 3, 0x43, 0x21 };
+	uint8_t truncated[TEST_HEADER] = { TEST_ST_DATA << 4 | 1, 3, 0x43, 0x21 };
 	truncated[17] = 1;
 	int const taken = utp_process_udp(ctx, truncated, sizeof truncated,
 		(const struct sockaddr *)&peer->ss, peer->len);

@@ -27,7 +27,7 @@ static void check_growth(const struct test_peer *peer, int slow_start)
 		"%s %s: max_window grows to twice the peer's window, now %ld",
 		what, peer->name, test_max_window);
 
-	uint16 first;
+	uint16_t first;
 	(void)test_conn_fill(&c, &first);
 	test_now_ms += RTT_MS;
 	test_conn_sack_lost(&c, first);
@@ -49,11 +49,11 @@ static void check_one_ack(const struct test_peer *peer)
 {
 	struct test_conn c = test_connected(peer, MTU, RTT_MS, SYN_SEQ);
 	for (int i = 0; i < 100; ++i) {
-		uint16 first;
+		uint16_t first;
 		size_t const packets = test_conn_fill(&c, &first);
-		uint16 const last = test_seq_of(test_sent);
+		uint16_t const last = test_seq_of(test_sent);
 		test_now_ms += RTT_MS;
-		test_peer_window = PEER_WINDOW - (uint32)packets * (MTU - TEST_HEADER);
+		test_peer_window = PEER_WINDOW - (uint32_t)packets * (MTU - TEST_HEADER);
 		test_conn_ack(&c, last);
 		test_peer_window = PEER_WINDOW;
 		test_conn_ack(&c, last);
@@ -73,12 +73,12 @@ static void check_shrink(const struct test_peer *peer)
 	long const before = test_max_window;
 	test_expect(before > 2 * PEER_WINDOW, "shrink %s: max_window starts at %ld", peer->name, before);
 
-	uint16 first;
+	uint16_t first;
 	(void)test_conn_fill(&c, &first);
-	uint16 const end = (uint16)(test_seq_of(test_sent) + 1);
+	uint16_t const end = (uint16_t)(test_seq_of(test_sent) + 1);
 	test_now_ms += RTT_MS;
 	test_peer_window = PEER_WINDOW;
-	for (uint16 seq = first; seq != end; ++seq)
+	for (uint16_t seq = first; seq != end; ++seq)
 		test_conn_ack(&c, seq);
 	test_expect(test_max_window <= before + MTU, "shrink %s: max_window stays near %ld, now %ld",
 		peer->name, before, test_max_window);

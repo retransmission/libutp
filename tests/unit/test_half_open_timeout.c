@@ -8,9 +8,9 @@
 enum { ID = 0x2000, SYN_SEQ = 300, TIMEOUT_MS = 30000 };
 
 // utp_check_timeouts() every 100 ms for `ms` ms
-static void idle(utp_context *ctx, uint64 ms)
+static void idle(utp_context *ctx, uint64_t ms)
 {
-	for (uint64 const end = test_now_ms + ms; test_now_ms < end;) {
+	for (uint64_t const end = test_now_ms + ms; test_now_ms < end;) {
 		test_now_ms += 100;
 		utp_check_timeouts(ctx);
 	}
@@ -36,7 +36,7 @@ static void check_timeout(const struct test_peer *peer)
 	utp_destroy(c.ctx);
 }
 
-static uint64 close_on_error(utp_callback_arguments *a)
+static uint64_t close_on_error(utp_callback_arguments *a)
 {
 	test_error = a->error_code;
 	utp_close(a->socket);

@@ -30,7 +30,7 @@ int main(void)
 	utp_context_set_option(ctx, UTP_LOG_DEBUG, 1);
 	test_log_hook = on_line;
 	test_connect(ctx, &test_ipv4);
-	test_receive(ctx, &test_ipv4, (const byte *)"x", 1);
+	test_receive(ctx, &test_ipv4, (const uint8_t *)"x", 1);
 	test_expect(mtu_lines > 0, "an MTU line was logged");
 	test_expect(normal_lines > 0, "a UTP_Connect line was logged");
 #if UTP_DEBUG_LOGGING

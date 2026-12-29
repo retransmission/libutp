@@ -21,12 +21,12 @@ static void check_short_probe_window(const struct test_peer *peer)
 	// max_window past test_peer_window while one packet stays in flight.
 	test_expect(utp_write(c.s, test_data, 3 * full) == (ssize_t)(3 * full),
 		"%s: write three packets", peer->name);
-	uint16 const last = test_seq_of(test_sent);
+	uint16_t const last = test_seq_of(test_sent);
 	test_expect(test_dontfrag_count == 0, "%s: no probe sent yet (%zu)", peer->name,
 		test_dontfrag_count);
-	test_peer_window = (uint32)(3 * full + UDP_MTU - TEST_HEADER + (full - SHORT_WRITE) / 2);
+	test_peer_window = (uint32_t)(3 * full + UDP_MTU - TEST_HEADER + (full - SHORT_WRITE) / 2);
 	test_now_ms += 10;
-	test_conn_ack(&c, (uint16)(last - 1));
+	test_conn_ack(&c, (uint16_t)(last - 1));
 
 	ssize_t const written = utp_write(c.s, test_data, SHORT_WRITE);
 	test_expect(written == SHORT_WRITE && test_dontfrag_count == 1 && test_dontfrag_len == UDP_MTU,
@@ -46,7 +46,7 @@ static void check_small_gap_short_piece(const struct test_peer *peer)
 	struct test_conn c = test_connected(peer, floor + BISECT_GAP, 10, 1000);
 	test_expect(utp_write(c.s, test_data, 5) == 5, "%s: small gap write 5 bytes", peer->name);
 	// Between bisected target (full + 8) and minimum probe (full + TEST_PROBE_PADDING_MIN)
-	test_peer_window = (uint32)(full + TEST_PROBE_PADDING_MIN - 2);
+	test_peer_window = (uint32_t)(full + TEST_PROBE_PADDING_MIN - 2);
 	test_conn_ack(&c, c.peer_ack);
 
 	ssize_t const written = utp_write(c.s, test_data, SHORT_WRITE);
@@ -65,7 +65,7 @@ static void check_lone_probe_writable(const struct test_peer *peer)
 	struct test_conn c = test_connected(peer, UDP_MTU, 100, 1000);
 	test_expect(utp_write(c.s, test_data, full) == (ssize_t)full, "%s: lone probe write one",
 		peer->name);
-	uint16 const last = test_seq_of(test_sent);
+	uint16_t const last = test_seq_of(test_sent);
 	test_expect(test_dontfrag_count == 0, "%s: lone probe not sent on first packet (%zu)",
 		peer->name, test_dontfrag_count);
 	test_peer_window = UDP_MTU;
@@ -77,8 +77,8 @@ static void check_lone_probe_writable(const struct test_peer *peer)
 
 	// Two timeout ticks verify both the initial limit and the limit left by the first tick.
 	utp_socket_stats const *st = utp_get_stats(c.s);
-	uint32 const app_before = st->app_limited_ms;
-	uint32 const cwnd_before = st->cwnd_limited_ms;
+	uint32_t const app_before = st->app_limited_ms;
+	uint32_t const cwnd_before = st->cwnd_limited_ms;
 	for (int i = 0; i < 2; i++) {
 		test_now_ms += 100;
 		utp_check_timeouts(c.ctx);
