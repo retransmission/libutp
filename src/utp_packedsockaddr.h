@@ -33,7 +33,7 @@ union PeerSockAddr {
 	sockaddr_in6 sin6;
 };
 
-struct PACKED_ATTRIBUTE PackedSockAddr {
+struct PackedSockAddr {
 	// The values are always stored here in network byte order
 	union {
 		byte _in6[16];		// IPv6

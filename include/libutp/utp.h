@@ -27,7 +27,6 @@
 extern "C" {
 #endif
 
-#include <stdarg.h>
 #include "utp_types.h"
 
 // Marks the public API, which is all that a Windows DLL of libutp exports. CMake defines

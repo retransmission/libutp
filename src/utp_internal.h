@@ -72,7 +72,7 @@ enum bandwidth_type_t {
 	#endif
 #endif
 
-struct PACKED_ATTRIBUTE RST_Info {
+struct RST_Info {
 	RST_Info() = default;
 
 	RST_Info(PackedSockAddr _addr, uint32 _connid, uint16 _ack_nr, uint64 _timestamp)

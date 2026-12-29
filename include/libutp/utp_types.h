@@ -25,17 +25,6 @@
 
 #include <inttypes.h>
 
-// Allow libutp consumers or prerequisites to override PACKED_ATTRIBUTE
-#ifndef PACKED_ATTRIBUTE
-#if defined BROKEN_GCC_STRUCTURE_PACKING && defined __GNUC__
-	// Used for gcc tool chains accepting but not supporting pragma pack
-	// See http://gcc.gnu.org/onlinedocs/gcc/Type-Attributes.html
-	#define PACKED_ATTRIBUTE __attribute__((__packed__))
-#else
-	#define PACKED_ATTRIBUTE
-#endif // defined BROKEN_GCC_STRUCTURE_PACKING && defined __GNUC__
-#endif // ndef PACKED_ATTRIBUTE
-
 #ifdef __GNUC__
 	#define ALIGNED_ATTRIBUTE(x)  __attribute__((aligned (x)))
 #else
@@ -45,27 +34,16 @@
 // hash.cpp needs socket definitions, which is why this networking specific
 // code is inclued in utypes.h
 #ifdef WIN32
-	#undef _CRT_SECURE_NO_DEPRECATE
-	#define _CRT_SECURE_NO_DEPRECATE
 	#undef WIN32_LEAN_AND_MEAN
 	#define WIN32_LEAN_AND_MEAN
 	#include <windows.h>
 	#include <winsock2.h>
 	#include <ws2tcpip.h>
-	#define IP_OPT_DONTFRAG IP_DONTFRAGMENT
 #else
 	#include <netinet/in.h>
 	#include <arpa/inet.h>
 	#include <unistd.h>
 	#include <sys/socket.h>
-
-	#ifdef IP_DONTFRAG
-		#define IP_OPT_DONTFRAG IP_DONTFRAG
-	#elif defined IP_DONTFRAGMENT
-		#define IP_OPT_DONTFRAG IP_DONTFRAGMENT
-	#else
-		//#warning "I don't know how to set DF bit on this system"
-	#endif
 #endif
 
 #ifdef _MSC_VER
@@ -92,20 +70,8 @@ typedef signed int int32;
 typedef uint64_t uint64;
 typedef int64_t int64;
 
-/* compile-time assert */
-#ifndef CASSERT
-#define CASSERT( exp, name ) typedef int is_not_##name [ (exp ) ? 1 : -1 ];
-#endif
-
-CASSERT(8 == sizeof(uint64), sizeof_uint64_is_8)
-CASSERT(8 == sizeof(int64), sizeof_int64_is_8)
-
 // always ANSI
 typedef const char * cstr;
 typedef char * str;
-
-#ifndef __cplusplus
-#include <stdbool.h>
-#endif
 
 #endif //__UTP_TYPES_H__

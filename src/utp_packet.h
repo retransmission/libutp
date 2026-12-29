@@ -81,7 +81,7 @@ static inline int size_bucket(size_t len)
 	return PACKET_SIZE_HUGE_BUCKET;
 }
 
-struct PACKED_ATTRIBUTE PacketFormatV1 {
+struct PacketFormatV1 {
 	// packet_type (4 high bits)
 	// protocol version (4 low bits)
 	byte ver_type;
@@ -122,7 +122,7 @@ static const byte UTP_EXT_PADDING = 255;
 static constexpr size_t SACK_MAX_BYTES = 252;
 static_assert(SACK_MAX_BYTES % 4 == 0 && SACK_MAX_BYTES <= 255, "a multiple of 4 that fits the length byte");
 
-struct PACKED_ATTRIBUTE PacketFormatAckV1 {
+struct PacketFormatAckV1 {
 	PacketFormatV1 pf;
 	byte ext_next;
 	byte ext_len;
