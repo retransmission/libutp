@@ -356,7 +356,8 @@ struct UTPSocket {
 	// The part of a byte that apply_ccontrol() has yet to add to max_window, in [0, 1).
 	// Never reset: a stale remainder is worth less than a byte.
 	double window_fraction;
-	uint64 slower_path_ms;
+	// Timestamp of the last high-delay ACK while slower_path == SLOWER_PATH_MAYBE, in us.
+	uint64 slower_path_last_us;
 	// UTP_SNDBUF setting, in bytes
 	size_t opt_sndbuf;
 	// UTP_RCVBUF setting, in bytes
@@ -390,13 +391,15 @@ struct UTPSocket {
 	// open, given when a timeout ends it; -1: none since the peer's last packet
 	int8 icmp_error;
 	// Whether the path got slower, which a delay over SLOWER_PATH_TARGETS shows.
-	// Here rather than beside slower_path_ms: fills the padding before max_window_user.
+	// Here rather than beside slower_path_last_us: fills the padding before max_window_user.
 	enum SlowerPath : uint8 {
 		SLOWER_PATH_NO,
-		SLOWER_PATH_MAYBE, // over it since slower_path_ms
+		SLOWER_PATH_MAYBE, // over it for slower_path_high_us so far (last at slower_path_last_us)
 		SLOWER_PATH_ANSWERED // the window was cut for it; until the delay is under the target
 	};
 	SlowerPath slower_path;
+	// Continuous high-delay duration accumulated in SLOWER_PATH_MAYBE, in us.
+	uint32 slower_path_high_us;
 
 	// max receive window for other end, in bytes
 	size_t max_window_user;
@@ -824,7 +827,7 @@ struct UTPSocket {
 		uint32 peer_reply_micro, uint64 cut_send_nr);
 	void resend_lost(uint16 v, OutgoingPacket *pkt, uint64 cut_send_nr);
 	int apply_ccontrol(size_t bytes_acked, size_t prev_peer_window, uint32 actual_delay,
-		int64 min_rtt);
+		int64 min_rtt, uint64 now_us);
 	// returns the max number of bytes of payload the uTP
 	// connection is allowed to send
 	size_t get_packet_size() const { return mtu.floor - get_header_size(); }

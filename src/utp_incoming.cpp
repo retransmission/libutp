@@ -440,7 +440,7 @@ size_t utp_process_incoming(UTPSocket *conn, const byte *packet, size_t len, boo
 		const int64 rtt_cap = min_rtt != std::numeric_limits<int64_t>::max() ? min_rtt
 			: int64(std::min<uint64>(conn->rtt_us, std::numeric_limits<int64_t>::max()));
 		delay_sample_ms = conn->apply_ccontrol(acked_bytes, prev_peer_window, actual_delay,
-			rtt_cap);
+			rtt_cap, time);
 	}
 
 	if (delay_sample_ms >= 0)

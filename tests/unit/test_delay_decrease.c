@@ -278,6 +278,53 @@ static void check_pause(const struct test_peer *peer, uint32 queue_us, uint32 pa
 	utp_destroy(f.c.ctx);
 }
 
+// Two pauses, and the connection idles from one to the next. The ACKs of each come in one burst,
+// and the time between them is no delay: nothing cuts the window.
+static void check_pauses_around_idle(const struct test_peer *peer)
+{
+	enum { PAUSE_MS = 600, IDLE_MS = 1000 };
+	struct flow f = new_flow(peer, 800, 0);
+	f.queue_us = PAUSE_MS * 1000;
+	for (int i = 0; i < 2; ++i) {
+		test_now_ms += IDLE_MS;
+		long const start = test_max_window;
+		uint16 const packets = send_flight(&f);
+		test_now_ms += BASE_RTT_MS + PAUSE_MS;
+		ack_flight(&f, packets, 1);
+		test_expect(test_max_window >= start - formula(&f) - 1,
+			"pause %d around idle %s: %ld to %ld (at least %ld)", i + 1, peer->name, start,
+			test_max_window, start - formula(&f) - 1);
+	}
+	utp_destroy(f.c.ctx);
+}
+
+enum { SHORT_TARGET_US = 50, SHORT_QUEUE_US = 300, SHORT_RTT_US = 400 };
+
+// On a round trip that rounds to 0 ms, ACKs a millisecond apart are not idle time: a slower path
+// cuts the window.
+static void check_slower_path_on_short_rtt(const struct test_peer *peer)
+{
+	struct flow f = new_flow(peer, 800, 0);
+	(void)utp_setsockopt(f.c.s, UTP_TARGET_DELAY, SHORT_TARGET_US);
+	set_queue(&f, SHORT_QUEUE_US);
+	long const before = test_max_window;
+	for (int i = 0; i < 4; ++i) {
+		test_now_ms += 1;
+		test_now_extra_us = 0;
+		uint16 const packets = send_flight(&f);
+		test_now_extra_us = SHORT_RTT_US;
+		ack_flight(&f, packets, 1);
+	}
+	uint32 rtt_us = 0;
+	(void)utp_get_rtt(f.c.s, &rtt_us);
+	long const formula_bytes = (long)(0.5
+		- 4 * test_ledbat_gain(1, 1, SHORT_QUEUE_US, SHORT_TARGET_US));
+	test_expect(rtt_us < 500 && test_max_window < before - formula_bytes - before / 10,
+		"short round trip %s: a slower path cuts %ld bytes to %ld, the formula takes %ld (%u us)",
+		peer->name, before, test_max_window, formula_bytes, rtt_us);
+	utp_destroy(f.c.ctx);
+}
+
 // A loss halves the window while more than that is in flight. The rest of the flight is part of one
 // round trip, and takes no more than the bytes of one.
 static void check_after_loss(const struct test_peer *peer)
@@ -366,6 +413,187 @@ static void check_with_probe(void)
 	utp_destroy(f.c.ctx);
 }
 
+// Back-to-back flights over 5 targets cut even when the first high-delay ACK arrives 1 ms less
+// than a round trip after a <= 5-target ACK and the next flight arrives 1 RTT + 2 ms later.
+static void check_slower_path_phase_offset(const struct test_peer *peer)
+{
+	enum { PACKETS = 5 };
+	struct flow f = new_flow(peer, 800, SLOWER_PATH_US);
+	for (int i = 0; i < 3; ++i)
+		(void)round_trip(&f, 1);
+
+	// Baseline <= 5-target flight at T, then a > 5-target flight at T + SLOWER_RTT_MS - 1.
+	size_t const len = PACKETS * f.payload;
+	test_now_ms += SLOWER_RTT_MS;
+	(void)utp_write(f.c.s, test_data, len);
+	uint16 const p0 = test_seq_of(test_sent);
+	test_now_ms += SLOWER_RTT_MS;
+	receive_state(&f, p0, 0);
+
+	set_queue(&f, SLOWER_PATH_US + 1);
+	(void)utp_write(f.c.s, test_data, len);
+	uint16 const p1 = test_seq_of(test_sent);
+	test_now_ms += SLOWER_RTT_MS - 1;
+	receive_state(&f, p1, 0);
+
+	// Next flight finishes 1 RTT + 2 ms later (active traffic, well within the 2 * RTT idle limit).
+	long const before = test_max_window;
+	test_now_ms += 2;
+	(void)utp_write(f.c.s, test_data, len);
+	uint16 const p2 = test_seq_of(test_sent);
+	test_now_ms += SLOWER_RTT_MS;
+	receive_state(&f, p2, 0);
+	test_expect(before - test_max_window > before / 3,
+		"phase offset %s: cuts from %ld to %ld after 1 RTT + 2 ms",
+		peer->name, before, test_max_window);
+	utp_destroy(f.c.ctx);
+}
+
+// On a sudden slowdown with sparse 1-packet flights, smoothed rtt_ms() lags behind the new RTT;
+// the second high-delay ACK must still cut instead of mistaking the new RTT for idle time.
+static void check_slower_path_sudden_slowdown(const struct test_peer *peer)
+{
+	enum {
+		FAST_RTT_MS = 10,
+		SLOW_QUEUE_US = 120000,
+		SLOW_RTT_MS = FAST_RTT_MS + SLOW_QUEUE_US / 1000
+	};
+	uint64 const mtu = (uint64)test_family_floor(peer);
+	struct flow f = { .c = test_connected(peer, mtu, FAST_RTT_MS, SYN_SEQ),
+		.payload = (size_t)mtu - TEST_HEADER };
+	test_peer_window = 1 << 22;
+	(void)utp_setsockopt(f.c.s, UTP_TARGET_DELAY, TARGET_US);
+	for (int i = 0; i < 6; ++i)
+		(void)test_conn_round_trip(&f.c, FAST_RTT_MS, BASE_DELAY_US);
+	set_queue(&f, SLOW_QUEUE_US);
+
+	// Flight 1 enters SLOWER_PATH_MAYBE; flight 2 arrives one new RTT later and must cut.
+	(void)utp_write(f.c.s, test_data, f.payload);
+	test_now_ms += SLOW_RTT_MS;
+	receive_state(&f, test_seq_of(test_sent), 0);
+	long const before = test_max_window;
+	(void)utp_write(f.c.s, test_data, f.payload);
+	test_now_ms += SLOW_RTT_MS;
+	receive_state(&f, test_seq_of(test_sent), 0);
+	test_expect(before - test_max_window > before / 3,
+		"sudden slowdown %s: sparse flights cut from %ld to %ld",
+		peer->name, before, test_max_window);
+	utp_destroy(f.c.ctx);
+}
+
+static struct flow short_rtt_flow(const struct test_peer *peer)
+{
+	struct flow f = new_flow(peer, 800, 0);
+	(void)utp_setsockopt(f.c.s, UTP_TARGET_DELAY, SHORT_TARGET_US);
+	for (int i = 0; i < 4; ++i) {
+		test_now_ms += 1;
+		test_now_extra_us = 0;
+		uint16 const packets = send_flight(&f);
+		test_now_extra_us = SHORT_RTT_US;
+		ack_flight(&f, packets, 0);
+	}
+	set_queue(&f, SHORT_QUEUE_US);
+	return f;
+}
+
+static long short_rtt_formula_max(void)
+{
+	return (long)(0.5 - test_ledbat_gain(1, 1, SHORT_QUEUE_US, SHORT_TARGET_US)) + 1;
+}
+
+// A single brief pause on a sub-0.5 ms path whose ACK burst straddles a 1 ms tick boundary
+// (20 us between ACKs) must not trigger a slower-path cut.
+static void check_short_rtt_pause_straddling_ms(const struct test_peer *peer)
+{
+	struct flow f = short_rtt_flow(peer);
+	test_now_ms += 1;
+	test_now_extra_us = 590;
+	uint16 const packets = send_flight(&f);
+	uint16 const first = (uint16)(test_seq_of(test_sent) - packets + 1);
+	long const before = test_max_window;
+	test_now_extra_us = 990;
+	receive_state(&f, first, 0);
+	test_now_ms += 1;
+	test_now_extra_us = 10; // 20 us later, across a 1 ms tick
+	receive_state(&f, (uint16)(first + 1), 0);
+	long const cut = before - test_max_window;
+	long const most = short_rtt_formula_max();
+	test_expect(cut >= 0 && cut <= most,
+		"straddling ms %s: 20 us apart cuts %ld of %ld bytes (at most %ld, no slower-path cut)",
+		peer->name, cut, before, most);
+	utp_destroy(f.c.ctx);
+}
+
+// A backward millisecond clock step while SLOWER_PATH_MAYBE must not underflow into an immediate
+// slower-path cut.
+static void check_slower_path_backward_clock(const struct test_peer *peer)
+{
+	struct flow f = new_flow(peer, 800, SLOWER_PATH_US + 1);
+	(void)utp_write(f.c.s, test_data, 2 * f.payload);
+	uint16 const p1 = test_seq_of(test_sent);
+	test_now_ms += SLOWER_RTT_MS;
+	receive_state(&f, (uint16)(p1 - 1), 0); // enters SLOWER_PATH_MAYBE
+	long const before = test_max_window;
+	test_now_ms -= 5;
+	receive_state(&f, p1, 0);
+	long const cut = before - test_max_window;
+	test_expect(cut >= 0 && cut <= formula(&f) + 1,
+		"backward clock %s: takes %ld of %ld bytes (no slower-path cut)",
+		peer->name, cut, before);
+	utp_destroy(f.c.ctx);
+}
+
+// An ACK with no delay sample (reply_micro == 0) after an idle gap must not mask the idle gap
+// and let a subsequent brief high-delay spike trigger a slower-path cut.
+static void check_slower_path_zero_delay_ack_after_idle(const struct test_peer *peer)
+{
+	struct flow f = new_flow(peer, 800, SLOWER_PATH_US + 1);
+	(void)utp_write(f.c.s, test_data, f.payload);
+	test_now_ms += SLOWER_RTT_MS;
+	receive_state(&f, test_seq_of(test_sent), 0); // enters SLOWER_PATH_MAYBE
+
+	test_now_ms += 5000;
+	(void)utp_write(f.c.s, test_data, 2 * f.payload);
+	uint16 const p1 = test_seq_of(test_sent);
+	test_now_ms += SLOWER_RTT_MS;
+	test_conn_state(&f.c, (uint16)(p1 - 1), 0, 0); // no delay sample; skips apply_ccontrol()
+
+	long const before = test_max_window;
+	test_now_ms += 1;
+	receive_state(&f, p1, 0);
+	long const cut = before - test_max_window;
+	test_expect(cut >= 0 && cut <= formula(&f) + 1,
+		"zero-delay ACK after idle %s: takes %ld of %ld bytes (no slower-path cut)",
+		peer->name, cut, before);
+	utp_destroy(f.c.ctx);
+}
+
+// On a sub-ms path, two isolated pauses separated by 2 ms of idle (> 1 ms floor and > 2 * RTT)
+// must not combine into a slower-path cut.
+static void check_short_rtt_idle_gap(const struct test_peer *peer)
+{
+	struct flow f = short_rtt_flow(peer);
+	test_now_ms += 1;
+	test_now_extra_us = 0;
+	(void)utp_write(f.c.s, test_data, f.payload);
+	test_now_extra_us = SHORT_RTT_US;
+	receive_state(&f, test_seq_of(test_sent), 0); // pause #1
+
+	// Idle 2 ms (> 1 ms floor and > 2 * RTT), then a second isolated pause.
+	test_now_ms += 2;
+	test_now_extra_us = 0;
+	(void)utp_write(f.c.s, test_data, f.payload);
+	test_now_extra_us = SHORT_RTT_US;
+	long const before = test_max_window;
+	receive_state(&f, test_seq_of(test_sent), 0);
+	long const cut = before - test_max_window;
+	long const most = short_rtt_formula_max();
+	test_expect(cut >= 0 && cut <= most,
+		"short-rtt idle %s: 2 ms apart takes %ld of %ld bytes (at most %ld, no slower-path cut)",
+		peer->name, cut, before, most);
+	utp_destroy(f.c.ctx);
+}
+
 // A tiny negative total_gain in [-2^-54, 0) must not round window_fraction up to 1.0 and grow
 // max_window by 1 byte on a subsequent zero-gain ACK.
 static void check_tiny_negative_fraction(const struct test_peer *peer)
@@ -425,10 +653,18 @@ static void check_family(const struct test_peer *peer)
 		check_slower_path(peer, per_ack);
 	check_slower_path_wait(peer, SLOWER_RTT_MS);
 	check_slower_path_wait(peer, SLOWER_RTT_MS + 1);
+	check_slower_path_phase_offset(peer);
+	check_slower_path_sudden_slowdown(peer);
+	check_slower_path_backward_clock(peer);
 	for (uint16 per_ack = 1; per_ack < 3; ++per_ack) {
 		check_pause(peer, TARGET_US * 4 / 5, 600000, per_ack);
 		check_pause(peer, TARGET_US * 11 / 10, 10 * TARGET_US, per_ack);
 	}
+	check_pauses_around_idle(peer);
+	check_slower_path_zero_delay_ack_after_idle(peer);
+	check_slower_path_on_short_rtt(peer);
+	check_short_rtt_pause_straddling_ms(peer);
+	check_short_rtt_idle_gap(peer);
 	check_after_loss(peer);
 	check_after_timeout(peer);
 	check_fresh_window_factor_after_clamp(peer);

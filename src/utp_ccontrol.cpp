@@ -66,8 +66,8 @@ static size_t window_floor(const UTPSocket *const conn, const size_t current) no
 
 // Returns the delay sample for UTP_ON_DELAY_SAMPLE, in ms: our delay before
 // the clock drift penalty.
-int UTPSocket::apply_ccontrol(const size_t bytes_acked,
-	const size_t prev_peer_window, const uint32 actual_delay, const int64 min_rtt)
+int UTPSocket::apply_ccontrol(const size_t bytes_acked, const size_t prev_peer_window,
+	const uint32 actual_delay, const int64 min_rtt, const uint64 now_us)
 {
 	// the delay can never be greater than the rtt. The min_rtt
 	// variable is the RTT in microseconds
@@ -166,19 +166,39 @@ int UTPSocket::apply_ccontrol(const size_t bytes_acked,
 
 	// When the path gets slower, its queue holds more than the decrease above can drain in minutes.
 	// Cut the window once to what fills the path up to the target.
-	if (off_target >= 0) {
+	if (off_target >= 0
+		|| (slower_path != SLOWER_PATH_ANSWERED
+			&& our_delay <= int64(target) * SLOWER_PATH_TARGETS)) {
 		slower_path = SLOWER_PATH_NO;
-	} else if (slower_path != SLOWER_PATH_ANSWERED) {
-		if (our_delay <= double(target) * SLOWER_PATH_TARGETS) {
-			slower_path = SLOWER_PATH_NO;
-		} else if (slower_path == SLOWER_PATH_NO) {
-			slower_path = SLOWER_PATH_MAYBE;
-			slower_path_ms = ctx->current_ms;
-		} else if (ctx->current_ms - slower_path_ms > rtt_ms()) {
+	} else if (slower_path == SLOWER_PATH_NO) {
+		slower_path = SLOWER_PATH_MAYBE;
+		slower_path_last_us = now_us;
+		slower_path_high_us = 0;
+	} else if (slower_path == SLOWER_PATH_MAYBE) {
+		// min_rtt >= 0 (asserted above); clamp rtt_us to INT64_MAX so 2 * rtt_now_us cannot
+		// overflow uint64. Floor at 1 ms so a sub-ms path (rtt_ms() == 0) does not mistake 1 ms
+		// between ACKs for idle time.
+		uint64 const rtt_now_us = std::max<uint64>(
+			std::min<uint64>(rtt_us, std::numeric_limits<int64>::max()), uint64(min_rtt));
+		uint64 const max_gap_us = std::max<uint64>(2ULL * rtt_now_us, 1000U);
+		const auto gap_us = clock_elapsed(now_us, slower_path_last_us);
+		slower_path_last_us = now_us;
+		if (!gap_us || *gap_us > max_gap_us) {
+			// No ACK for more than a round trip beyond one flight: an earlier delay says
+			// nothing of this one.
+			slower_path_high_us = 0;
+		} else if (*gap_us > rtt_us || uint64(slower_path_high_us) > rtt_us - *gap_us) {
 			double const base_rtt = double(shortest_rtt());
-			ledbat_cwnd = std::max(floor,
-				size_t(ledbat_cwnd * (base_rtt + target) / (base_rtt + our_delay)));
+			// our_delay > target * SLOWER_PATH_TARGETS > target and base_rtt >= 0, so the
+			// ratio is in (0, 1) and the product is in [0, ledbat_cwnd).
+			ledbat_cwnd = std::max(floor, size_t(double(ledbat_cwnd) * (base_rtt + target)
+				/ (base_rtt + double(our_delay))));
 			slower_path = SLOWER_PATH_ANSWERED;
+		} else {
+			// *gap_us <= rtt_us and slower_path_high_us <= rtt_us - *gap_us, so sum fits in uint64;
+			// clamped to uint32 (about 71.6 min) for sub-hour RTTs.
+			slower_path_high_us = uint32(std::min<uint64>(
+				uint64(slower_path_high_us) + *gap_us, std::numeric_limits<uint32>::max()));
 		}
 	}
 
@@ -398,6 +418,10 @@ void UTPSocket::cut_window_on_timeout(const int packet_size)
 {
 	// On Timeout
 	duplicate_ack = 0;
+	const auto idle_ms = clock_elapsed(ctx->current_ms, last_acked);
+	const bool idle_expired = idle_ms && *idle_ms >= MIN_IDLE_DECAY;
+	if (slower_path == SLOWER_PATH_MAYBE && (cur_window_packets > 0 || idle_expired))
+		slower_path = SLOWER_PATH_NO;
 
 	if ((cur_window_packets == 0) && ((int)max_window > packet_size)) {
 		// we don't have any packets in-flight, even though
@@ -405,7 +429,7 @@ void UTPSocket::cut_window_on_timeout(const int packet_size)
 		// idling. No need to be aggressive about resetting the
 		// congestion window. Just let it decay by a 3:rd.
 		// don't set it any lower than the packet size though
-		if ((int)(ctx->current_ms - last_acked) >= MIN_IDLE_DECAY) {
+		if (idle_expired) {
 			max_window = std::max<size_t>(max_window * 2 / 3, size_t(packet_size));
 			// Clear the pre-idle peak so an app-limited burst after idle does not grow the window.
 			inflight_peak = 0;

@@ -151,7 +151,8 @@ utp_socket*	utp_create_socket(utp_context *ctx)
 	conn->cur_window			= 0;
 	conn->window_fraction		= 0;
 	conn->slower_path			= UTPSocket::SLOWER_PATH_NO;
-	conn->slower_path_ms		= 0;
+	conn->slower_path_last_us	= 0;
+	conn->slower_path_high_us	= 0;
 	conn->eof_pkt				= 0;
 	conn->last_maxed_out_window	= 0;
 	conn->current_delay_sum		= 0;
