@@ -356,9 +356,6 @@ struct UTPSocket {
 	// The part of a byte that apply_ccontrol() has yet to add to max_window, in [0, 1).
 	// Never reset: a stale remainder is worth less than a byte.
 	double window_fraction;
-	// When the delay went over SLOWER_PATH_TARGETS, or 0. Once the window was cut for that, it is
-	// SLOWER_PATH_ANSWERED until the delay is under the target.
-	static constexpr uint64 SLOWER_PATH_ANSWERED = std::numeric_limits<uint64>::max();
 	uint64 slower_path_ms;
 	// UTP_SNDBUF setting, in bytes
 	size_t opt_sndbuf;
@@ -389,6 +386,14 @@ struct UTPSocket {
 	// The UTP_ON_ERROR code of the last ICMP report that left the connection
 	// open, given when a timeout ends it; -1: none since the peer's last packet
 	int8 icmp_error;
+	// Whether the path got slower, which a delay over SLOWER_PATH_TARGETS shows.
+	// Here rather than beside slower_path_ms: fills the padding before max_window_user.
+	enum SlowerPath : uint8 {
+		SLOWER_PATH_NO,
+		SLOWER_PATH_MAYBE, // over it since slower_path_ms
+		SLOWER_PATH_ANSWERED // the window was cut for it; until the delay is under the target
+	};
+	SlowerPath slower_path;
 
 	// max receive window for other end, in bytes
 	size_t max_window_user;

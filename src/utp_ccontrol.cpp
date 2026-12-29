@@ -166,18 +166,20 @@ int UTPSocket::apply_ccontrol(const size_t bytes_acked,
 
 	// When the path gets slower, its queue holds more than the decrease above can drain in minutes.
 	// Cut the window once to what fills the path up to the target.
-	bool const answered = slower_path_ms == SLOWER_PATH_ANSWERED;
 	if (off_target >= 0) {
-		slower_path_ms = 0;
-	} else if (delay_factor >= 1 - SLOWER_PATH_TARGETS) {
-		if (!answered) slower_path_ms = 0;
-	} else if (slower_path_ms == 0) {
-		slower_path_ms = ctx->current_ms;
-	} else if (!answered && ctx->current_ms - slower_path_ms > rtt_ms()) {
-		double const base_rtt = double(shortest_rtt());
-		ledbat_cwnd = std::max(floor,
-			size_t(ledbat_cwnd * (base_rtt + target) / (base_rtt + our_delay)));
-		slower_path_ms = SLOWER_PATH_ANSWERED;
+		slower_path = SLOWER_PATH_NO;
+	} else if (slower_path != SLOWER_PATH_ANSWERED) {
+		if (our_delay <= double(target) * SLOWER_PATH_TARGETS) {
+			slower_path = SLOWER_PATH_NO;
+		} else if (slower_path == SLOWER_PATH_NO) {
+			slower_path = SLOWER_PATH_MAYBE;
+			slower_path_ms = ctx->current_ms;
+		} else if (ctx->current_ms - slower_path_ms > rtt_ms()) {
+			double const base_rtt = double(shortest_rtt());
+			ledbat_cwnd = std::max(floor,
+				size_t(ledbat_cwnd * (base_rtt + target) / (base_rtt + our_delay)));
+			slower_path = SLOWER_PATH_ANSWERED;
+		}
 	}
 
 	// Only a delay over the target makes the window smaller here.
