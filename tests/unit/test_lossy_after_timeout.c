@@ -3,7 +3,9 @@
  * cutting the window, and slow start does not double it past them, though all that is lost is
  * resends. The loss of a resend cuts nothing if it went out up to a round trip after the last cut
  * (resent_after_halving): with the cut, or when its first loss showed. So the third round trip
- * after a cut, at the latest, cuts again.
+ * after a cut, at the latest, cuts again. The first cut comes in the fourth round trip after the
+ * timeout: that leaves a window of one packet, so the fourth packet, the first one lost, goes out
+ * in the third.
  */
 #include "utp_test.h"
 
@@ -69,7 +71,8 @@ static void check_losses(const struct test_peer *peer)
 
 	utp_socket_stats const *st = utp_get_stats(c.s);
 	uint32 cuts = st->loss_cuts;
-	int last_cut = -1, longest = 0; // round trips from one cut to the next
+	int last_cut = -1, first_cut = ROUNDS; // the round trips that showed them, from 0
+	int longest = 0; // round trips from one cut to the next
 	long most = 0;
 	for (int round = 0, k = 0; round < ROUNDS; ++round) {
 		size_t const n = sent_count;
@@ -87,13 +90,14 @@ static void check_losses(const struct test_peer *peer)
 		(void)utp_write(c.s, test_data, sizeof test_data);
 		if (st->loss_cuts == cuts) continue;
 		cuts = st->loss_cuts;
-		if (last_cut >= 0 && round - last_cut > longest) longest = round - last_cut;
+		if (last_cut < 0) first_cut = round;
+		else if (round - last_cut > longest) longest = round - last_cut;
 		last_cut = round;
 	}
 	if (ROUNDS - last_cut > longest) longest = ROUNDS - last_cut;
-	test_expect(longest <= 3 && most <= 24 * PAYLOAD,
-		"%s: one packet in four lost: up to %d round trips from cut to cut, window %ld at most",
-		peer->name, longest, most);
+	test_expect(first_cut <= 3 && longest <= 3 && most <= 24 * PAYLOAD,
+		"%s: one packet in four lost: a cut after %d round trips, then every %d at most, "
+		"window %ld at most", peer->name, first_cut + 1, longest, most);
 	utp_destroy(c.ctx);
 }
 

@@ -68,7 +68,8 @@ static void receive_ack(struct flow *f, uint16 ack_nr, uint32 reply_micro)
 static void receive_loss(struct flow *f, uint16 lost, uint32 reply_micro)
 {
 	uint16 const acked = (uint16)(lost - 1);
-	test_conn_state(&f->c, acked, sack_bits(acked, (uint16)(lost + 1), (uint16)(lost + 3)), reply_micro);
+	test_conn_state(&f->c, acked, sack_bits(acked, (uint16)(lost + 1), (uint16)(lost + 3)),
+		reply_micro);
 }
 
 static void receive_dupacks(struct flow *f, uint16 ack_nr, uint32 reply_micro)
@@ -181,6 +182,30 @@ static void check_probe_repair(const struct test_peer *peer, int after_delay)
 	finish(&f, what);
 }
 
+// The application lowers UTP_SNDBUF to a third of the window while a tail loss probe is out. That
+// answers no loss: the one that the probe repairs halves what UTP_SNDBUF has left.
+static void check_probe_repair_after_lowered_sndbuf(const struct test_peer *peer)
+{
+	const char *const what = "probe, lower UTP_SNDBUF";
+	struct flow f = steady_flow(peer, 24, LOW_DELAY_US);
+	(void)fill_window(&f, 16);
+	send_probe(&f, what);
+	size_t const sndbuf = f.window / 3;
+	(void)utp_setsockopt(f.c.s, UTP_SNDBUF, (int)sndbuf);
+	uint16 const acked = f.c.peer_ack;
+	test_conn_state(&f.c, acked, test_sack_bit(acked, f.last), LOW_DELAY_US);
+	mark(&f);
+	test_expect(f.window == sndbuf, "%s %s: clamped to %zu bytes (want %zu)", what, peer->name,
+		f.window, sndbuf);
+
+	// All of the flight: an ACK of the probe alone would show the packets sent before it lost.
+	size_t const repairs = test_tlp_repairs;
+	receive_ack(&f, f.last, 0);
+	test_expect(test_tlp_repairs == repairs + 1, "%s %s: repairs the loss", what, peer->name);
+	expect_halved(&f, 0, what);
+	utp_destroy(f.c.ctx);
+}
+
 // The delay takes part of a halving off the window, then a loss in the same flight, shown by a
 // three-packet selective ACK or by RACK, takes the rest.
 static void check_delay_then_loss(const struct test_peer *peer, int rack)
@@ -202,25 +227,6 @@ static void check_delay_then_loss(const struct test_peer *peer, int rack)
 
 	test_conn_state(&f.c, acked, sack_bits(acked, (uint16)(acked + 2), f.last), 0);
 	expect_halved(&f, delay, what);
-	finish(&f, what);
-}
-
-// Half of a three-packet window is less than the two packets both cuts stop at: once delay took
-// the window there, a loss takes nothing more.
-static void check_two_packet_floor(const struct test_peer *peer)
-{
-	const char *const what = "two-packet floor";
-	struct flow f = steady_flow(peer, 3, LOW_DELAY_US);
-	grow_to_sndbuf(&f, 3, HIGH_DELAY_US);
-
-	(void)fill_window(&f, 3);
-	receive_ack(&f, (uint16)(f.last - 1), HIGH_DELAY_US);
-	expect_cut(&f, f.payload, 0, 0, what);
-
-	size_t const sent = test_sent_count;
-	receive_dupacks(&f, (uint16)(f.last - 1), HIGH_DELAY_US);
-	test_expect(test_sent_count == sent + 1 && test_seq_of(test_sent) == f.last, "%s %s: resends the last packet", what, peer->name);
-	expect_cut(&f, f.payload, 0, 0, what);
 	finish(&f, what);
 }
 
@@ -308,17 +314,20 @@ static void check_two_losses_in_one_ack(const struct test_peer *peer)
 	uint16 const tail = f.last;
 	size_t const refill_window = f.window - delay_cut(&f);
 	uint16 const refill = fill_window(&f, 4);
-	receive_ack(&f, (uint16)(tail - 1), 0);
+	uint16 const before = (uint16)(tail - 1);
+	receive_ack(&f, before, 0);
 	mark(&f);
 	test_now_ms += HIGH_RTT_MS;
-	test_conn_state(&f.c, (uint16)(tail - 1), sack_bits((uint16)(tail - 1), (uint16)(refill + 1), (uint16)(refill + 3)), 0);
+	test_conn_state(&f.c, before,
+		sack_bits(before, (uint16)(refill + 1), (uint16)(refill + 3)), 0);
 	expect_cut(&f, 0, f.window - refill_window / 2, 1, what);
 	finish(&f, what);
 }
 
-// The delay takes `delay_acks` packets' share of a halving, and a loss the rest. The window grows, and
-// a second loss shows a round trip after the first. If the packet went out under the same window,
-// its loss takes nothing. If the delay let it out after taking a few bytes, its loss takes a few.
+// The delay takes `delay_acks` packets' share of a halving, and a loss the rest. A round trip
+// later an ACK shows that the flight's last packet is lost too, which takes nothing, and the window
+// grows. With `lose_refill` that is a packet which the delay let out after taking a few bytes. Its
+// loss shows once the window has grown, and takes a few.
 static void check_growth_between_losses(const struct test_peer *peer, uint16 delay_acks, uint32 delay_us, int lose_refill)
 {
 	const char *const what = lose_refill ? "refill lost after growth" : "tail lost after growth";
@@ -334,19 +343,27 @@ static void check_growth_between_losses(const struct test_peer *peer, uint16 del
 	size_t const loss = loss_cut(&f);
 	expect_halved(&f, delay_cut(&f), what);
 
+	size_t sent = test_sent_count;
 	receive_ack(&f, (uint16)(lost - 1), LOW_DELAY_US);
 	test_expect((size_t)test_max_window > f.window - f.window / 2 + f.payload, "%s %s: the window grows to %ld bytes",
 		what, peer->name, test_max_window);
-	(void)fill_window(&f, 3);
-	receive_dupacks(&f, (uint16)(lost - 1), LOW_DELAY_US);
+	if (lose_refill) {
+		(void)fill_window(&f, 3);
+		test_now_ms += HIGH_RTT_MS;
+		sent = test_sent_count;
+		receive_loss(&f, lost, 0);
+	}
 	size_t const second = loss_cut(&f) - loss;
-	test_expect(second <= (lose_refill ? f.payload / 10 : 0) && f.st->loss_cuts - f.at.loss_cuts == 1,
+	test_expect(test_seq_of(test_sent_nth(sent)->head) == lost
+		&& (second != 0) == (lose_refill != 0) && second <= f.payload / 10
+		&& f.st->loss_cuts - f.at.loss_cuts == 1,
 		"%s %s: the second loss takes %zu bytes", what, peer->name, second);
 	utp_destroy(f.c.ctx);
 }
 
-// At the two-packet floor, a loss of a packet sent under three packets takes nothing, but still
-// holds off the next cut for MAX_WINDOW_DECAY (100 ms).
+// Half of a three-packet window is less than the two packets both cuts stop at: once delay took
+// the window there, a loss takes nothing more. It still holds off the next cut for MAX_WINDOW_DECAY
+// (100 ms).
 static void check_loss_at_floor(const struct test_peer *peer)
 {
 	const char *const what = "loss at the floor";
@@ -355,17 +372,23 @@ static void check_loss_at_floor(const struct test_peer *peer)
 	(void)fill_window(&f, 3);
 	(void)utp_setsockopt(f.c.s, UTP_SNDBUF, 1000 * 1000);
 	receive_ack(&f, (uint16)(f.last - 1), HIGH_DELAY_US);
+	size_t const sent = test_sent_count;
 	receive_dupacks(&f, (uint16)(f.last - 1), 0);
+	test_expect(test_sent_count == sent + 1 && test_seq_of(test_sent) == f.last,
+		"%s %s: resends the last packet", what, peer->name);
 	expect_cut(&f, f.payload, 0, 0, what);
 
 	test_conn_set_delay(&f.c, LOW_DELAY_US);
-	test_now_ms += RTT_MS;
+	for (int i = 0; i < 3; ++i) { // grow the window to four packets or more
+		test_now_ms += RTT_MS;
+		test_conn_state(&f.c, f.last, 0, LOW_DELAY_US);
+		(void)send_packets(&f, 1);
+	}
 	test_conn_state(&f.c, f.last, 0, LOW_DELAY_US);
-	uint16 const lost = send_packets(&f, 1);
-	test_conn_state(&f.c, lost, 0, LOW_DELAY_US);
-	uint16 const next = fill_window(&f, 3);
-	test_now_ms += RTT_MS;
+	uint16 const next = fill_window(&f, 4);
+	test_now_ms += RTT_MS; // 80 ms after the first loss
 	receive_loss(&f, next, 0);
+	test_expect(test_seq_of(test_sent) == next, "%s %s: resends %u", what, peer->name, next);
 	expect_cut(&f, f.payload, 0, 0, what);
 	utp_destroy(f.c.ctx);
 }
@@ -396,6 +419,15 @@ static void check_short_round_trip(const struct test_peer *peer)
 	test_now_ms += RTT_MS;
 	receive_loss(&f, next, 0);
 	expect_cut(&f, delay, loss, 1, what);
+
+	// 105 ms after the halving began, and 85 ms after its second loss: a new halving
+	test_conn_state(&f.c, f.last, 0, 0);
+	uint16 const late = fill_window(&f, 4);
+	test_now_ms += 65;
+	receive_loss(&f, late, 0);
+	test_expect(f.st->loss_cuts - f.at.loss_cuts == 2,
+		"%s %s: a loss 105 ms after the halving began cuts again (%u cuts)", what, peer->name,
+		f.st->loss_cuts - f.at.loss_cuts);
 	finish(&f, what);
 }
 
@@ -468,25 +500,68 @@ static void check_growth_then_loss(const struct test_peer *peer)
 	finish(&f, what);
 }
 
-// One selective ACK shows the loss of an MTU probe, which is resent without a cut, and of the
-// packet after it, which halves the window. The resent probe counts as sent after that cut: if it
-// is lost too, its loss halves the window again. The loss of the resend after that takes nothing.
-static void check_resend_before_cut(const struct test_peer *peer)
+// One selective ACK shows the loss of an MTU probe, which is resent without a cut, and of a
+// packet after it, which halves the window — either in selective_ack() (via_rack == 0) or past
+// selective_ack()'s 4-packet cap in resend_lost_packets() (via_rack == 1). The unpadded resend of
+// the probe counts as sent after that cut: if it is lost too, its loss halves the window again.
+// The loss of the congestion resend after that takes nothing.
+static void check_resend_before_cut(const struct test_peer *peer, int via_rack)
 {
-	const char *const what = "resend before the cut";
+	const char *const what = via_rack ? "resend before RACK cut" : "resend before the cut";
 	// A search near the floor: a probe much larger would wait until nothing else is in flight.
-	struct flow f = { .c = test_probe_out(peer, (uint64)test_family_floor(peer) + 200, SYN_SEQ) };
+	uint64 const mtu = (uint64)test_family_floor(peer) + 200;
+	struct flow f = { .c = test_probe_out(peer, mtu, SYN_SEQ) };
 	f.payload = test_sent_len - TEST_HEADER;
 	f.st = utp_get_stats(f.c.s);
-	mark(&f);
-	uint16 const probe = f.c.probe;
-	uint16 const acked = (uint16)(probe - 1);
-	f.last = test_seq_of(test_sent);
-	test_now_ms += HIGH_RTT_MS;
-	test_conn_state(&f.c, acked, sack_bits(acked, (uint16)(probe + 2), (uint16)(probe + 4)), 0);
+
+	uint16 probe, acked;
+	if (via_rack) {
+		// Establish Cut #1 before sending an MTU probe + 3 pre-cut holes so selective_ack()
+		// resends all four (hitting its 4-packet cap) without cutting, leaving `post` to RACK.
+		// Keep test_now_ms unchanged when dropping p0 so cut0..cut3 do not fall past RACK.
+		uint16 const p0 = f.c.probe;
+		uint16 const cut0 = (uint16)(p0 + 4);
+		uint16 const cut_last = (uint16)(cut0 + 3);
+		test_expect((uint16)(test_seq_of(test_sent) - cut_last) < 0x8000,
+			"%s %s: probe flight has 4+ packets past p0+3", what, peer->name);
+		receive_loss(&f, p0, 0);
+		test_conn_ack(&f.c, (uint16)(cut0 - 1));
+		test_expect(f.st->loss_cuts == 0, "%s %s: probe drop took no cut (%u cuts)", what,
+			peer->name, f.st->loss_cuts);
+
+		test_now_ms += 19;
+		test_dontfrag_len = 0;
+		uint16 const pre_last = send_packets(&f, 4);
+		probe = (uint16)(pre_last - 3);
+		test_expect(test_dontfrag_len > f.payload + TEST_HEADER
+			&& test_seq_of(test_dontfrag) == probe,
+			"%s %s: probe is the first of the 4 pre-cut holes", what, peer->name);
+		test_now_ms += 1;
+		test_conn_sack_lost(&f.c, cut0);
+		test_now_ms += RTT_MS;
+		test_conn_ack(&f.c, (uint16)(probe - 1));
+		test_expect(f.st->loss_cuts == 1, "%s %s: Cut #1 (%u cuts)", what, peer->name,
+			f.st->loss_cuts);
+
+		uint16 const post = send_packets(&f, 1);
+		test_now_ms += RTT_MS;
+		(void)send_packets(&f, 3);
+		test_now_ms += HIGH_RTT_MS;
+		acked = (uint16)(probe - 1);
+		mark(&f);
+		test_conn_state(&f.c, acked, sack_bits(acked, (uint16)(post + 1), f.last), 0);
+	} else {
+		mark(&f);
+		probe = f.c.probe;
+		acked = (uint16)(probe - 1);
+		f.last = test_seq_of(test_sent);
+		test_now_ms += HIGH_RTT_MS;
+		test_conn_state(&f.c, acked, sack_bits(acked, (uint16)(probe + 2), (uint16)(probe + 4)), 0);
+	}
 	expect_halved(&f, 0, what);
 
-	test_conn_state(&f.c, acked, sack_bits(acked, (uint16)(probe + 2), f.last), 0);
+	test_conn_state(&f.c, acked,
+		sack_bits(acked, (uint16)(probe + (via_rack ? 1 : 2)), f.last), 0);
 	(void)send_packets(&f, 3);
 	test_now_ms += HIGH_RTT_MS;
 	test_conn_state(&f.c, acked, sack_bits(acked, (uint16)(probe + 1), f.last), 0);
@@ -562,7 +637,8 @@ static void check_undone_timeout(const struct test_peer *peer)
 	test_expect(f.st->loss_cuts == f.at.loss_cuts + 1, "%s %s: times out", what, peer->name);
 
 	test_now_ms += 1;
-	test_conn_state(&f.c, f.last, 0, (uint32)((test_now_ms - sent_ms) * 1000)); // echoes the originals
+	// Echoes the originals sent before the timeout.
+	test_conn_state(&f.c, f.last, 0, (uint32)((test_now_ms - sent_ms) * 1000));
 	// one sample of the spike: the delay is still the lowest of the last three
 	size_t const flight = f.window / f.payload * f.payload;
 	double const share = -test_ledbat_gain(flight, f.window, 2 * DELAY_TARGET_US, DELAY_TARGET_US);
@@ -576,9 +652,9 @@ static void check_family(const struct test_peer *peer)
 {
 	check_probe_repair(peer, 0);
 	check_probe_repair(peer, 1);
+	check_probe_repair_after_lowered_sndbuf(peer);
 	check_delay_then_loss(peer, 0);
 	check_delay_then_loss(peer, 1);
-	check_two_packet_floor(peer);
 	check_refill_loss_after_tail_loss(peer);
 	check_burst_in_refill(peer);
 	check_loss_after_slower_path(peer);
@@ -591,7 +667,8 @@ static void check_family(const struct test_peer *peer)
 	check_loss_after_small_delay(peer);
 	check_losses_in_a_row(peer);
 	check_growth_then_loss(peer);
-	check_resend_before_cut(peer);
+	check_resend_before_cut(peer, 0);
+	check_resend_before_cut(peer, 1);
 	check_growth_at_sndbuf(peer);
 	check_lowered_sndbuf_in_slow_start(peer);
 	check_undone_timeout(peer);

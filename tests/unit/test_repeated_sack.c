@@ -150,10 +150,12 @@ static void check_late_sacks(void)
 	time_out(&f, 0);
 	size_t const timeout_resend = test_sent_count - 1;
 
+	size_t resends = 0;
 	for (int i = FLIGHT - LATE; i < FLIGHT; i++) {
 		f.held[i] = 1;
 		test_now_ms += 1;
 		size_t const resent = receive_ack(&f, f.sent_ms);
+		resends += resent;
 		// What was sent since the timeout is in flight, and nothing else. The delay that the later
 		// ACKs report shrinks the window below that: then they send nothing.
 		long const in_flight = (long)(test_sent_count - timeout_resend) * DATA_SIZE;
@@ -161,6 +163,7 @@ static void check_late_sacks(void)
 			"late selective ACK of %d resends %zu packets: %ld bytes in flight of a window of %ld",
 			i, resent, in_flight, test_max_window);
 	}
+	test_expect(resends > 0, "the late selective ACKs resend %zu packets", resends);
 	(void)check_recovery(&f, timeout_resend);
 	utp_destroy(f.c.ctx);
 }
