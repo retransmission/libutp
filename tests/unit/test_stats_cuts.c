@@ -89,12 +89,28 @@ static void check_delay(const struct test_peer *peer)
 	utp_destroy(c.ctx);
 }
 
+// A lower UTP_SNDBUF takes the window down, which counts as neither.
+static void check_lowered_sndbuf(const struct test_peer *peer)
+{
+	struct test_conn c = test_connected(peer, MTU, 0, SYN_SEQ);
+	test_conn_grow(&c, 6);
+	long const sndbuf = test_max_window / 2;
+	(void)utp_setsockopt(c.s, UTP_SNDBUF, (int)sndbuf);
+	test_conn_grow(&c, 1);
+	utp_socket_stats const *st = utp_get_stats(c.s);
+	test_expect(test_max_window == sndbuf && st->delay_cut_bytes == 0 && st->loss_cuts == 0,
+		"UTP_SNDBUF %s: %ld bytes, %llu cut for delay, %u loss cuts (want %ld, 0, 0)", peer->name,
+		test_max_window, (unsigned long long)st->delay_cut_bytes, st->loss_cuts, sndbuf);
+	utp_destroy(c.ctx);
+}
+
 static void check_all(const struct test_peer *peer)
 {
 	check_loss(peer);
 	check_timeout(peer, 0);
 	check_timeout(peer, 1);
 	check_delay(peer);
+	check_lowered_sndbuf(peer);
 }
 
 int main(void)

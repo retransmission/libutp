@@ -383,9 +383,14 @@ static void check_tiny_mtu_min_window_floor(void)
 	lose_by_dupacks(&c, (uint16)(p0 + 1), HIGH_RTT_MS, HIGH_DELAY_US, "tiny mtu 16->10");
 	expect_cuts(&c, 1, 6, "tiny mtu 16->10");
 
-	// Another loss at max_window == MIN_WIN (10) leaves max_window at 10 without cutting.
+	// Another loss at max_window == MIN_WIN (10) leaves max_window at 10 without cutting
+	// or adding phantom delay_cut_bytes.
+	uint64 const delay_before = utp_get_stats(c.s)->delay_cut_bytes;
 	ack_high_delay(&c, p3);
 	expect_window(&c, MIN_WIN, "tiny mtu drained at MIN_WIN");
+	test_expect(utp_get_stats(c.s)->delay_cut_bytes == delay_before,
+		"tiny mtu at MIN_WIN: high-delay ACK adds no phantom delay_cut_bytes (%llu vs %llu)",
+		(unsigned long long)utp_get_stats(c.s)->delay_cut_bytes, (unsigned long long)delay_before);
 	test_expect(utp_write(c.s, test_data, TINY_PAYLOAD) == TINY_PAYLOAD, "tiny mtu: send packet at MIN_WIN");
 	uint16 const p4 = test_seq_of(test_sent);
 	lose_by_dupacks(&c, p4, HIGH_RTT_MS, HIGH_DELAY_US, "tiny mtu at MIN_WIN");
@@ -394,6 +399,8 @@ static void check_tiny_mtu_min_window_floor(void)
 	// TLP + RTO sets max_window = TINY_PAYLOAD (4 < MIN_WIN); drain with reply_micro = 0
 	// so max_window stays 4, then lose a packet there.
 	ack_high_delay(&c, p4);
+	test_expect(utp_get_stats(c.s)->delay_cut_bytes == delay_before,
+		"tiny mtu at MIN_WIN: second high-delay ACK adds no phantom delay_cut_bytes");
 	test_expect(utp_write(c.s, test_data, TINY_PAYLOAD) == TINY_PAYLOAD, "tiny mtu: send packet for RTO");
 	uint16 const p5 = test_seq_of(test_sent);
 	test_now_ms += 2000;

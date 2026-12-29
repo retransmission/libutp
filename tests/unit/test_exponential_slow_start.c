@@ -330,10 +330,7 @@ static long ack_round(struct test_conn *c, size_t packets, uint64 rtt_ms, uint32
 {
 	(void)utp_write(c->s, test_data, packets * DATA_SIZE);
 	test_now_ms += rtt_ms;
-	c->peer_ack = test_seq_of(test_sent);
-	struct test_pkt ack = test_conn_pkt(c, TEST_ST_STATE, c->peer_seq);
-	ack.reply_micro = delay_us;
-	test_receive_pkt(c->ctx, c->peer, &ack);
+	test_conn_state(c, test_seq_of(test_sent), 0, delay_us);
 	return test_max_window;
 }
 
@@ -362,6 +359,35 @@ static void check_delay_exit(void)
 				"delay: 75 ms keeps slow start, window %ld to %ld", before, after);
 		utp_destroy(c.ctx);
 	}
+}
+
+// The delay ends slow start, and then the connection idles until its window is one packet. The next
+// slow start ends at the window that the first one reached.
+static void check_delay_exit_sets_ssthresh(void)
+{
+	enum { LONG_DELAY_US = 81000 };
+	struct test_conn c = test_connected(&test_ipv4, UDP_MTU, 20, 1000);
+	for (int round = 0; round < 3; ++round)
+		(void)ack_round(&c, FILL, 20, 1000);
+	for (int round = 0; round < 3; ++round) // the third is the first that libutp counts as long
+		(void)ack_round(&c, FILL, 100, LONG_DELAY_US);
+	long const reached = test_max_window;
+	// Each timeout takes a third off. The first that finds one packet restarts slow start.
+	for (int i = 0; i < 30; ++i) {
+		test_now_ms += 1000u << (i < 9 ? i + 1 : 9);
+		utp_check_timeouts(c.ctx);
+	}
+	long before = ack_round(&c, FILL, 20, 1000), window = before;
+	test_expect(before <= DATA_SIZE + 3000,
+		"delay exit: idle leaves one packet, %ld after its ACK", before);
+	for (int round = 0; round < 12; ++round) {
+		before = window;
+		window = ack_round(&c, FILL, 20, 1000);
+		if (window < 2 * before - DATA_SIZE) break;
+	}
+	test_expect(window >= reached && window <= reached + 3000,
+		"delay exit: slow start ends at %ld, and again at %ld", reached, window);
+	utp_destroy(c.ctx);
 }
 
 // Slow start keeps doubling the window below the longest target that an application can want.
@@ -1086,6 +1112,7 @@ int main(void)
 	check_lowered_sndbuf_keeps_slow_start();
 	check_idle_at_sndbuf();
 	check_delay_exit();
+	check_delay_exit_sets_ssthresh();
 	check_huge_target();
 	check_delay_exit_cuts();
 	check_app_limited();

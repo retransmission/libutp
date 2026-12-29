@@ -183,7 +183,8 @@ static void test_small_positive_off_target(void)
 	test_expect(win_cum == win_split, "cumulative and split start at same window (%zu vs %zu)",
 		win_cum, win_split);
 	size_t const diff = split > cum ? split - cum : cum - split;
-	test_expect(cum >= 20 && diff <= 1,
+	// 0.01 of the 3000 bytes that a round trip can add
+	test_expect(cum >= 20 && cum <= 30 && diff <= 1,
 		"small off_target: split growth %zu matches cumulative %zu within 1 byte", split, cum);
 }
 

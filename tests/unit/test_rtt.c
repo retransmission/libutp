@@ -200,23 +200,33 @@ static uint64 on_delay_sample(utp_callback_arguments *a)
 // peer's reported delay falls 10 ms per 100 ms round trip, a drift of -500 ms
 // per 5 s, well past the -200 ms where the penalty starts. Our own delay
 // stays 0 once the delay bases settle; the drift average passes -200 ms
-// within 30 s, so 100 s on the penalty applies.
+// within 30 s, so 100 s on the penalty applies. It rises to 42.9 ms, a seventh
+// of what is past -200 ms: that shrinks the window over a target of 41 ms, but
+// not under one of 45 ms.
 static void check_delay_sample_drift(void)
 {
 	struct test_conn c = test_connected(&test_ipv4, 1452, 0, 0x1001);
 	utp_set_callback(c.ctx, UTP_ON_DELAY_SAMPLE, on_delay_sample);
+	utp_socket_stats const *st = utp_get_stats(c.s);
+	uint64 cut_bytes[2] = { 0 }; // when each target is set
 	uint32 reply_micro = 100000000;
 	for (int i = 0; i < 3000; i++) {
 		if (i == 1000) max_delay_sample = 0;
+		if (i == 2000 || i == 2500) {
+			cut_bytes[i == 2500] = st->delay_cut_bytes;
+			(void)utp_setsockopt(c.s, UTP_TARGET_DELAY, i == 2000 ? 45000 : 41000);
+		}
 		(void)utp_write(c.s, test_data, 1000);
 		test_now_ms += 100;
-		c.peer_ack = test_seq_of(test_sent);
-		struct test_pkt ack = test_conn_pkt(&c, TEST_ST_STATE, c.peer_seq);
-		ack.reply_micro = reply_micro;
+		test_conn_state(&c, test_seq_of(test_sent), 0, reply_micro);
 		reply_micro -= 10000;
-		test_receive_pkt(c.ctx, c.peer, &ack);
 	}
 	test_expect(max_delay_sample == 0, "delay sample under clock drift: 0 ms, got %d", max_delay_sample);
+	unsigned long long const under = cut_bytes[1] - cut_bytes[0];
+	unsigned long long const over = st->delay_cut_bytes - cut_bytes[1];
+	test_expect(under == 0 && over > 0,
+		"the penalty for clock drift takes %llu bytes under the target, and %llu over it", under,
+		over);
 	utp_destroy(c.ctx);
 }
 
