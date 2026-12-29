@@ -383,6 +383,9 @@ struct UTPSocket {
 	bool peer_sent_sack:1;
 	// The peer has sent DATA or a FIN
 	bool peer_sent_data:1;
+	// A loss halving's cooldown (MAX_WINDOW_DECAY and one round trip) is still active: set by
+	// maybe_decay_win(), cleared by cut_window_on_timeout() and expire_halving().
+	bool halving_active:1;
 	// The UTP_ON_ERROR code of the last ICMP report that left the connection
 	// open, given when a timeout ends it; -1: none since the peer's last packet
 	int8 icmp_error;
@@ -403,8 +406,10 @@ struct UTPSocket {
 	// the peer's timestamp of the packet max_window_user came from
 	uint32 window_usec;
 	CONN_STATE state;
-	// TickCount when the last halving for loss began (wraps)
-	int64 last_rwin_decay;
+	// When the last halving for loss began, in ms (for MAX_WINDOW_DECAY) and us (for the
+	// one-RTT full-queue exemption). Valid while halving_active is true.
+	uint64 last_rwin_decay;
+	uint64 loss_halving_us;
 	// The send_nr of the last packet sent, 0 before the first. send_packet() increments it.
 	uint64 next_send_nr;
 	// next_send_nr when the window was last cut for loss, or restarted from one packet by a
@@ -417,11 +422,12 @@ struct UTPSocket {
 	uint64 loss_cut_send_nr;
 	// next_send_nr when the last halving for loss began, and the least fraction of the window that
 	// losses sharing that halving may leave: 0.5 at its start, 1 once all of it is taken. Losses of
-	// copies sent up to then share it, and so do all losses for MAX_WINDOW_DECAY.
+	// copies sent up to then share it; while halving_active is true, losses within MAX_WINDOW_DECAY
+	// share it too.
 	uint64 loss_halving_send_nr;
 	double loss_keep_ratio;
 	// The send_nr of the copy a tail loss probe replaced, while no later resend or ACK of the
-	// oldest packet has settled it; 0 otherwise, and if resent_into_full_queue() held for it.
+	// oldest packet has settled it; 0 otherwise or when that copy was exempt (loss_cut_exempt()).
 	uint64 probe_lost_send_nr;
 	// That copy's sent_window.
 	uint32 probe_lost_window;
@@ -567,12 +573,12 @@ struct UTPSocket {
 	// is_full() and is_write_full() set it each time they decide.
 	enum SendLimit : uint8 { SEND_LIMIT_NONE, SEND_LIMIT_APP, SEND_LIMIT_CWND, SEND_LIMIT_RWND };
 	SendLimit send_limit;
+	// true if we're in slow-start (exponential growth) phase; here beside send_limit to fill
+	// padding before send_limit_ms and keep sizeof(UTPSocket) within 1024 bytes.
+	bool slow_start;
 	uint64 send_limit_ms;
 	// Add the time since send_limit_ms to the stat of send_limit, then switch to `limit`.
 	void set_send_limit(SendLimit limit);
-
-	// true if we're in slow-start (exponential growth) phase
-	bool slow_start;
 
 	// the slow-start threshold, in bytes
 	size_t ssthresh;
@@ -592,6 +598,7 @@ struct UTPSocket {
 		uint64 first_resend = 0;
 		uint32 loss_cuts = 0;
 		bool slow_start = false;
+		bool halving_active = false;
 		bool pending = false; // waiting for the first ACK to judge the timeout
 	};
 	UndoState undo;
@@ -710,7 +717,9 @@ struct UTPSocket {
 		return pkt->transmissions == 1 && (pkt == mtu.probe || pkt->lost_for_size);
 	}
 
-	[[nodiscard]] bool resent_into_full_queue(const OutgoingPacket *pkt);
+	[[nodiscard]] bool halving_queue_full(uint64 now_us) const noexcept;
+	[[nodiscard]] bool loss_cut_exempt(const OutgoingPacket *pkt) const noexcept;
+	void expire_halving() noexcept;
 	void cut_window_on_loss(const OutgoingPacket *pkt, uint64 cut_send_nr);
 
 	// The shortest round trip seen recently, in microseconds
@@ -720,7 +729,7 @@ struct UTPSocket {
 	}
 
 	void maybe_decay_win(uint64 current_ms, uint64 lost_send_nr, size_t lost_window,
-		uint64 cut_send_nr) noexcept;
+		uint64 cut_send_nr);
 
 	size_t get_header_size() const
 	{

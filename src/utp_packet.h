@@ -166,7 +166,7 @@ struct OutgoingPacket {
 	// send_buffer() has clamped max_window since. The copy's loss halves the window, but does not
 	// take it below half of this.
 	uint32 sent_window;
-	uint transmissions:24;
+	uint transmissions:23;
 	// How many packets sent after this one's last send selective ACKs have newly acked since,
 	// capped at DUPLICATE_ACKS_BEFORE_RESEND. For a resend, sacked_send_nr() says which count.
 	uint sacked_after:2;
@@ -182,6 +182,8 @@ struct OutgoingPacket {
 	// written with utp_write_ref(): data holds only the header, and the payload is the
 	// caller's stream bytes at offset
 	bool by_ref:1;
+	// resent within a round trip after a loss halving began: its loss is part of that overload
+	bool resent_after_halving:1;
 	// with by_ref: stream offset of the payload's first byte
 	uint64 offset;
 	// the padded size it went out at as an MTU probe, or 0
@@ -193,6 +195,11 @@ struct OutgoingPacket {
 	// How many sends come before the first resend for congestion. An MTU probe lost for its size
 	// goes out once more, unpadded.
 	[[nodiscard]] uint first_sends() const noexcept { return lost_for_size ? 2U : 1U; }
+	// Whether this copy is a resend for congestion (past first_sends()).
+	[[nodiscard]] bool is_congestion_resend() const noexcept
+	{
+		return transmissions > first_sends();
+	}
 };
 
 // A pooled packet holds a header and payload up to the largest UDP payload of a 1500-byte

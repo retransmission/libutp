@@ -88,6 +88,7 @@ void UTPSocket::undo_spurious_timeout(bool oldest_acked, uint32 peer_time, uint3
 	// Take back the timeout's cut, and any cut since
 	max_window = undo.max_window;
 	slow_start = undo.slow_start;
+	halving_active = undo.halving_active;
 	ssthresh = undo.ssthresh;
 	_stats.loss_cuts = undo.loss_cuts;
 	_stats.loss_cut_bytes = undo.loss_cut_bytes;
@@ -143,10 +144,9 @@ int UTPSocket::ack_packet(const uint16 seq, const uint64 now, const uint32 peer_
 	// resent packet does not: its loss was answered when it was resent. Without DSACK nothing
 	// tells that only the original's ACK was lost: the peer drops the duplicate as old before it
 	// records its timestamp, so the ACK's timestamps look the same either way. An ACK of a held
-	// original repairs nothing. A packet lost for its size, an MTU probe, says nothing about
-	// congestion (RFC 8899, section 3).
+	// original repairs nothing.
 	bool const is_oldest = seq == oldest_seq();
-	if (probe_lost_send_nr != 0 && is_oldest && pkt->transmissions > 1 && !pkt->lost_for_size && last_send) {
+	if (probe_lost_send_nr != 0 && is_oldest && last_send) {
 		log(UTP_LOG_NORMAL, "Tail loss probe repaired seq_nr:%u", seq);
 		maybe_decay_win(ctx->current_ms, probe_lost_send_nr, probe_lost_window, next_send_nr);
 	}

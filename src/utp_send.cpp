@@ -271,7 +271,10 @@ void UTPSocket::send_packet(OutgoingPacket *pkt)
 	// An ended connection keeps its packets, and ACKs, timers and a send loop still reach them.
 	if (state >= CS_RESET) return;
 
-	if (pkt->transmissions == 0 || pkt->need_resend) {
+	const bool is_resend = pkt->transmissions > 0;
+	const uint64 prev_send_nr = pkt->send_nr;
+
+	if (!is_resend || pkt->need_resend) {
 		cur_window += pkt->payload;
 	} else {
 		// a fast resend of the probe goes out without the padding
@@ -308,13 +311,15 @@ void UTPSocket::send_packet(OutgoingPacket *pkt)
 	// A resend of the oldest packet restarts the timeout, as in TCP (RFC 6298, 5.3): whatever
 	// resent it, its ACK has a round trip to come back. It also supersedes any pending tail
 	// loss probe for that packet.
-	if (pkt->transmissions > 0 && pkt_seq_nr == oldest_seq()) {
+	if (is_resend && pkt_seq_nr == oldest_seq()) {
 		if (!in_close_wait())
 			rto_timeout = ctx->current_ms + retransmit_timeout;
-		probe_lost_send_nr = 0;
+		// Keep probe_lost_send_nr when send_tail_loss_probe() just armed it for this send.
+		if (probe_lost_send_nr != prev_send_nr)
+			probe_lost_send_nr = 0;
 		duplicate_ack = 0;
 	}
-	if (pkt->transmissions > 0 && pkt == mtu.probe) {
+	if (is_resend && pkt == mtu.probe) {
 		// The probe is being resent, so it was lost. Its resend is
 		// unpadded, and an ACK of it must not confirm the probe's size.
 		bool acked, unacked;
@@ -332,10 +337,13 @@ void UTPSocket::send_packet(OutgoingPacket *pkt)
 			, mtu.floor, mtu.ceiling, pkt->probe_size);
 	}
 
-	if (pkt->transmissions > 0) ++_stats.rexmit;
+	if (is_resend)
+		++_stats.rexmit;
 	pkt->transmissions++;
+	if (is_resend && pkt->is_congestion_resend())
+		pkt->resent_after_halving = halving_queue_full(pkt->time_sent);
 	bandwidth_type_t const type = (state == CS_SYN_SENT) ? connect_overhead
-		: (pkt->transmissions == 1) ? payload_bandwidth
+		: !is_resend ? payload_bandwidth
 		: retransmit_overhead;
 	if (probe_size == 0) {
 		// The packet carries ack_nr, so an ACK scheduled before it need not follow. Not while

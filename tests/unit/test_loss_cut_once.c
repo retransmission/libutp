@@ -718,6 +718,42 @@ static void check_age_of_lost_resend(const struct test_peer *peer, uint64 age_ms
 	utp_destroy(c.ctx);
 }
 
+// On a new connection a tail loss probe resends a lost packet, and the probe is lost too. The round
+// trip is by then longer than the connection's age at the probe. No loss has cut the window yet, so
+// this one does.
+static void check_lost_probe_on_new_connection(const struct test_peer *peer)
+{
+	enum { LONG_RTT_MS = 400 };
+	struct test_conn c = test_connected(peer, (uint64)test_family_floor(peer), 1, SYN_SEQ);
+	uint16 lost, next;
+	size_t const n = test_conn_fill(&c, &lost);
+	uint16 const before = (uint16)(lost - 1);
+	expect_timer_resend(&c, 12, lost, "TLP");
+
+	// the rest of the flight arrives, and lets out more packets
+	test_now_ms += 1;
+	uint32 sack = 0;
+	for (size_t i = 1; i < n; ++i)
+		sack |= test_sack_bit(before, (uint16)(lost + i));
+	test_conn_sack(&c, before, sack);
+	size_t const more = test_conn_fill(&c, &next);
+	utp_socket_stats const *st = utp_get_stats(c.s);
+	test_expect(more >= 3 && st->loss_cuts == 0, "%s: %zu packets go out after the probe (%u cuts)",
+		peer->name, more, st->loss_cuts);
+
+	test_now_ms += LONG_RTT_MS;
+	size_t const sent = test_sent_count;
+	for (size_t i = 0; i < more; ++i)
+		sack |= test_sack_bit(before, (uint16)(next + i));
+	test_conn_sack(&c, before, sack);
+	uint32 rtt_us = 0;
+	(void)utp_get_rtt(c.s, &rtt_us);
+	test_expect(times_sent_since(sent, lost) == 1 && st->loss_cuts == 1,
+		"%s: the first loss of a connection cuts (%u cuts, round trip %u us)", peer->name,
+		st->loss_cuts, rtt_us);
+	utp_destroy(c.ctx);
+}
+
 // If a tail loss probe is itself lost and RACK supersedes it by resending the oldest packet
 // (< MAX_WINDOW_DECAY after an earlier cut), ACKing RACK's resend >= MAX_WINDOW_DECAY later is
 // not a TLP repair and does not trigger a delayed cut.
@@ -953,6 +989,7 @@ static void check_family(const struct test_peer *peer)
 		check_age_of_lost_resend(peer, age_ms, 0);
 		check_age_of_lost_resend(peer, age_ms, 1);
 	}
+	check_lost_probe_on_new_connection(peer);
 	check_lost_probe_superseded_by_rack(peer);
 	check_undo_restores_cut_boundary(peer);
 	check_undo_preserves_resend_missing_provenance(peer);

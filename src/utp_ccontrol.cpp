@@ -273,23 +273,51 @@ int UTPSocket::apply_ccontrol(const size_t bytes_acked,
 	return delay_sample_ms;
 }
 
-// Whether the last halving for loss answers for the loss of the resend of `pkt` in flight: a
-// resend within a round trip of the halving goes into the queue that dropped the original.
-// A second halving for that one overload would leave the path to other senders.
-bool UTPSocket::resent_into_full_queue(const OutgoingPacket *const pkt)
+// Whether the queue may still be full from the last halving for loss: within one round trip of
+// when it began, and not ended by a timeout or expired since.
+bool UTPSocket::halving_queue_full(const uint64 now_us) const noexcept
 {
-	if (pkt->transmissions <= pkt->first_sends())
+	if (!halving_active)
 		return false;
-	// The clocks of time_sent and last_rwin_decay may have different zeros: compare ages.
-	const int64 sent_ago_ms = int64(utp_socket_microseconds(ctx, this) - pkt->time_sent) / 1000;
-	return int64(ctx->current_ms) - last_rwin_decay - sent_ago_ms <= int64(rtt_ms());
+	const auto elapsed = clock_elapsed(now_us, loss_halving_us);
+	// Before the first RTT sample, rtt_us is 0; fall back to rto (ms -> us). On a 0-us-RTT path
+	// (e.g. coarse custom clock), match the halving's cached ms tick so same-ACK resends stay
+	// exempt even if an uncached custom microsecond clock ticks before send_packet().
+	if (!got_rtt)
+		return elapsed && *elapsed <= uint64(rto) * 1000;
+	if (rtt_us == 0)
+		return ctx->current_ms == last_rwin_decay;
+	return elapsed && *elapsed <= rtt_us;
+}
+
+// Whether the loss of the copy of `pkt` in flight makes no congestion cut: the first loss of an
+// MTU probe, or a resend sent into the still-full queue within a round trip of a halving.
+bool UTPSocket::loss_cut_exempt(const OutgoingPacket *const pkt) const noexcept
+{
+	return probe_lost_first_time(pkt) || pkt->resent_after_halving;
+}
+
+// Expire the time-based halving cooldowns once both MAX_WINDOW_DECAY and a round trip have
+// elapsed, so 32-bit clocks cannot wrap back into either window. Reads current_ms only.
+void UTPSocket::expire_halving() noexcept
+{
+	if (!halving_active)
+		return;
+	const auto elapsed = clock_elapsed(ctx->current_ms, last_rwin_decay);
+	const uint64 queue_ms = got_rtt ? rtt_us / 1000 : uint64(rto);
+	if (!elapsed || *elapsed >= std::max<uint64>(MAX_WINDOW_DECAY, queue_ms + 1000))
+		halving_active = false;
 }
 
 // The window cut for the loss of the copy of `pkt` in flight. None for the first loss of an MTU
 // probe, nor for a loss that the last halving answers for. `cut_send_nr` is maybe_decay_win()'s.
 void UTPSocket::cut_window_on_loss(const OutgoingPacket *const pkt, const uint64 cut_send_nr)
 {
-	if (!probe_lost_first_time(pkt) && !resent_into_full_queue(pkt))
+	// A pending tail loss probe deferred the congestion cut for the copy it replaced: judge that
+	// copy before send_packet() clears probe_lost_send_nr, even if the probe copy itself is exempt.
+	if (probe_lost_send_nr != 0 && pkt == oldest_packet())
+		maybe_decay_win(ctx->current_ms, probe_lost_send_nr, probe_lost_window, cut_send_nr);
+	if (!loss_cut_exempt(pkt))
 		maybe_decay_win(ctx->current_ms, pkt->send_nr, pkt->sent_window, cut_send_nr);
 }
 
@@ -307,40 +335,56 @@ static bool can_decay_win(const UTPSocket *conn, uint64 msec) noexcept
 // `cut_send_nr` is the new cut boundary. If the window shrank since that copy
 // went out, cut only what is left to half of `lost_window`, and move the
 // boundary only past the copies that this answers for. A loss of a copy sent
-// before the last halving for loss began, or found less than MAX_WINDOW_DECAY
-// after that, takes no more than what is left of that halving. Never drop
-// below two full packets, RFC 6817's MIN_CWND (or MIN_WINDOW_SIZE): with one
-// in flight, no later packet's ACK can show its loss, and a window below one
-// could hold every new packet until a timeout.
+// before the last halving for loss began — or, while halving_active is true,
+// found less than MAX_WINDOW_DECAY after it — takes no more than what is left
+// of that halving. Never drop below two full packets, RFC 6817's MIN_CWND (or
+// MIN_WINDOW_SIZE): with one in flight, no later packet's ACK can show its
+// loss, and a window below one could hold every new packet until a timeout.
 void UTPSocket::maybe_decay_win(const uint64 current_ms, const uint64 lost_send_nr,
-	const size_t lost_window, const uint64 cut_send_nr) noexcept
+	const size_t lost_window, const uint64 cut_send_nr)
 {
 	if (lost_send_nr <= loss_cut_send_nr || lost_window / 2 >= max_window)
 		return;
 	const size_t before = max_window;
-	if (lost_send_nr > loss_halving_send_nr && can_decay_win(this, current_ms)) {
+	const bool new_halving = lost_send_nr > loss_halving_send_nr
+		&& (!halving_active || can_decay_win(this, current_ms));
+	if (new_halving) {
+		// Read the clock before mutating halving state so a callback sees consistent state.
+		const uint64 halving_us = utp_socket_microseconds(ctx, this);
 		if (before >= lost_window)
 			loss_cut_send_nr = cut_send_nr;
 		loss_halving_send_nr = cut_send_nr;
 		loss_keep_ratio = 0.5;
 		last_rwin_decay = current_ms;
+		loss_halving_us = halving_us;
+		halving_active = true;
 	} else if (loss_keep_ratio >= 1) {
 		return;
 	}
 	const size_t floor = window_floor(this, before);
 	max_window = std::max({std::max(before, lost_window) / 2, size_t(before * loss_keep_ratio), floor});
-	if (max_window < before) {
+	const bool shrunk = max_window < before;
+	if (shrunk) {
 		if (loss_keep_ratio <= 0.5) // the first cut of this halving
 			++_stats.loss_cuts;
 		_stats.loss_cut_bytes += before - max_window;
+	}
+	if ((shrunk || new_halving)
+		&& (next_send_nr > cut_send_nr || (shrunk && loss_cut_send_nr < cut_send_nr))) {
 		for (int i = 0; i < cur_window_packets; ++i) {
 			OutgoingPacket *const pkt = outbuf.get(seq_nr - i - 1);
 			if (pkt == NULL)
 				continue;
-			if (pkt->send_nr > cut_send_nr) // this ACK resent it before the cut: count it as sent after
-				pkt->sent_window = uint32(max_window);
-			else if (pkt->sent_window / 2 >= max_window) // answered, even if the window grows again
+			if (pkt->send_nr > cut_send_nr) {
+				// this ACK resent it before the cut: count it as sent after
+				if (shrunk)
+					pkt->sent_window = uint32(max_window);
+				if (new_halving && pkt->is_congestion_resend())
+					pkt->resent_after_halving = true;
+			} else if (shrunk && pkt->sent_window / 2 >= max_window) {
+				// answered, even if the window grows again
 				loss_cut_send_nr = std::max(loss_cut_send_nr, pkt->send_nr);
+			}
 		}
 	}
 	loss_keep_ratio = before >= lost_window || max_window <= floor
@@ -401,6 +445,7 @@ void UTPSocket::cut_window_on_timeout(const int packet_size)
 			if (pending) {
 				undo.max_window = max_window;
 				undo.slow_start = slow_start;
+				undo.halving_active = halving_active;
 				undo.ssthresh = ssthresh;
 				undo.loss_cuts = _stats.loss_cuts;
 				undo.loss_cut_bytes = _stats.loss_cut_bytes;
@@ -432,6 +477,7 @@ void UTPSocket::cut_window_on_timeout(const int packet_size)
 		max_window = packet_size;
 		slow_start = true;
 		if (cur_window_packets == 0) inflight_peak = 0;
+		halving_active = false;
 		loss_cut_send_nr = next_send_nr;
 	}
 }

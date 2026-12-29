@@ -90,15 +90,23 @@ void UTPSocket::send_tail_loss_probe()
 		OutgoingPacket *pkt = outbuf.get(oldest);
 		if (pkt != NULL && pkt->transmissions > 0 && !pkt->need_resend
 			&& (rto_due || utp_socket_microseconds(ctx, this) - pkt->time_sent >= uint64(probe_timeout) * 1000U)) {
-			// 0, no loss to answer for: see ack_packet()
-			const uint64 lost_send_nr = resent_into_full_queue(pkt) ? 0 : pkt->send_nr;
-			const uint32 lost_window = pkt->sent_window;
-			probe_sent = true;
+			const uint64 prev_send_nr = pkt->send_nr;
 			log(UTP_LOG_NORMAL, "Tail loss probe. Resend seq_nr:%u", oldest);
-			send_packet(pkt);
-			probe_lost_send_nr = lost_send_nr;
-			probe_lost_window = lost_window;
+			// UTP_LOG_NORMAL may re-enter and close, ACK, or resend the oldest packet.
+			if (state >= CS_RESET || in_close_wait() || state == CS_FIN_SENT
+				|| probe_sent || timeout_resent || max_window_user == 0)
+				return;
+			pkt = outbuf.get(oldest);
+			if (pkt == NULL || pkt->transmissions == 0 || pkt->need_resend
+				|| oldest != oldest_seq() || pkt->send_nr != prev_send_nr)
+				return;
+			// Arm probe state before send_packet() so a re-entrant UTP_SENDTO ACK sees the probe
+			// and leaves no stale state when send_packet() returns.
+			probe_sent = true;
+			probe_lost_send_nr = loss_cut_exempt(pkt) ? 0 : pkt->send_nr;
+			probe_lost_window = pkt->sent_window;
 			skip_fast_resend_past(oldest);
+			send_packet(pkt);
 		}
 	}
 }
@@ -184,6 +192,8 @@ void UTPSocket::check_timeouts()
 		"state:%s cur_window_packets:%u",
 		(int)(rto_timeout - ctx->current_ms), (uint)max_window, (uint)cur_window,
 		statenames[state], cur_window_packets);
+
+	expire_halving();
 
 	if (!in_close_wait()) flush_packets();
 
