@@ -58,20 +58,6 @@ enum bandwidth_type_t {
 	header_overhead, retransmit_overhead
 };
 
-#ifdef WIN32
-	#ifdef _MSC_VER
-		#include "libutp_inet_ntop.h"
-	#endif
-
-	// newer versions of MSVC define these in errno.h
-	#ifndef ECONNRESET
-		#define ECONNRESET WSAECONNRESET
-		#define EMSGSIZE WSAEMSGSIZE
-		#define ECONNREFUSED WSAECONNREFUSED
-		#define ETIMEDOUT WSAETIMEDOUT
-	#endif
-#endif
-
 struct RST_Info {
 	RST_Info() = default;
 

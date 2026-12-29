@@ -21,7 +21,7 @@
  */
 
 // for rand_s(), before <stdlib.h>
-#if defined(WIN32) && !defined(_CRT_RAND_S)
+#if defined(_WIN32) && !defined(_CRT_RAND_S)
 	#define _CRT_RAND_S
 #endif
 #include <stdlib.h>
@@ -53,7 +53,7 @@
 // Guard arc4random() by each platform's <stdlib.h> visibility macro so strict POSIX flags
 // (e.g. -D_POSIX_C_SOURCE) fall back cleanly. Linux uses getrandom() across glibc 2.25+,
 // musl, and uClibc-ng.
-#if defined(WIN32)
+#if defined(_WIN32)
 	#define UTP_RANDOM_WIN32 1
 #elif (defined(__APPLE__) && defined(__DARWIN_C_LEVEL) && defined(__DARWIN_C_FULL) \
 		&& __DARWIN_C_LEVEL >= __DARWIN_C_FULL) \
@@ -97,7 +97,7 @@
 static uint32_t route_mtu(const struct sockaddr *address, socklen_t address_len)
 {
 	int const family = address->sa_family;
-#ifdef WIN32
+#ifdef _WIN32
 	SOCKET const fd = socket(family, SOCK_DGRAM, 0);
 	if (fd == INVALID_SOCKET) return 0;
 #else
@@ -116,7 +116,7 @@ static uint32_t route_mtu(const struct sockaddr *address, socklen_t address_len)
 			family == AF_INET6 ? IPV6_MTU : IP_MTU, (char*)&mtu, &len) != 0) {
 		mtu = 0;
 	}
-#ifdef WIN32
+#ifdef _WIN32
 	closesocket(fd);
 #else
 	close(fd);

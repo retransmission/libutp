@@ -38,7 +38,7 @@ static void check_held_ms(void)
 	utp_destroy(ctx);
 }
 
-#ifndef WIN32
+#ifndef _WIN32
 #ifdef __APPLE__
 #define DEFAULT_CLOCK CLOCK_MONOTONIC_RAW
 #else
@@ -115,7 +115,7 @@ static void check_earlier_set_time_is_raised(void)
 int main(void)
 {
 	check_held_ms();
-#ifndef WIN32
+#ifndef _WIN32
 	check_default_clock_is_the_os_clock();
 	check_cleared_time_stays_ahead();
 	check_earlier_set_time_is_raised();
