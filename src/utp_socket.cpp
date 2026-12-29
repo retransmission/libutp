@@ -134,6 +134,7 @@ utp_socket*	utp_create_socket(utp_context *ctx)
 	conn->last_rcv_win			= ctx->opt_rcvbuf;
 	conn->got_fin				= false;
 	conn->icmp_soft				= false;
+	conn->nodelay				= false;
 	conn->icmp_error			= -1;
 	conn->probe_sent			= false;
 	conn->timeout_resent		= false;
@@ -234,6 +235,10 @@ int utp_setsockopt(UTPSocket* conn, int opt, int val)
 		conn->icmp_soft = val ? true : false;
 		return 0;
 
+	case UTP_NODELAY:
+		conn->nodelay = val != 0;
+		return 0;
+
 	case UTP_WRITE_REF:
 		// every byte of the stream is written the same way
 		if (conn->write_offset != 0) return -1;
@@ -254,6 +259,7 @@ int utp_getsockopt(UTPSocket* conn, int opt)
 		case UTP_RCVBUF:		return conn->opt_rcvbuf;
 		case UTP_TARGET_DELAY:	return conn->target_delay;
 		case UTP_ICMP_SOFT:		return conn->icmp_soft ? 1 : 0;
+		case UTP_NODELAY:		return conn->nodelay ? 1 : 0;
 		case UTP_WRITE_REF:		return conn->write_ref;
 	}
 

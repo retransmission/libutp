@@ -372,6 +372,8 @@ struct UTPSocket {
 	bool got_fin:1;
 	// UTP_ICMP_SOFT: take every ICMP error as soft
 	bool icmp_soft:1;
+	// UTP_NODELAY: do not hold a last packet that is not full (flush_packets())
+	bool nodelay:1;
 	// A tail loss probe went out since the peer last acknowledged the oldest packet
 	bool probe_sent:1;
 	// A timeout has resent since the peer last acknowledged a packet (retransmit_count skips
@@ -872,7 +874,7 @@ struct UTPSocket {
 	// The application's clock may be a 32-bit counter, and wrap (utp_clock_floor()).
 	[[nodiscard]] bool window_probe_due() const noexcept
 	{
-		return (int)(ctx->current_ms - zerowindow_time) >= 0;
+		return cur_window == 0 && (int)(ctx->current_ms - zerowindow_time) >= 0;
 	}
 	// How long (ms) a peer window too small for a full packet holds new packets before a window
 	// probe goes out. The peer may never announce that the window opened (libtorrent does not), or

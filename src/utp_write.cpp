@@ -27,7 +27,7 @@
 
 #include "utp_socket.h"
 
-// @payload: number of bytes to send
+// @payload: number of bytes to send; at most packet_size - unsent when extending an unsent packet
 // @flags: either ST_DATA, or ST_FIN
 // @iovec: base address of iovec array, or NULL for bytes written with utp_write_ref()
 // @num_iovecs: number of iovecs in array
@@ -41,96 +41,84 @@ void UTPSocket::write_outgoing_packet(size_t payload, uint flags, struct utp_iov
 		assert(cur_window == 0);
 	}
 
-	size_t packet_size = get_packet_size();
+	assert(cur_window_packets < OUTGOING_BUFFER_MAX_SIZE);
+	assert(flags == ST_DATA || flags == ST_FIN);
+
+	const size_t packet_size = get_packet_size();
+	const size_t header_size = get_header_size();
 	const bool by_ref = iovec == NULL;
-	do {
-		assert(cur_window_packets < OUTGOING_BUFFER_MAX_SIZE);
-		assert(flags == ST_DATA || flags == ST_FIN);
+	OutgoingPacket *pkt = cur_window_packets > 0 ? outbuf.get(seq_nr - 1) : NULL;
+	bool append = true;
 
-		size_t added = 0;
+	// if there's any room left in the last packet in the window
+	// and it hasn't been sent yet, fill that frame first
+	// Every unsent packet was written the same way as these bytes (UTP_WRITE_REF; and
+	// utp_write_ref_copy() leaves the socket copying), so they extend it.
+	if (payload && pkt && !pkt->transmissions && pkt->payload < packet_size) {
+		assert(pkt->by_ref == by_ref);
+		// write_bytes() caps payload to the room left in the unsent packet
+		assert(payload <= packet_size - pkt->payload);
+		const size_t needed = header_size + (by_ref ? 0 : pkt->payload + payload);
+		if (needed > pkt->capacity) {
+			// The packet outgrows its buffer: the MTU is above POOLED_PACKET_DATA (from a
+			// caller's MTU callback) and a pooled first packet is appended to, or the MTU
+			// has grown since the packet was allocated.
+			pkt = grow_packet(ctx, pkt, needed, header_size + (by_ref ? 0 : pkt->payload));
+			outbuf.put(seq_nr - 1, pkt);
+		}
+		append = false;
+		assert(!pkt->need_resend);
+	} else {
+		// Create the packet to send.
+		pkt = alloc_packet(ctx, header_size + (by_ref ? 0 : payload));
+		pkt->by_ref = by_ref && payload > 0;
+		pkt->offset = write_offset;
+	}
 
-		OutgoingPacket *pkt = NULL;
+	if (payload && !by_ref) {
+		assert(flags == ST_DATA);
 
-		if (cur_window_packets > 0) {
-			pkt = outbuf.get(seq_nr - 1);
+		// Fill it with data from the upper layer.
+		unsigned char *p = pkt->data + header_size + pkt->payload;
+		size_t needed = payload;
+
+		for (size_t i = 0; i < num_iovecs && needed; i++) {
+			if (iovec[i].iov_len == 0)
+				continue;
+
+			size_t num = std::min(needed, iovec[i].iov_len);
+			memcpy(p, iovec[i].iov_base, num);
+
+			p += num;
+
+			iovec[i].iov_len -= num;
+			// iovec[i].iov_base += num, without void* arithmetic
+			iovec[i].iov_base = (byte*)iovec[i].iov_base + num;
+			needed -= num;
 		}
 
-		const size_t header_size = get_header_size();
-		bool append = true;
+		assert(needed == 0);
+	}
+	pkt->payload += payload;
+	pkt->length = header_size + pkt->payload;
+	write_offset += payload;
+	last_rcv_win = get_rcv_window();
 
-		// if there's any room left in the last packet in the window
-		// and it hasn't been sent yet, fill that frame first
-		// Every unsent packet was written the same way as these bytes (UTP_WRITE_REF; and
-		// utp_write_ref_copy() leaves the socket copying), so they extend it.
-		if (payload && pkt && !pkt->transmissions && pkt->payload < packet_size) {
-			assert(pkt->by_ref == by_ref);
-			// Use the previous unsent packet
-			added = std::min(payload + pkt->payload, std::max(packet_size, pkt->payload)) - pkt->payload;
-			const size_t needed = header_size + (by_ref ? 0 : pkt->payload + added);
-			if (needed > pkt->capacity) {
-				// The packet outgrows its buffer: the MTU is above POOLED_PACKET_DATA (from a
-				// caller's MTU callback) and a pooled first packet is appended to, or the MTU
-				// has grown since the packet was allocated.
-				pkt = grow_packet(ctx, pkt, needed, header_size + (by_ref ? 0 : pkt->payload));
-				outbuf.put(seq_nr - 1, pkt);
-			}
-			append = false;
-			assert(!pkt->need_resend);
-		} else {
-			// Create the packet to send.
-			added = payload;
-			pkt = alloc_packet(ctx, header_size + (by_ref ? 0 : added));
-			pkt->by_ref = by_ref && added > 0;
-			pkt->offset = write_offset;
-		}
+	PacketFormatV1* p1 = (PacketFormatV1*)pkt->data;
+	p1->set_version_and_type(1, flags);
+	p1->ext = 0;
+	p1->connid = conn_id_send;
+	p1->windowsize = (uint32)last_rcv_win;
+	p1->ack_nr = ack_nr;
 
-		if (added && !by_ref) {
-			assert(flags == ST_DATA);
-
-			// Fill it with data from the upper layer.
-			unsigned char *p = pkt->data + header_size + pkt->payload;
-			size_t needed = added;
-
-			for (size_t i = 0; i < num_iovecs && needed; i++) {
-				if (iovec[i].iov_len == 0)
-					continue;
-
-				size_t num = std::min(needed, iovec[i].iov_len);
-				memcpy(p, iovec[i].iov_base, num);
-
-				p += num;
-
-				iovec[i].iov_len -= num;
-				iovec[i].iov_base = (byte*)iovec[i].iov_base + num;	// iovec[i].iov_base += num, but without void* pointers
-				needed -= num;
-			}
-
-			assert(needed == 0);
-		}
-		pkt->payload += added;
-		pkt->length = header_size + pkt->payload;
-		write_offset += added;
-		last_rcv_win = get_rcv_window();
-
-		PacketFormatV1* p1 = (PacketFormatV1*)pkt->data;
-		p1->set_version_and_type(1, flags);
-		p1->ext = 0;
-		p1->connid = conn_id_send;
-		p1->windowsize = (uint32)last_rcv_win;
-		p1->ack_nr = ack_nr;
-
-		if (append) {
-			// Remember the message in the outgoing queue.
-			outbuf.ensure_size(seq_nr, cur_window_packets);
-			outbuf.put(seq_nr, pkt);
-			p1->seq_nr = seq_nr;
-			seq_nr++;
-			cur_window_packets++;
-		}
-
-		payload -= added;
-
-	} while (payload);
+	if (append) {
+		// Remember the message in the outgoing queue.
+		outbuf.ensure_size(seq_nr, cur_window_packets);
+		outbuf.put(seq_nr, pkt);
+		p1->seq_nr = seq_nr;
+		seq_nr++;
+		cur_window_packets++;
+	}
 
 	if (flush) flush_packets();
 }
@@ -272,21 +260,28 @@ static ssize_t write_bytes(utp_socket *conn, struct utp_iovec *iovec, size_t num
 		// Send an outgoing packet.
 		// Also add it to the outgoing of packets that have been sent but not ACKed.
 
+		// Fill an unsent partial packet first without spilling into a new partial one that
+		// UTP_NODELAY would send mid-write.
+		const size_t unsent = conn->unsent_payload();
+		const size_t chunk = unsent > 0 && unsent < packet_size
+			? std::min(bytes, packet_size - unsent) : num_to_send;
+
 		// When flush_packets() sends each full packet as soon as it is written, every pass of
 		// this loop adds packet_size bytes and one packet to the window, until is_write_full().
 		// Count those passes, write their packets, and send them with one flush.
-		size_t const packets = conn->packets_per_flush(bytes, packet_size);
+		size_t const packets = chunk == packet_size
+			? conn->packets_per_flush(bytes, packet_size) : 1;
 		for (size_t i = 1; i <= packets; ++i) {
-			bytes -= num_to_send;
-			sent  += num_to_send;
+			bytes -= chunk;
+			sent  += chunk;
 
 			UTP_DEBUG_LOG(conn->log, "Writing packet %u of %u. seq_nr:%u ack_nr:%u wnd:%u/%u/%u rcv_win:%u size:%u cur_window_packets:%u",
 				(uint)i, (uint)packets, conn->seq_nr, conn->ack_nr,
 				(uint)conn->cur_window,
 				(uint)conn->max_window, (uint)conn->max_window_user,
-				(uint)conn->last_rcv_win, (uint)num_to_send,
+				(uint)conn->last_rcv_win, (uint)chunk,
 				conn->cur_window_packets);
-			conn->write_outgoing_packet(num_to_send, ST_DATA, iovec, num_iovecs, i == packets);
+			conn->write_outgoing_packet(chunk, ST_DATA, iovec, num_iovecs, i == packets);
 		}
 		// The sendto callback may have closed or aborted the connection, or filled the window.
 		// After a close, the next packet written would take the place of the queued FIN.

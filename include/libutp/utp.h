@@ -165,6 +165,9 @@ enum {
 	UTP_TARGET_DELAY,	// the queueing delay LEDBAT aims at, in us, at least 1; setting less returns -1
 	UTP_ICMP_SOFT,		// socket only: while connecting, utp_process_icmp() takes no ICMP error as the end of the connection
 	UTP_WRITE_REF,	// socket only: 1 before the first stream byte makes the socket write by reference; see utp_write_ref()
+	UTP_NODELAY,	// socket only: 1 sends the end of a write, and utp_close()'s FIN, at once;
+			// 0, the default, holds a packet that is not full while earlier ones are unacked, so
+			// that the next write can fill it. Set it before a write that no other follows soon.
 
 	UTP_ARRAY_SIZE	// must be last
 };

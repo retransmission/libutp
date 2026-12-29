@@ -466,19 +466,23 @@ bool UTPSocket::flush_packets()
 			if (flush_from == i) flush_from = i + 1;
 			continue;
 		}
-		// Is the window full? Each packet waits for the room of a full one, until a window
-		// probe is due: then one that fits the window goes. A resend of the oldest packet goes out
-		// even past the window, as in TCP (RFC 6582, 3.2): the peer's window may stay under one
-		// packet, and in CS_GOT_FIN no timeout resends.
-		const bool resend = pkt->transmissions > 0;
-		const size_t room = window_probe_due() ? pkt->payload : packet_size;
-		if (is_full(room, resend) && !(resend && i == oldest)) return true;
+		// Is the window full? Each data packet waits for the room of a full one, until a window
+		// probe is due: then one that fits the window goes. A payloadless packet (ST_FIN) takes
+		// no window bytes. A resend of the oldest packet goes out even past the window, as in TCP
+		// (RFC 6582, 3.2): the peer's window may stay under one packet, and in CS_GOT_FIN no
+		// timeout resends.
+		if (pkt->payload > 0) {
+			const bool resend = pkt->transmissions > 0;
+			const size_t room = window_probe_due() ? pkt->payload : packet_size;
+			if (is_full(room, resend) && !(resend && i == oldest)) return true;
+		}
 
-		// Nagle check
+		// Nagle check, unless UTP_NODELAY is set:
 		// don't send the last packet if we have one packet in-flight
 		// and the current packet is still smaller than packet_size.
 		// A resend cannot grow: it goes.
-		if (i != ((seq_nr - 1) & ACK_NR_MASK) ||
+		if (nodelay ||
+			i != ((seq_nr - 1) & ACK_NR_MASK) ||
 			cur_window_packets == 1 ||
 			pkt->payload >= packet_size ||
 			pkt->transmissions > 0) {
@@ -490,10 +494,9 @@ bool UTPSocket::flush_packets()
 }
 
 // Whether flush_packets() would send each full packet written from now on as soon as it is
-// written, while the window has room: no packet waits to be sent, except perhaps a partial last
-// packet, which the next write fills. Not while an MTU probe is due: is_full() then keeps room
-// for its padding, or holds new packets for a lone probe. Not when the next send_packet() resets
-// the MTU search: packets after it take the new packet size.
+// written, while the window has room: no packet waits to be sent. Not while an MTU probe is due:
+// is_full() then keeps room for its padding, or holds new packets for a lone probe. Not when the
+// next send_packet() resets the MTU search: packets after it take the new packet size.
 bool UTPSocket::sends_each_new_packet()
 {
 	if (mtu_reset_due()) return false;
@@ -504,8 +507,7 @@ bool UTPSocket::sends_each_new_packet()
 	if (flush_from == seq_nr) return true;
 	if (flush_from != uint16(seq_nr - 1)) return false;
 	const OutgoingPacket *last = outbuf.get(seq_nr - 1);
-	return last == NULL
-		|| (last->transmissions > 0 ? !last->need_resend : last->payload < get_packet_size());
+	return last == NULL || (last->transmissions > 0 && !last->need_resend);
 }
 
 // The new packets of `packet_size` bytes that a write of `bytes` may queue for one
