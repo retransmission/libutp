@@ -47,10 +47,11 @@ static void check_limits(const struct test_peer *peer)
 	// Data waits for the congestion window.
 	uint16 first;
 	(void)test_conn_fill(&c, &first);
+	uint16 const last = test_seq_of(test_sent);
 	expect(peer, "window full", after_100ms(&c, limits_now(&c)), 100, 0, 0);
 
 	// All acked, and the app has nothing more.
-	test_conn_ack(&c, test_seq_of(test_sent));
+	test_conn_ack(&c, last);
 	expect(peer, "all acked", after_100ms(&c, limits_now(&c)), 0, 0, 100);
 
 	// One small packet in flight, with room for more.

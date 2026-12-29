@@ -78,6 +78,7 @@ void utp_initialize_socket(	utp_socket *conn,
 
 	conn->last_got_packet		= conn->ctx->current_ms;
 	conn->last_sent_packet		= conn->ctx->current_ms;
+	conn->inflight_peak_ms		= conn->ctx->current_ms;
 	// Offset ahead of current_ms until update_delays() runs so utp_get_delays() wraps to a
 	// huge age (0x90000000) and utp_process_udp_received() can detect whether update_delays()
 	// ran during UTP_ON_ACCEPT.
@@ -146,8 +147,8 @@ utp_socket*	utp_create_socket(utp_context *ctx)
 	conn->average_delay			= 0;
 	conn->current_delay_samples	= 0;
 	conn->cur_window			= 0;
-	conn->delay_decrease_fraction = 0;
-	conn->delay_increase_fraction = 0;
+	conn->window_fraction		= 0;
+	conn->slower_path_ms		= 0;
 	conn->eof_pkt				= 0;
 	conn->last_maxed_out_window	= 0;
 	conn->current_delay_sum		= 0;

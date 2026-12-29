@@ -950,26 +950,35 @@ static void check_probe_timeout_then_sack(void)
 	utp_destroy(c.ctx);
 }
 
-// Five packets, the first two lost: a selective ACK of the other three resends both, and cuts the
-// window. No ACK for 100 ms: the tail loss probe resends the first. Then a selective ACK of the
-// second's resend, delayed on the way back: that loss was answered when it was resent, so it cuts
-// nothing more. `first_resend_lost`: the first's resend was lost too, and the ACK of the probe's
-// copy repairs that second loss, one more cut; else the ACK answers that resend, and repairs nothing.
+// Nine packets: the first is lost and cuts the window. More than a round trip later, a selective
+// ACK resends two more packets from that flight (`first` and `first + 1`) without a new cut, past
+// the full-queue resend window. No ACK for 100 ms: the tail loss probe resends `first`. Then a
+// selective ACK of `first + 1`'s resend arrives: not the oldest packet, so it neither triggers the
+// probe's cut nor clears it. `first_resend_lost`: `first`'s resend was lost too, and the probe's
+// copy arrives and cuts; else the ACK answers `first`'s earlier resend and cuts nothing more.
 static void check_probe_repair_other_resend(int first_resend_lost)
 {
 	long grown;
 	struct test_conn c = connect_grown(&grown);
-	test_expect(utp_write(c.s, test_data, 5 * DATA_SIZE) == 5 * DATA_SIZE, "send five packets");
+	test_expect(utp_write(c.s, test_data, 9 * DATA_SIZE) == 9 * DATA_SIZE, "send nine packets");
 	uint16 const last = test_seq_of(test_sent);
+	uint16 const cut0 = (uint16)(last - 8);
 	uint16 const first = (uint16)(last - 4), before = (uint16)(first - 1);
 	uint32 const later = test_sack_bit(before, (uint16)(first + 2)) | test_sack_bit(before, (uint16)(first + 3))
 		| test_sack_bit(before, (uint16)(first + 4));
 	unsigned const cuts = utp_get_stats(c.s)->loss_cuts;
 
 	test_now_ms += RTT_MS;
+	test_conn_sack_lost(&c, cut0);
+	test_conn_ack(&c, before);
+	test_expect(utp_get_stats(c.s)->loss_cuts == cuts + 1, "first loss cuts once");
+
+	// Past 1 RTT after the halving: resending `first` and `first + 1` is not exempt if lost again.
+	test_now_ms += 100;
 	uint64 const resent_ms = test_now_ms;
 	test_conn_sack(&c, before, later);
-	test_expect(utp_get_stats(c.s)->loss_cuts == cuts + 1, "the selective ACK resends both, one cut");
+	test_expect(utp_get_stats(c.s)->loss_cuts == cuts + 1,
+		"pre-cut holes resend without a new cut");
 	test_now_ms += 100;
 	utp_check_timeouts(c.ctx);
 	uint64 const probe_ms = test_now_ms;
@@ -988,8 +997,9 @@ static void check_probe_repair_other_resend(int first_resend_lost)
 	p.reply_micro = (uint32)((test_now_ms - (first_resend_lost ? probe_ms : resent_ms)) * 1000);
 	test_receive_pkt(c.ctx, c.peer, &p);
 	unsigned const got = utp_get_stats(c.s)->loss_cuts - cuts;
-	test_expect(got == 1u + (unsigned)first_resend_lost, "probe, then a SACK of another resend%s: %u cuts",
-		first_resend_lost ? ", first resend lost" : "", got);
+	unsigned const want = first_resend_lost ? 2u : 1u;
+	test_expect(got == want, "probe, then a SACK of another resend%s: %u cuts (want %u)",
+		first_resend_lost ? ", first resend lost" : "", got, want);
 	utp_destroy(c.ctx);
 }
 

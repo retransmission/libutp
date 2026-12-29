@@ -1,0 +1,354 @@
+/*
+ * A queueing delay over the target shrinks the congestion window by BEP 29's formula: 3000 bytes
+ * per round trip x (delay - target) / target, whatever the size of the window. More than 5 targets
+ * for longer than a round trip mean that the path got slower: that also cuts the window, once, to
+ * what fills the path up to the target.
+ */
+#include "utp_test.h"
+
+enum {
+	BASE_RTT_MS = 50,
+	BASE_DELAY_US = 1000, // what the peer reports while the queue is empty
+	TARGET_US = 20000,
+	SLOWER_PATH_US = 5 * TARGET_US, // the longest delay that gets the formula only
+	SYN_SEQ = 0x3001
+};
+
+// A connection, and the queueing delay on its path.
+struct flow {
+	struct test_conn c;
+	size_t payload; // of a full packet
+	uint32 queue_us;
+};
+
+static void receive_state(struct flow *f, uint16 ack_nr, uint64 sack)
+{
+	f->c.peer_ack = ack_nr;
+	struct test_pkt p = test_conn_pkt(&f->c, TEST_ST_STATE, f->c.peer_seq);
+	p.reply_micro = BASE_DELAY_US + f->queue_us;
+	p.sack = sack;
+	p.sack_len = sack ? 8 : 0;
+	test_receive_pkt(f->c.ctx, f->c.peer, &p);
+}
+
+// Fill the delay history without ACKing a packet: libutp takes the lowest of its three samples.
+static void set_queue(struct flow *f, uint32 queue_us)
+{
+	f->queue_us = queue_us;
+	for (int i = 0; i < 3; ++i) {
+		test_peer_window ^= 1; // window update, not a duplicate ACK
+		receive_state(f, f->c.peer_ack, 0);
+	}
+}
+
+// Fill the window with full packets. Returns how many.
+static uint16 send_flight(struct flow *f)
+{
+	size_t const before = test_sent_count;
+	while (utp_write(f->c.s, test_data, sizeof test_data / f->payload * f->payload) > 0) {}
+	return (uint16)(test_sent_count - before);
+}
+
+// An ACK for each `per_ack` packets of the last `packets` sent, or one for all of them if 0.
+static void ack_flight(struct flow *f, uint16 packets, uint16 per_ack)
+{
+	uint16 const last = test_seq_of(test_sent);
+	for (; per_ack != 0 && packets > per_ack; packets = (uint16)(packets - per_ack))
+		receive_state(f, (uint16)(last - packets + per_ack), 0);
+	receive_state(f, last, 0);
+}
+
+// Fill the window 100 ms after the last ACK, and ACK all of it a round trip later: longer after the
+// last ACK than any round trip before. Returns the bytes that the window lost.
+static long round_trip(struct flow *f, uint16 per_ack)
+{
+	long const before = test_max_window;
+	test_now_ms += 100;
+	uint16 const packets = send_flight(f);
+	test_now_ms += BASE_RTT_MS + f->queue_us / 1000;
+	ack_flight(f, packets, per_ack);
+	return before - test_max_window;
+}
+
+// A connection with a window of `packets` packets, all of them acked, on a path with a queue of
+// `queue_us`.
+static struct flow new_flow(const struct test_peer *peer, size_t packets, uint32 queue_us)
+{
+	enum { NO_LIMIT = 1 << 22 };
+	int const mtu = test_family_floor(peer);
+	struct flow f = { .c = test_connected(peer, (uint64)mtu, BASE_RTT_MS, SYN_SEQ),
+		.payload = (size_t)mtu - TEST_HEADER };
+	test_peer_window = NO_LIMIT;
+	(void)utp_setsockopt(f.c.s, UTP_TARGET_DELAY, TARGET_US);
+	(void)utp_setsockopt(f.c.s, UTP_SNDBUF, (int)(packets * f.payload));
+	for (int i = 0; i < 14; ++i)
+		(void)round_trip(&f, 0);
+	test_expect(test_max_window == (long)(packets * f.payload),
+		"%s: a window of %zu packets (%ld bytes)", peer->name, packets, test_max_window);
+	(void)utp_setsockopt(f.c.s, UTP_SNDBUF, NO_LIMIT);
+	set_queue(&f, queue_us);
+	return f;
+}
+
+// The bytes that the formula takes in a round trip, a whole number in each check. libutp can take
+// one more, as it keeps the part of a byte that an ACK before added.
+static long formula(const struct flow *f)
+{
+	return (long)(0.5 - test_ledbat_gain(1, 1, f->queue_us, TARGET_US));
+}
+
+// A round trip takes the same bytes off a small window and a large one, in one ACK or in many.
+static void check_formula(const struct test_peer *peer, size_t packets, uint32 queue_us,
+	uint16 per_ack)
+{
+	struct flow f = new_flow(peer, packets, queue_us);
+	long const before = test_max_window, cut = round_trip(&f, per_ack);
+	utp_socket_stats const *st = utp_get_stats(f.c.s);
+	test_expect(cut >= formula(&f) && cut <= formula(&f) + 1
+		&& st->delay_cut_bytes == (uint64)cut && st->loss_cuts == 0,
+		"formula %s: %u us of queue take %ld of %ld bytes, %u packets per ACK (want %ld)",
+		peer->name, queue_us, cut, before, per_ack, formula(&f));
+	utp_destroy(f.c.ctx);
+}
+
+static void check_formulas(const struct test_peer *peer)
+{
+	static uint32 const queues[] = {
+		TARGET_US * 101 / 100, TARGET_US * 3 / 2, TARGET_US * 3, SLOWER_PATH_US,
+	};
+	for (size_t i = 0; i < sizeof queues / sizeof queues[0]; ++i)
+		for (size_t packets = 24; packets <= 240; packets *= 10)
+			for (uint16 per_ack = 0; per_ack < 3; ++per_ack)
+				check_formula(peer, packets, queues[i], per_ack);
+}
+
+// ACKs that each add or take less than a byte, in turn, keep the window within a byte of their sum.
+static void check_fractions(const struct test_peer *peer)
+{
+	enum { ACKS = 120, WINDOW = 200 };
+	struct flow f = new_flow(peer, WINDOW, TARGET_US);
+	double const start = (double)test_max_window;
+	double sum = 0;
+	uint16 ack_nr = f.c.peer_ack;
+	(void)send_flight(&f);
+	test_now_ms += BASE_RTT_MS + TARGET_US / 1000;
+	int exact = 0, small = 0;
+	for (int i = 0; i < ACKS; ++i) {
+		set_queue(&f, i % 3 == 0 ? TARGET_US - 700 : TARGET_US + 900);
+		receive_state(&f, ++ack_nr, 0);
+		double const gain = test_ledbat_gain(1, WINDOW, f.queue_us, TARGET_US);
+		sum += gain;
+		double const off = start + sum - (double)test_max_window;
+		small += gain > -1 && gain < 1;
+		exact += off > -1.01 && off < 1.01; // the part of a byte yet to add, and rounding
+	}
+	test_expect(exact == ACKS && small == ACKS && sum < -10,
+		"fractions %s: %d of %d ACKs count for less than a byte, %d add up (%.1f to %ld)",
+		peer->name, small, (int)ACKS, exact, start, test_max_window);
+	utp_destroy(f.c.ctx);
+}
+
+// Delay takes the window to two packets, and no lower.
+static void check_floor(const struct test_peer *peer, uint32 queue_us)
+{
+	struct flow f = new_flow(peer, 24, queue_us);
+	for (int i = 0; i < 14; ++i)
+		(void)round_trip(&f, 0);
+	test_expect(test_max_window == (long)(2 * f.payload) && send_flight(&f) == 2,
+		"floor %s: %u us of queue leave two packets (%ld bytes)",
+		peer->name, queue_us, test_max_window);
+	utp_destroy(f.c.ctx);
+}
+
+// A round trip in which the delay takes the formula's bytes and no more. Less if the flight was
+// smaller than the one before.
+static void expect_formula(struct flow *f, uint16 per_ack, const char *what)
+{
+	long const cut = round_trip(f, per_ack);
+	test_expect(cut > 0 && cut <= formula(f) + 1,
+		"%s %s, %u packets per ACK: %ld bytes less, to %ld (at most %ld)",
+		what, f->c.peer->name, per_ack, cut, test_max_window, formula(f) + 1);
+}
+
+// A round trip that cuts the window to what fills the path up to the target. Before the cut and
+// after it, the ACKs take the formula's bytes.
+static void expect_cut(struct flow *f, uint16 per_ack, const char *what)
+{
+	double const base_us = BASE_RTT_MS * 1000.0;
+	long const most = (long)(test_max_window * (base_us + TARGET_US) / (base_us + f->queue_us));
+	(void)round_trip(f, per_ack);
+	test_expect(test_max_window <= most && test_max_window >= most - formula(f) - 1,
+		"%s %s, %u packets per ACK: cut to %ld (want %ld to %ld)",
+		what, f->c.peer->name, per_ack, test_max_window, most - formula(f) - 1, most);
+}
+
+// The cut comes once the delay was over 5 targets for longer than a round trip. It is the only one
+// until the delay was under the target.
+static void check_slower_path(const struct test_peer *peer, uint16 per_ack)
+{
+	struct flow f = new_flow(peer, 800, SLOWER_PATH_US + 1);
+	expect_formula(&f, per_ack, "over 5 targets for a round trip");
+	set_queue(&f, SLOWER_PATH_US);
+	expect_formula(&f, per_ack, "5 targets");
+	set_queue(&f, SLOWER_PATH_US + 1);
+	expect_formula(&f, per_ack, "over 5 targets, first round trip");
+	expect_cut(&f, per_ack, "over 5 targets, second round trip");
+	expect_formula(&f, per_ack, "after the cut");
+	expect_formula(&f, per_ack, "two round trips after it");
+	set_queue(&f, 8 * TARGET_US);
+	expect_formula(&f, per_ack, "8 targets after it");
+	set_queue(&f, 3 * TARGET_US);
+	expect_formula(&f, per_ack, "down to 3 targets");
+	set_queue(&f, 6 * TARGET_US);
+	expect_formula(&f, per_ack, "back at 6 targets");
+	expect_formula(&f, per_ack, "still at 6 targets");
+
+	set_queue(&f, TARGET_US / 2);
+	test_expect(round_trip(&f, per_ack) < 0, "%s: the window grows under the target", peer->name);
+	set_queue(&f, 6 * TARGET_US);
+	expect_formula(&f, per_ack, "6 targets, first round trip");
+	expect_cut(&f, per_ack, "6 targets, second round trip");
+	utp_destroy(f.c.ctx);
+}
+
+// The path pauses for `pause_us` and then goes on, so the ACKs of one flight come in a burst. They
+// take the formula's bytes off the window, and nothing cuts it. Before the pause and after it the
+// queue is `queue_us`: over the target if other senders hold it there.
+static void check_pause(const struct test_peer *peer, uint32 queue_us, uint32 pause_us,
+	uint16 per_ack)
+{
+	enum { ROUNDS = 3 };
+	struct flow f = new_flow(peer, 800, queue_us);
+	for (int i = 0; i < ROUNDS; ++i)
+		(void)round_trip(&f, per_ack);
+	long const start = test_max_window;
+	// the most that a round trip takes without a pause
+	long const steady = queue_us > TARGET_US ? formula(&f) + 1 : 0;
+	uint16 const packets = send_flight(&f);
+	test_now_ms += BASE_RTT_MS + pause_us / 1000;
+	f.queue_us = pause_us;
+	long const least = start - formula(&f) - 1;
+	ack_flight(&f, packets, per_ack);
+	long const paused = test_max_window;
+	set_queue(&f, queue_us);
+	for (int i = 0; i < ROUNDS; ++i)
+		(void)round_trip(&f, per_ack);
+	test_expect(paused >= least && test_max_window >= paused - ROUNDS * steady,
+		"pause %s, %u us at a queue of %u, %u packets per ACK: %ld to %ld (at least %ld), then %ld",
+		peer->name, pause_us, queue_us, per_ack, start, paused, least, test_max_window);
+	utp_destroy(f.c.ctx);
+}
+
+// A loss halves the window while more than that is in flight. The rest of the flight is part of one
+// round trip, and takes no more than the bytes of one.
+static void check_after_loss(const struct test_peer *peer)
+{
+	enum { FLIGHT = 60 };
+	struct flow f = new_flow(peer, FLIGHT, TARGET_US * 3 / 2);
+	long const half = test_max_window / 2;
+	uint16 const acked = f.c.peer_ack;
+	(void)send_flight(&f);
+	test_now_ms += BASE_RTT_MS + f.queue_us / 1000;
+
+	// The first packet is lost. A selective ACK of the three after it, without a delay sample,
+	// shows it. The others follow one by one.
+	struct test_pkt p = test_conn_pkt(&f.c, TEST_ST_STATE, f.c.peer_seq);
+	p.reply_micro = 0;
+	uint64 sack = p.sack = 7;
+	p.sack_len = 4;
+	test_receive_pkt(f.c.ctx, peer, &p);
+	for (int i = 3; i < FLIGHT - 1; ++i) {
+		sack |= (uint64)1 << i;
+		receive_state(&f, acked, sack);
+	}
+	long const cut = half - test_max_window;
+	long const least = formula(&f) * (FLIGHT - 4) / FLIGHT;
+	test_expect(utp_get_stats(f.c.s)->loss_cuts == 1 && cut >= least && cut <= formula(&f) + 1,
+		"after a loss %s: the rest of the flight takes %ld of %ld bytes (want %ld to %ld)",
+		peer->name, cut, half, least, formula(&f) + 1);
+	utp_destroy(f.c.ctx);
+}
+
+// The packets that a timeout resends take no more than the formula's bytes.
+static void check_after_timeout(const struct test_peer *peer)
+{
+	enum { MEASURED = 4 };
+	struct flow f = new_flow(peer, 24, 0);
+	uint16 ack_nr = f.c.peer_ack;
+	(void)send_flight(&f);
+	for (int i = 0; i < 2; ++i) { // the tail loss probe, then the timeout
+		test_now_ms += 10000;
+		utp_check_timeouts(f.c.ctx);
+	}
+	test_expect(test_timeouts == 1 && test_max_window == (long)f.payload,
+		"timeout %s: one packet (%ld bytes)", peer->name, test_max_window);
+	for (int i = 0; i < 16; ++i) { // grow it again
+		test_now_ms += BASE_RTT_MS;
+		receive_state(&f, ++ack_nr, 0);
+	}
+	long const before = test_max_window;
+	set_queue(&f, 2 * TARGET_US);
+	for (int i = 0; i < MEASURED; ++i)
+		receive_state(&f, ++ack_nr, 0);
+	long const cut = before - test_max_window;
+	long const most = (long)(formula(&f) * MEASURED * f.payload / test_max_window) + 1;
+	test_expect(cut > 0 && cut <= most, "timeout %s: %d ACKs take %ld of %ld bytes (at most %ld)",
+		peer->name, (int)MEASURED, cut, before, most);
+	utp_destroy(f.c.ctx);
+}
+
+// test_probe_out() leaves a padded MTU probe the oldest packet in flight. The formula counts the
+// payload acked, not the probe's padding: with the probe in flight, and with it acked.
+static void check_with_probe(void)
+{
+	enum { MTU = 1452 };
+	struct flow f = { .c = test_probe_out(&test_ipv4, MTU, SYN_SEQ) };
+	f.payload = test_sent_len - TEST_HEADER;
+	uint16 const before = (uint16)(f.c.probe - 1), last = test_seq_of(test_sent);
+	uint32 const probes_lost = utp_get_stats(f.c.s)->mtu_probes_lost;
+	test_expect(test_dontfrag_len > test_sent_len && (uint16)(last - before) >= 3,
+		"probe: a padded one goes out with two packets or more after it");
+	test_expect(utp_setsockopt(f.c.s, UTP_TARGET_DELAY, TARGET_US) == 0, "probe: set the target");
+	long const start = test_max_window;
+	f.c.peer_ack = before;
+	test_now_ms += BASE_RTT_MS;
+	set_queue(&f, 2 * TARGET_US);
+	receive_state(&f, before, test_sack_bit(before, (uint16)(before + 2)));
+	long const in_flight = test_max_window;
+	test_expect(in_flight < start && utp_get_stats(f.c.s)->mtu_probes_lost == probes_lost,
+		"probe: the window shrinks from %ld to %ld with the probe in flight", start, in_flight);
+	receive_state(&f, last, 0);
+	double const payload = (double)((uint16)(last - before) * f.payload);
+	double const least = formula(&f) * payload / start, most = formula(&f) * payload / in_flight;
+	long const cut = start - test_max_window;
+	test_expect(cut >= least - 1 && cut <= most + 1,
+		"probe: %.0f bytes of payload take %ld bytes (want %.1f to %.1f)",
+		payload, cut, least, most);
+	size_t const sent = test_sent_count;
+	(void)utp_write(f.c.s, test_data, f.payload);
+	test_expect(test_sent_count > sent, "probe: write again once the flight is acked");
+	utp_destroy(f.c.ctx);
+}
+
+static void check_family(const struct test_peer *peer)
+{
+	check_formulas(peer);
+	check_fractions(peer);
+	check_floor(peer, 2 * TARGET_US);
+	check_floor(peer, 100 * TARGET_US);
+	for (uint16 per_ack = 0; per_ack < 3; ++per_ack)
+		check_slower_path(peer, per_ack);
+	for (uint16 per_ack = 1; per_ack < 3; ++per_ack) {
+		check_pause(peer, TARGET_US * 4 / 5, 600000, per_ack);
+		check_pause(peer, TARGET_US * 11 / 10, 10 * TARGET_US, per_ack);
+	}
+	check_after_loss(peer);
+	check_after_timeout(peer);
+}
+
+int main(void)
+{
+	(void)test_each_family(check_family);
+	check_with_probe();
+	return test_result();
+}

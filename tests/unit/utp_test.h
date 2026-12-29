@@ -244,6 +244,10 @@ void test_conn_grow(struct test_conn *c, int rounds);
 // Fill the window, and `rtt_ms` later ack all of it with a timestamp
 // difference of `delay_us`; returns max_window after the ACK.
 long test_conn_round_trip(struct test_conn *c, uint64 rtt_ms, uint32 delay_us);
+// BEP 29's change of the window for an ACK of `acked` bytes at a queueing delay of `delay_us`: 3000
+// bytes per round trip, times the distance from the target. `round_trip` is what a round trip acks:
+// the window, or the flight if that is larger.
+double test_ledbat_gain(size_t acked, size_t round_trip, uint32 delay_us, uint32 target_us);
 // Lose `lost`: ACK up to the packet before it and selectively ACK the three
 // after it, which makes libutp resend it.
 void test_conn_sack_lost(struct test_conn *c, uint16 lost);

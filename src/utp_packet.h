@@ -163,9 +163,8 @@ struct OutgoingPacket {
 	uint64 time_sent; // microseconds
 	uint64 send_nr; // per-socket transmission ordinal, updated in send_packet()
 	// max_window when this copy went out, less any loss cut for the same ACK, and scaled if
-	// send_buffer() has clamped max_window since. The copy's loss and the delay its ACK
-	// reports share one halving: unless the window has grown since, they take it to half of this
-	// and no lower.
+	// send_buffer() has clamped max_window since. The copy's loss halves the window, but does not
+	// take it below half of this.
 	uint32 sent_window;
 	uint transmissions:24;
 	// How many packets sent after this one's last send selective ACKs have newly acked since,

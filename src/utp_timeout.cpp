@@ -90,7 +90,8 @@ void UTPSocket::send_tail_loss_probe()
 		OutgoingPacket *pkt = outbuf.get(oldest);
 		if (pkt != NULL && pkt->transmissions > 0 && !pkt->need_resend
 			&& (rto_due || utp_socket_microseconds(ctx, this) - pkt->time_sent >= uint64(probe_timeout) * 1000U)) {
-			const uint64 lost_send_nr = pkt->send_nr;
+			// 0, no loss to answer for: see ack_packet()
+			const uint64 lost_send_nr = resent_into_full_queue(pkt) ? 0 : pkt->send_nr;
 			const uint32 lost_window = pkt->sent_window;
 			probe_sent = true;
 			log(UTP_LOG_NORMAL, "Tail loss probe. Resend seq_nr:%u", oldest);

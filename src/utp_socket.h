@@ -28,7 +28,6 @@
 #include <stdio.h>
 
 #include <algorithm>
-#include <limits>
 
 #include "utp_types.h"
 #include "utp_packedsockaddr.h"
@@ -354,11 +353,13 @@ struct UTPSocket {
 	// maximum window size, in bytes
 	size_t max_window;
 
-	// The part of a byte left over from window decreases above the delay target, in [0, 1).
-	double delay_decrease_fraction;
-	// The part of a byte left over from window increases below the delay target, in [0, 1).
+	// The part of a byte that apply_ccontrol() has yet to add to max_window, in [0, 1).
 	// Never reset: a stale remainder is worth less than a byte.
-	double delay_increase_fraction;
+	double window_fraction;
+	// When the delay went over SLOWER_PATH_TARGETS, or 0. Once the window was cut for that, it is
+	// SLOWER_PATH_ANSWERED until the delay is under the target.
+	static constexpr uint64 SLOWER_PATH_ANSWERED = std::numeric_limits<uint64>::max();
+	uint64 slower_path_ms;
 	// UTP_SNDBUF setting, in bytes
 	size_t opt_sndbuf;
 	// UTP_RCVBUF setting, in bytes
@@ -415,7 +416,7 @@ struct UTPSocket {
 	uint64 loss_halving_send_nr;
 	double loss_keep_ratio;
 	// The send_nr of the copy a tail loss probe replaced, while no later resend or ACK of the
-	// oldest packet has settled it; 0 otherwise.
+	// oldest packet has settled it; 0 otherwise, and if resent_into_full_queue() held for it.
 	uint64 probe_lost_send_nr;
 	// That copy's sent_window.
 	uint32 probe_lost_window;
@@ -699,9 +700,21 @@ struct UTPSocket {
 
 	// A probe lost the first time was most likely too big: no congestion response for it (RFC
 	// 8899, section 3)
-	bool probe_lost_first_time(const OutgoingPacket *pkt) const
+	bool probe_lost_first_time(const OutgoingPacket *pkt) const noexcept
 	{
 		return pkt->transmissions == 1 && (pkt == mtu.probe || pkt->lost_for_size);
+	}
+
+	// Whether the last halving for loss answers for the loss of the resend of `pkt` in flight: a
+	// resend within a round trip of the halving goes into the queue that dropped the original.
+	// A second halving for that one overload would leave the path to other senders.
+	[[nodiscard]] bool resent_into_full_queue(const OutgoingPacket *pkt)
+	{
+		if (pkt->transmissions <= (pkt->lost_for_size ? 2U : 1U))
+			return false;
+		// The clocks of time_sent and last_rwin_decay may have different zeros: compare ages.
+		const int64 sent_ago_ms = int64(utp_socket_microseconds(ctx, this) - pkt->time_sent) / 1000;
+		return int64(ctx->current_ms) - last_rwin_decay - sent_ago_ms <= int64(rtt_ms());
 	}
 
 	// The shortest round trip seen recently, in microseconds
@@ -806,19 +819,12 @@ struct UTPSocket {
 	void cut_window_on_timeout(int packet_size);
 	bool retransmit_on_timeout();
 	void check_timeouts();
-	// The payload in one ACK whose delay may shrink the window: what the window does not answer
-	// for already, less late ACKs of an earlier copy, which say nothing of the last one's window.
-	struct DelayCredit {
-		size_t bytes = 0;
-		size_t sent_window = std::numeric_limits<size_t>::max(); // the lowest of its packets
-	};
-	int ack_packet(uint16 seq, uint64 now, uint32 peer_time, uint32 peer_reply_micro, DelayCredit& credit);
+	int ack_packet(uint16 seq, uint64 now, uint32 peer_time, uint32 peer_reply_micro);
 	[[nodiscard]] size_t selective_ack_bytes(uint base, const byte* mask, byte len, int64& min_rtt, uint64 now, uint32 peer_time, uint32 peer_reply_micro, bool& newly_acked, uint64& max_sacked_send_nr) const noexcept;
-	void selective_ack(uint base, const byte *mask, byte len, uint64 now, uint32 peer_time, uint32 peer_reply_micro, uint64 cut_send_nr, DelayCredit& credit);
+	void selective_ack(uint base, const byte *mask, byte len, uint64 now, uint32 peer_time,
+		uint32 peer_reply_micro, uint64 cut_send_nr);
 	void resend_lost(uint16 v, OutgoingPacket *pkt, uint64 cut_send_nr);
-	[[nodiscard]] size_t delay_decrease(const DelayCredit& credit, double overshoot) noexcept;
-	int apply_ccontrol(size_t bytes_acked, const DelayCredit& credit, size_t prev_peer_window,
-		uint32 actual_delay, int64 min_rtt);
+	int apply_ccontrol(size_t bytes_acked, size_t prev_peer_window, uint32 actual_delay, int64 min_rtt);
 	// returns the max number of bytes of payload the uTP
 	// connection is allowed to send
 	size_t get_packet_size() const { return mtu.floor - get_header_size(); }
@@ -968,11 +974,10 @@ struct AckCount {
 AckCount count_acked(UTPSocket *conn, const PacketFormatV1 *pf1, const uint16 pk_ack_nr,
 	const byte *selack_ptr, const uint64 time);
 void ack_sent_packets(UTPSocket *conn, const PacketFormatV1 *pf1, const uint16 pk_ack_nr,
-	const uint64 time, const int acks, UTPSocket::DelayCredit &credit);
+	const uint64 time, const int acks);
 void count_duplicate_ack(UTPSocket *conn, const PacketFormatV1 *pf1, const uint16 pk_ack_nr,
 	const uint8 pk_flags, const byte *selack_ptr, const AckCount &count, const uint64 time);
 void resend_losses(UTPSocket *conn, const PacketFormatV1 *pf1, const uint16 pk_ack_nr,
-	const uint8 pk_flags, const byte *selack_ptr, const uint64 time, const uint64 cut_send_nr,
-	UTPSocket::DelayCredit &credit);
+	const uint8 pk_flags, const byte *selack_ptr, const uint64 time, const uint64 cut_send_nr);
 
 #endif //__UTP_SOCKET_H__

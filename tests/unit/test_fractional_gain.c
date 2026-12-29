@@ -138,7 +138,8 @@ static utp_socket *warm_in_congestion_avoidance(utp_context **ctx, byte *syn,
 		test_expect_mtu("lower path MTU", &test_ipv4, "ICMP", UDP_MTU, UDP_MTU, UDP_MTU);
 	}
 
-	set_delay_us(*ctx, syn, test_seq_of(test_sent), DELAY_TARGET_US / 2);
+	// more than three quarters of the target
+	set_delay_us(*ctx, syn, test_seq_of(test_sent), DELAY_TARGET_US * 9 / 10);
 	send_and_ack_pkt(*ctx, s, syn);
 	return s;
 }

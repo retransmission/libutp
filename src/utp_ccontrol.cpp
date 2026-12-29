@@ -24,6 +24,8 @@
 #include <limits.h>
 
 #include <algorithm>
+#include <limits>
+#include <optional>
 
 #include "utp_socket.h"
 
@@ -32,40 +34,49 @@
 // in one window have 0 delay, window size will increase by this number.
 // Typically it's less. TCP increases one MSS per RTT, which is 1500
 #define MAX_CWND_INCREASE_BYTES_PER_RTT 3000
+// A queueing delay of more than this many times the target, for longer than a round trip, means
+// that the path got slower. A pause of the path ends sooner.
+#define SLOWER_PATH_TARGETS 5
 // An idle connection's window decays at a timeout only after this many ms without an ACK: the old
 // 1 s RTO floor, so a sender that pauses between bursts keeps its window as before MIN_RTO fell.
 #define MIN_IDLE_DECAY 1000
 // this is the minimum max_window value. It can never drop below this
 #define MIN_WINDOW_SIZE 10
 
-size_t UTPSocket::delay_decrease(const DelayCredit& credit, const double overshoot) noexcept
+// Elapsed time from `start` to `now`, or nullopt if the clock stepped backward. Exact for 64-bit
+// monotonic clocks and wrap-safe for 32-bit counters (a drop from a 32-bit value by >= 2^31 is a
+// wrap, matching utp_clock_floor()).
+static std::optional<uint64> clock_elapsed(const uint64 now, const uint64 start) noexcept
 {
-	// Delay alone never takes the window below two packets:
-	// RFC 6817's MIN_CWND, which LEDBAT++ requires. Below that,
-	// nothing is in flight to measure the delay with. Nor does it go
-	// below half of the window the ACKed packets were sent under, which
-	// it shares with loss cuts (maybe_decay_win()).
-	const size_t floor = std::max(2 * get_packet_size(), credit.sent_window / 2);
-	const size_t limit = max_window - std::min(max_window, floor);
-	const double gain = delay_decrease_fraction + credit.bytes * std::min(overshoot, 0.5);
-	const size_t whole_bytes = static_cast<size_t>(gain);
-	delay_decrease_fraction = gain - whole_bytes;
-	return std::min(whole_bytes, limit);
+	if (now >= start)
+		return now - start;
+	if (start <= std::numeric_limits<uint32>::max() && start - now >= 0x80000000ULL) {
+		// Both fit in uint32 (now < start <= UINT32_MAX); unsigned diff gives the wrapped delta.
+		return uint32(now) - uint32(start);
+	}
+	return std::nullopt;
+}
+
+// Delay and loss cuts never take the window below two full packets, RFC 6817's MIN_CWND (or
+// MIN_WINDOW_SIZE). Never raise a window that is already smaller.
+static size_t window_floor(const UTPSocket *const conn, const size_t current) noexcept
+{
+	return std::min(current, std::max<size_t>(2 * conn->get_packet_size(), MIN_WINDOW_SIZE));
 }
 
 // Returns the delay sample for UTP_ON_DELAY_SAMPLE, in ms: our delay before
 // the clock drift penalty.
-int UTPSocket::apply_ccontrol(const size_t bytes_acked, const DelayCredit& credit,
+int UTPSocket::apply_ccontrol(const size_t bytes_acked,
 	const size_t prev_peer_window, const uint32 actual_delay, const int64 min_rtt)
 {
 	// the delay can never be greater than the rtt. The min_rtt
 	// variable is the RTT in microseconds
 
 	assert(min_rtt >= 0);
-	int32 our_delay = std::min<uint32>(our_hist.get_value(), uint32(min_rtt));
-	assert(our_delay != INT_MAX);
-	assert(our_delay >= 0);
-	const int delay_sample_ms = our_delay / 1000;
+	// our_hist.get_value() <= UINT32_MAX and min_rtt >= 0, so our_delay is non-negative and fits
+	// in int64 even after adding clock-drift penalty (no 32-bit signed overflow).
+	int64 our_delay = std::min<int64>(our_hist.get_value(), min_rtt);
+	const int delay_sample_ms = int(std::min<int64>(our_delay / 1000, INT_MAX));
 
 	// target is microseconds
 	int target = target_delay;
@@ -86,39 +97,31 @@ int UTPSocket::apply_ccontrol(const size_t bytes_acked, const DelayCredit& credi
 		our_delay += penalty;
 	}
 
-	double off_target = target - our_delay;
+	double const off_target = double(int64(target) - our_delay);
 
-	// the min around the bytes_acked protects against the case where the window size was recently
-	// shrunk and the number of acked bytes exceeds that. This is considered no more than one full
-	// window, in order to keep the gain within sane boundries.
+	// The part of a round trip that this ACK stands for. After a cut, a flight larger than the
+	// window is still to be acked: it is one round trip too. If a round trip passed since the
+	// last sample, the peak is stale and the current flight is what counts.
 	assert(bytes_acked > 0);
-	double window_factor = std::min<double>(bytes_acked, max_window) / std::max<double>(max_window, bytes_acked);
+	const auto peak_age_ms = clock_elapsed(ctx->current_ms, inflight_peak_ms);
+	bool const new_peak = peak_age_ms && *peak_age_ms >= std::max<uint>(rtt_ms(), 1U);
+	size_t const flight_peak = new_peak ? cur_window + bytes_acked : inflight_peak;
+	// Nested std::max(), not an initializer list (see UTPSocket::max_send()).
+	double const window_factor = double(bytes_acked)
+		// NOLINTNEXTLINE(modernize-min-max-use-initializer-list)
+		/ double(std::max(std::max(max_window, flight_peak), bytes_acked));
 
-	double scaled_gain;
-	if (off_target >= 0) {
-		// Below the target, grow by at most MAX_CWND_INCREASE_BYTES_PER_RTT per round trip:
-		//
-		//    (off_target / target) * (bytes_acked / max_window) * MAX_CWND_INCREASE_BYTES_PER_RTT
-		//
-		// scaling the increase by the fraction of the window this ack represents, and by how far
-		// below the target the delay is. off_target is at most target, so a garbage delay (a
-		// wrapped timestamp, a malicious peer) cannot grow the window faster.
-		double delay_factor = off_target / target;
-		scaled_gain = MAX_CWND_INCREASE_BYTES_PER_RTT * window_factor * delay_factor;
-
-		// the +1. is to allow for floating point imprecision
-		assert(scaled_gain <= 1. + MAX_CWND_INCREASE_BYTES_PER_RTT * window_factor);
-	} else {
-		// Above the target, shrink in proportion to the window and to how far the delay
-		// overshoots, by at most half the window per round trip: LEDBAT++'s multiplicative
-		// decrease (§4.2, draft-irtf-iccrg-ledbat-plus-plus). A fixed gain would shrink a
-		// large window by a few kilobytes per round trip, so the queue it built when the
-		// bottleneck slowed down would take tens of seconds to drain. The clock drift
-		// penalty above counts as overshoot too: a peer that slows its clock to look less
-		// loaded gets the window a truly loaded path would.
-		const double overshoot = -off_target / target;
-		scaled_gain = -double(delay_decrease(credit, overshoot));
-	}
+	// BEP 29: per round trip, grow by at most MAX_CWND_INCREASE_BYTES_PER_RTT below the target, and
+	// shrink above it by the same measure:
+	//
+	//    (off_target / target) * window_factor * MAX_CWND_INCREASE_BYTES_PER_RTT
+	//
+	// off_target is at most target, so a garbage delay (a wrapped timestamp, a malicious peer)
+	// cannot grow the window faster. The decrease does not depend on the size of the window: other
+	// senders can hold the delay above our target, and a decrease in proportion to the window
+	// would then leave them the whole path.
+	double const delay_factor = off_target / target;
+	double scaled_gain = MAX_CWND_INCREASE_BYTES_PER_RTT * window_factor * delay_factor;
 
 	if (scaled_gain > 0 && ctx->current_ms - last_maxed_out_window > 1000) {
 		// if it was more than 1 second since we tried to send a packet
@@ -137,23 +140,52 @@ int UTPSocket::apply_ccontrol(const size_t bytes_acked, const DelayCredit& credi
 	uint64 const larger_peer_window = std::max(prev_peer_window, max_window_user);
 	uint64 const growth_limit = std::max<uint64>(max_window, 2 * larger_peer_window);
 
-	size_t ledbat_cwnd;
-	if (scaled_gain > 0) {
-		// An ACK of one packet can earn less than a byte: carry the fraction to the next ACK.
-		const double total_gain = delay_increase_fraction + scaled_gain;
-		const size_t whole_bytes = static_cast<size_t>(total_gain);
-		ledbat_cwnd = size_t(std::min<uint64>(max_window + whole_bytes, growth_limit));
-		delay_increase_fraction = total_gain - whole_bytes;
-	} else {
-		ledbat_cwnd = (max_window + scaled_gain < MIN_WINDOW_SIZE) ? MIN_WINDOW_SIZE : (size_t)(max_window + scaled_gain);
+	// The gain of one ACK can be less than a byte: carry the fraction to the next ACK.
+	// |total_gain| <= MAX_CWND_INCREASE_BYTES_PER_RTT * (UINT32_MAX + penalty) + 1 (< 2^53), so
+	// int64(total_gain) is exact and in range without calling libm floor().
+	double const total_gain = window_fraction + scaled_gain;
+	int64 whole_bytes = int64(total_gain);
+	window_fraction = total_gain - double(whole_bytes);
+	if (window_fraction < 0.0) {
+		window_fraction += 1.0;
+		--whole_bytes;
+	}
+	// Guard against rounding up to 1.0 (e.g. total_gain in [-2^-54, 0), or x87 80-bit excess
+	// precision before storing to 64-bit double): 1.0 - DBL_EPSILON / 2 is the largest double < 1.
+	if (window_fraction > 1.0 - 0.5 * std::numeric_limits<double>::epsilon()) {
+		window_fraction = 0.0;
+		++whole_bytes;
 	}
 
-	// Only a negative gain, a delay over the target, makes the window smaller here.
+	size_t const floor = window_floor(this, max_window);
+	// max_window <= send_buffer() <= INT_MAX (UTP_SNDBUF is int) and whole_bytes <=
+	// MAX_CWND_INCREASE_BYTES_PER_RTT, so the clamped value fits non-negatively in size_t
+	// (32-bit too) and every operand fits in int64.
+	size_t ledbat_cwnd = size_t(clamp<int64>(int64(max_window) + whole_bytes,
+		int64(floor), int64(growth_limit)));
+
+	// When the path gets slower, its queue holds more than the decrease above can drain in minutes.
+	// Cut the window once to what fills the path up to the target.
+	bool const answered = slower_path_ms == SLOWER_PATH_ANSWERED;
+	if (off_target >= 0) {
+		slower_path_ms = 0;
+	} else if (delay_factor >= 1 - SLOWER_PATH_TARGETS) {
+		if (!answered) slower_path_ms = 0;
+	} else if (slower_path_ms == 0) {
+		slower_path_ms = ctx->current_ms;
+	} else if (!answered && ctx->current_ms - slower_path_ms > rtt_ms()) {
+		double const base_rtt = double(shortest_rtt());
+		ledbat_cwnd = std::max(floor,
+			size_t(ledbat_cwnd * (base_rtt + target) / (base_rtt + our_delay)));
+		slower_path_ms = SLOWER_PATH_ANSWERED;
+	}
+
+	// Only a delay over the target makes the window smaller here.
 	size_t const before = max_window;
-	// The delay sample lags the queue by a round trip, in which slow start doubles the window,
-	// so the queue is about twice what the sample shows. Exiting at a quarter of the target
-	// keeps that doubling under the target.
-	bool const delay_exit = slow_start && our_delay > target / 4;
+	// At the target no window grows, so senders keep the shares that slow start gave them:
+	// an early exit leaves the path to those that double for longer. A later one overfills
+	// the queue, as the delay sample lags it by a round trip, in which the window doubles.
+	bool const delay_exit = slow_start && double(our_delay) > target * 0.75;
 	if (slow_start && !delay_exit) {
 		// TCP-style slow start: the window grows by what was acked, doubling every
 		// round trip until it reaches ssthresh or the delay nears the target. One ACK
@@ -181,8 +213,10 @@ int UTPSocket::apply_ccontrol(const size_t bytes_acked, const DelayCredit& credi
 	}
 	// a new sample each round trip, from what was in flight before this ACK. At least 1 ms: under
 	// 0.5 ms rtt_ms() is 0, and each ACK would start a sample.
-	if (ctx->current_ms - inflight_peak_ms >= std::max<uint>(rtt_ms(), 1U)) {
+	if (new_peak) {
 		inflight_peak = cur_window + bytes_acked;
+		inflight_peak_ms = ctx->current_ms;
+	} else if (!peak_age_ms) {
 		inflight_peak_ms = ctx->current_ms;
 	}
 	if (max_window < before) _stats.delay_cut_bytes += before - max_window;
@@ -193,7 +227,7 @@ int UTPSocket::apply_ccontrol(const size_t bytes_acked, const DelayCredit& credi
 	const size_t unclamped = std::min(before, max_window);
 	max_window = clamp<size_t>(max_window, MIN_WINDOW_SIZE, send_buffer());
 	if (max_window < unclamped) {
-		// send_buffer() clamped the window, which is no answer to a loss or a delay: scale
+		// send_buffer() clamped the window, which is no answer to a loss: scale
 		// the windows of the packets in flight with it.
 		const double scale = double(max_window) / unclamped;
 		for (int i = 0; i < cur_window_packets; ++i) {
@@ -213,7 +247,8 @@ int UTPSocket::apply_ccontrol(const size_t bytes_acked, const DelayCredit& credi
 		slow_start = false;
 	}
 
-	// used in parse_log.py
+	// used in parse_log.py. our_delay <= UINT32_MAX + penalty and their_hist <= UINT32_MAX, so
+	// both millisecond delays fit in int.
 	log(UTP_LOG_NORMAL, "actual_delay:%u our_delay:%d their_delay:%u off_target:%d max_window:%u "
 			"delay_base:%u delay_sum:%d target_delay:%d acked_bytes:%u cur_window:%u "
 			"scaled_gain:%f rtt:%u rate:" I64u " wnduser:%u rto:%u timeout:%d get_microseconds:" I64u " "
@@ -222,7 +257,7 @@ int UTPSocket::apply_ccontrol(const size_t bytes_acked, const DelayCredit& credi
 			"current_delay_sum:%" PRId64 " "
 			"current_delay_samples:%d average_delay_base:%d last_maxed_out_window:" I64u " opt_sndbuf:%d "
 			"current_ms:" I64u "",
-			actual_delay, our_delay / 1000, their_hist.get_value() / 1000,
+			actual_delay, int(our_delay / 1000), their_hist.get_value() / 1000,
 			int(off_target / 1000), uint(max_window), uint32(our_hist.delay_base),
 			int((our_delay + their_hist.get_value()) / 1000), int(target / 1000), uint(bytes_acked),
 			(uint)cur_window, (float)(scaled_gain), rtt_ms(),
@@ -236,13 +271,12 @@ int UTPSocket::apply_ccontrol(const size_t bytes_acked, const DelayCredit& credi
 	return delay_sample_ms;
 }
 
-// Test if we're ready to decay max_window
-// XXX this breaks when spaced by > INT_MAX/2, which is 49
-// days; the failure mode in that case is we do an extra decay
-// or fail to do one when we really shouldn't.
-static bool can_decay_win(const UTPSocket *conn, int64 msec) noexcept
+// Test if we're ready to decay max_window. A backward clock step (!elapsed) also allows a cut
+// rather than suppressing loss response.
+static bool can_decay_win(const UTPSocket *conn, uint64 msec) noexcept
 {
-	return (msec - conn->last_rwin_decay) >= MAX_WINDOW_DECAY;
+	const auto elapsed = clock_elapsed(msec, conn->last_rwin_decay);
+	return !elapsed || *elapsed >= MAX_WINDOW_DECAY;
 }
 
 // Halve the congestion window for the loss of a copy sent at `lost_send_nr`
@@ -270,7 +304,7 @@ void UTPSocket::maybe_decay_win(const uint64 current_ms, const uint64 lost_send_
 	} else if (loss_keep_ratio >= 1) {
 		return;
 	}
-	const size_t floor = std::min(before, std::max<size_t>(2 * get_packet_size(), MIN_WINDOW_SIZE));
+	const size_t floor = window_floor(this, before);
 	max_window = std::max({std::max(before, lost_window) / 2, size_t(before * loss_keep_ratio), floor});
 	if (max_window < before) {
 		if (loss_keep_ratio <= 0.5) // the first cut of this halving

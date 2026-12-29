@@ -5,6 +5,7 @@ enum {
 	EXTRA_BYTES = 123, // less than a packet
 	RTT_MS = 20,
 	HIGH_RTT_MS = 350,
+	LOW_DELAY_US = 1000,
 	HIGH_DELAY_US = 301000,
 	SYN_SEQ = 0x2001
 };
@@ -62,10 +63,12 @@ static void set_sndbuf(struct test_conn *c, size_t bytes)
 }
 
 // Set UTP_SNDBUF to `sndbuf`; the ACK of `ack_nr` then clamps max_window to it.
-static void clamp_window(struct test_conn *c, size_t sndbuf, uint16 ack_nr, const char *what)
+static void clamp_window(struct test_conn *c, size_t sndbuf, uint16 ack_nr, uint32 reply_micro,
+	const char *what)
 {
 	set_sndbuf(c, sndbuf);
-	ack_high_delay(c, ack_nr);
+	test_now_ms += HIGH_RTT_MS;
+	receive_state(c, ack_nr, 0, reply_micro);
 	expect_window(c, sndbuf, what);
 }
 
@@ -95,7 +98,7 @@ static struct test_conn conn_at_delay_floor(const struct test_peer *peer)
 	test_expect(test_max_window >= (long)(8 * payload),
 		"delay floor %s: grown max_window %ld >= %zu", peer->name, test_max_window, 8 * payload);
 
-	for (int i = 0; i < 16 && test_max_window > (long)(2 * payload); ++i)
+	for (int i = 0; i < 100 && test_max_window > (long)(2 * payload); ++i)
 		(void)test_conn_round_trip(&c, HIGH_RTT_MS, HIGH_DELAY_US);
 
 	expect_window(&c, 2 * payload, "delay floor");
@@ -118,7 +121,7 @@ static struct test_conn conn_clamped(const struct test_peer *peer, size_t window
 	test_expect(utp_write(c.s, test_data, len) == (ssize_t)len, "%s %s: send %zu packets",
 		what, peer->name, in_flight + 1);
 	*acked = (uint16)(test_seq_of(test_sent) - in_flight);
-	clamp_window(&c, window, *acked, what);
+	clamp_window(&c, window, *acked, HIGH_DELAY_US, what);
 	set_sndbuf(&c, 8 * payload);
 	return c;
 }
@@ -384,7 +387,8 @@ static void check_tiny_mtu_min_window_floor(void)
 
 	// Clamp max_window to 16 (> MIN_WIN), restore UTP_SNDBUF, then lose p1 via 3 dupacks:
 	// half the window and 2 packets are both 8 < MIN_WIN, so maybe_decay_win() must stop at MIN_WIN (10).
-	clamp_window(&c, 16, p0, "tiny mtu clamped");
+	// A high delay would take the window to 2 packets.
+	clamp_window(&c, 16, p0, LOW_DELAY_US, "tiny mtu clamped");
 	set_sndbuf(&c, 1000);
 	lose_by_dupacks(&c, (uint16)(p0 + 1), HIGH_RTT_MS, HIGH_DELAY_US, "tiny mtu 16->10");
 	expect_cuts(&c, 1, 6, "tiny mtu 16->10");

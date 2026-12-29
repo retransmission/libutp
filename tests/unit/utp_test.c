@@ -591,6 +591,13 @@ long test_conn_round_trip(struct test_conn *c, uint64 rtt_ms, uint32 delay_us)
 	return test_max_window;
 }
 
+double test_ledbat_gain(size_t acked, size_t round_trip, uint32 delay_us, uint32 target_us)
+{
+	enum { BYTES_PER_ROUND_TRIP = 3000 }; // MAX_CWND_INCREASE_BYTES_PER_RTT in utp_ccontrol.cpp
+	double const part = (double)acked / round_trip;
+	return BYTES_PER_ROUND_TRIP * part * ((double)target_us - delay_us) / target_us;
+}
+
 static int field(const char *line, const char *name)
 {
 	const char *p = strstr(line, name);

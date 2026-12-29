@@ -412,7 +412,6 @@ size_t utp_process_incoming(UTPSocket *conn, const byte *packet, size_t len, boo
 	// Snapshot the transmission boundary before any resend in response to this packet increments
 	// next_send_nr, so every resend sent here sits above a cut triggered later in the same packet.
 	const uint64 cut_send_nr = conn->next_send_nr;
-	UTPSocket::DelayCredit credit;
 	const size_t prev_peer_window = conn->max_window_user;
 
 	// Before the window is taken: a peer that has sent data is not half open (peer_half_open()).
@@ -422,9 +421,9 @@ size_t utp_process_incoming(UTPSocket *conn, const byte *packet, size_t len, boo
 
 	const bool connected = complete_connect(conn, pk_ack_nr, pk_flags);
 
-	ack_sent_packets(conn, pf1, pk_ack_nr, time, acks, credit);
+	ack_sent_packets(conn, pf1, pk_ack_nr, time, acks);
 
-	resend_losses(conn, pf1, pk_ack_nr, pk_flags, selack_ptr, time, cut_send_nr, credit);
+	resend_losses(conn, pf1, pk_ack_nr, pk_flags, selack_ptr, time, cut_send_nr);
 
 	if (newly_acked && conn->in_close_wait() && conn->cur_window_packets > 0)
 		conn->extend_close_wait(conn->rto);
@@ -436,9 +435,12 @@ size_t utp_process_incoming(UTPSocket *conn, const byte *packet, size_t len, boo
 	// or skip the update if there is no round trip yet.
 	// After the loss checks above: an ACK that shows a loss cuts the window, not grows it.
 	if (actual_delay != 0 && acked_bytes >= 1
-		&& (min_rtt != std::numeric_limits<int64_t>::max() || conn->got_rtt))
-		delay_sample_ms = conn->apply_ccontrol(acked_bytes, credit, prev_peer_window, actual_delay,
-			min_rtt != std::numeric_limits<int64_t>::max() ? min_rtt : int64(conn->rtt_us));
+		&& (min_rtt != std::numeric_limits<int64_t>::max() || conn->got_rtt)) {
+		const int64 rtt_cap = min_rtt != std::numeric_limits<int64_t>::max() ? min_rtt
+			: int64(std::min<uint64>(conn->rtt_us, std::numeric_limits<int64_t>::max()));
+		delay_sample_ms = conn->apply_ccontrol(acked_bytes, prev_peer_window, actual_delay,
+			rtt_cap);
+	}
 
 	if (delay_sample_ms >= 0)
 		utp_call_on_delay_sample(conn->ctx, conn, delay_sample_ms);
