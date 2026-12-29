@@ -189,6 +189,10 @@ struct OutgoingPacket {
 	// Bytes that data can hold.
 	size_t capacity;
 	byte data[1];
+
+	// How many sends come before the first resend for congestion. An MTU probe lost for its size
+	// goes out once more, unpadded.
+	[[nodiscard]] uint first_sends() const noexcept { return lost_for_size ? 2U : 1U; }
 };
 
 // A pooled packet holds a header and payload up to the largest UDP payload of a 1500-byte

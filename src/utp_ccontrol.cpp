@@ -276,11 +276,19 @@ int UTPSocket::apply_ccontrol(const size_t bytes_acked,
 // A second halving for that one overload would leave the path to other senders.
 bool UTPSocket::resent_into_full_queue(const OutgoingPacket *const pkt)
 {
-	if (pkt->transmissions <= (pkt->lost_for_size ? 2U : 1U))
+	if (pkt->transmissions <= pkt->first_sends())
 		return false;
 	// The clocks of time_sent and last_rwin_decay may have different zeros: compare ages.
 	const int64 sent_ago_ms = int64(utp_socket_microseconds(ctx, this) - pkt->time_sent) / 1000;
 	return int64(ctx->current_ms) - last_rwin_decay - sent_ago_ms <= int64(rtt_ms());
+}
+
+// The window cut for the loss of the copy of `pkt` in flight. None for the first loss of an MTU
+// probe, nor for a loss that the last halving answers for. `cut_send_nr` is maybe_decay_win()'s.
+void UTPSocket::cut_window_on_loss(const OutgoingPacket *const pkt, const uint64 cut_send_nr)
+{
+	if (!probe_lost_first_time(pkt) && !resent_into_full_queue(pkt))
+		maybe_decay_win(ctx->current_ms, pkt->send_nr, pkt->sent_window, cut_send_nr);
 }
 
 // Test if we're ready to decay max_window. A backward clock step (!elapsed) also allows a cut
@@ -292,7 +300,8 @@ static bool can_decay_win(const UTPSocket *conn, uint64 msec) noexcept
 }
 
 // Halve the congestion window for the loss of a copy sent at `lost_send_nr`
-// under a window of `lost_window`, unless the window already answers for it.
+// under a window of `lost_window`, unless the window already answers for it: a
+// loss cut or a timeout since covers it, or half of `lost_window` is all that is left.
 // `cut_send_nr` is the new cut boundary. If the window shrank since that copy
 // went out, cut only what is left to half of `lost_window`, and move the
 // boundary only past the copies that this answers for. A loss of a copy sent
@@ -304,7 +313,7 @@ static bool can_decay_win(const UTPSocket *conn, uint64 msec) noexcept
 void UTPSocket::maybe_decay_win(const uint64 current_ms, const uint64 lost_send_nr,
 	const size_t lost_window, const uint64 cut_send_nr) noexcept
 {
-	if (window_answers(lost_send_nr, lost_window))
+	if (lost_send_nr <= loss_cut_send_nr || lost_window / 2 >= max_window)
 		return;
 	const size_t before = max_window;
 	if (lost_send_nr > loss_halving_send_nr && can_decay_win(this, current_ms)) {
@@ -373,13 +382,11 @@ void UTPSocket::cut_window_on_timeout(const int packet_size)
 			// Judge only if it was resent once before (the tail loss probe, RACK, a
 			// selective ACK or an earlier timeout), which restarted the timeout, and
 			// measure from that resend: an ACK echoing an earlier copy answers the
-			// original. A probe lost for its size went out once more, unpadded, before
-			// any congestion resend. The peer echoes the last packet it took, not the one
-			// that filled the gap: measured from the timeout's own resend, a packet of
-			// ours reordered behind it would pass a real loss for a delay spike. Resent
-			// twice, the first resend's time is gone.
-			const uint first_sends = oldest_pkt->lost_for_size ? 2U : 1U;
-			bool pending = oldest_pkt->transmissions == first_sends + 1
+			// original. The peer echoes the last packet it took, not the one that filled
+			// the gap: measured from the timeout's own resend, a packet of ours reordered
+			// behind it would pass a real loss for a delay spike. Resent twice, the first
+			// resend's time is gone.
+			bool pending = oldest_pkt->transmissions == oldest_pkt->first_sends() + 1
 				&& !oldest_pkt->need_resend;
 			const uint16 oldest = oldest_seq();
 			for (int i = 1; i < cur_window_packets && pending; ++i) {

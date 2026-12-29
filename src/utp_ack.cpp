@@ -294,8 +294,7 @@ void UTPSocket::resend_lost_packets(const uint16 reported_end, const uint64 cut_
 		const uint16 v = (oldest + i) & ACK_NR_MASK;
 		// used in parse_log.py
 		log(UTP_LOG_NORMAL, "Packet %u lost. Resending", v);
-		if (!probe_lost_first_time(pkt) && !resent_into_full_queue(pkt))
-			maybe_decay_win(ctx->current_ms, pkt->send_nr, pkt->sent_window, cut_send_nr);
+		cut_window_on_loss(pkt, cut_send_nr);
 		mark_lost(pkt);
 		pkt->missing_reported = true;
 		if (lost++ == 0)
@@ -450,10 +449,9 @@ void UTPSocket::selective_ack(const uint base, const byte *const mask, const byt
 	}
 }
 
-// Resend packet v, presumed lost. Cuts the window for the loss as
-// maybe_decay_win() allows, but not for an MTU probe lost the first time, nor
-// for a packet still waiting for its resend: resend_lost_packets() or a
-// timeout has judged the loss of that copy.
+// Resend packet v, presumed lost. Cuts the window for the loss, but not for a
+// packet still waiting for its resend: resend_lost_packets() or a timeout has
+// judged the loss of that copy.
 void UTPSocket::resend_lost(const uint16 v, OutgoingPacket *const pkt, const uint64 cut_send_nr)
 {
 	if (state >= CS_RESET) return;
@@ -462,8 +460,7 @@ void UTPSocket::resend_lost(const uint16 v, OutgoingPacket *const pkt, const uin
 	log(UTP_LOG_NORMAL, "Packet %u lost. Resending", v);
 
 	// before send_packet() assigns a new send_nr for the resend
-	if (!pkt->need_resend && !probe_lost_first_time(pkt) && !resent_into_full_queue(pkt))
-		maybe_decay_win(ctx->current_ms, pkt->send_nr, pkt->sent_window, cut_send_nr);
+	if (!pkt->need_resend) cut_window_on_loss(pkt, cut_send_nr);
 	mtu_packet_lost(pkt, "PROBE-RESEND");
 
 	pkt->missing_reported = true;

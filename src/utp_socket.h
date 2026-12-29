@@ -706,18 +706,12 @@ struct UTPSocket {
 	}
 
 	[[nodiscard]] bool resent_into_full_queue(const OutgoingPacket *pkt);
+	void cut_window_on_loss(const OutgoingPacket *pkt, uint64 cut_send_nr);
 
 	// The shortest round trip seen recently, in microseconds
 	[[nodiscard]] uint64 shortest_rtt() const noexcept
 	{
 		return rtt_hist.delay_base_initialized ? rtt_hist.delay_base : rtt_us;
-	}
-
-	// Whether the window already answers for a copy sent at `send_nr` under a window of
-	// `sent_window`: a loss cut or a timeout since covers it, or the window is down to half of that.
-	[[nodiscard]] bool window_answers(const uint64 send_nr, const size_t sent_window) const noexcept
-	{
-		return send_nr <= loss_cut_send_nr || sent_window / 2 >= max_window;
 	}
 
 	void maybe_decay_win(uint64 current_ms, uint64 lost_send_nr, size_t lost_window,
