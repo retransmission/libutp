@@ -158,11 +158,13 @@ struct test_pkt {
 	uint32 tv_usec, reply_micro, window;
 	uint16 seq_nr, ack_nr;
 	uint64 sack; // selective ACK bits (bit i: seq_nr ack_nr + 2 + i)
-	int sack_len; // bytes of selective ACK: 0 (none), 4 or 8
+	int sack_len; // bytes of selective ACK: 0 (none), 4 or 8; up to 255 with `mask`
+	const byte *mask; // the selective ACK's bytes in place of `sack`, or NULL
 	int ext; // type of one more extension, 3 or more (unknown); 0 for none
 	const byte *data;
 	size_t len;
 };
+enum { TEST_REPLY_MICRO = 1000 }; // the timestamp difference that test_pkt() reports
 struct test_pkt test_pkt(int type, uint16 conn_id, uint16 seq_nr, uint16 ack_nr);
 void test_receive_pkt(utp_context *ctx, const struct test_peer *peer, const struct test_pkt *p);
 // The TEST_HEADER bytes of `p`'s header, with `ext` as the first extension's type.
@@ -218,8 +220,15 @@ void test_send_seq(struct test_conn *c, uint16 seq, size_t len);
 // The peer sends a packet of `type` numbered `seq`, with the string `data` as
 // its payload; NULL for none.
 void test_send_str(struct test_conn *c, int type, uint16 seq, const char *data);
-// A STATE packet from the peer that acks up to `ack_nr` and selectively
-// acks `sack` (4 bytes of bits, 0 for none).
+// A STATE packet from the peer that acks up to `ack_nr`, selectively acks
+// `sack` (4 or 8 bytes of bits, 0 for none), and reports a timestamp
+// difference of `reply_micro`, 0 for no delay sample.
+void test_conn_state(struct test_conn *c, uint16 ack_nr, uint64 sack, uint32 reply_micro);
+// Fill libutp's delay history with `reply_micro`, without acking a packet or
+// changing test_peer_window. The history keeps the last three samples, and
+// libutp takes the lowest.
+void test_conn_set_delay(struct test_conn *c, uint32 reply_micro);
+// test_conn_state() with the timestamp difference of test_pkt().
 void test_conn_sack(struct test_conn *c, uint16 ack_nr, uint32 sack);
 void test_conn_ack(struct test_conn *c, uint16 ack_nr);
 // An ICMP port unreachable that quotes the header of `pkt`, a packet of `c`.

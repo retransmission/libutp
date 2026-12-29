@@ -44,14 +44,13 @@ static uint64 on_log(utp_callback_arguments *a)
 // bits are clear and the others set.
 static void receive_long_sack(const struct test_conn *c, int sack_len, int zeros)
 {
-	struct test_pkt const p = test_conn_pkt(c, TEST_ST_STATE, c->peer_seq);
-	byte pkt[TEST_HEADER + 2 + 255];
-	test_put_header(pkt, &p, 1); // a selective ACK
-	pkt[20] = 0; // no further extension
-	pkt[21] = (byte)sack_len;
-	memset(pkt + 22, 0xff, (size_t)sack_len);
-	for (int i = 0; i < zeros; i++) pkt[22 + i / 8] &= (byte)~(1u << (i % 8));
-	test_receive(c->ctx, c->peer, pkt, TEST_HEADER + 2 + (size_t)sack_len);
+	struct test_pkt p = test_conn_pkt(c, TEST_ST_STATE, c->peer_seq);
+	byte mask[255];
+	memset(mask, 0xff, sizeof mask);
+	for (int i = 0; i < zeros; i++) mask[i / 8] &= (byte)~(1u << (i % 8));
+	p.mask = mask;
+	p.sack_len = sack_len;
+	test_receive_pkt(c->ctx, c->peer, &p);
 }
 
 // The peer acks up to the packet before a flight and sets every bit of a

@@ -17,12 +17,7 @@ enum {
 // in a row, and those after it, add nothing to the window: libutp takes the least of the last 3.
 static void ack_high_delay(struct test_conn *c, uint16 ack_nr, uint32 sack)
 {
-	c->peer_ack = ack_nr;
-	struct test_pkt p = test_conn_pkt(c, TEST_ST_STATE, c->peer_seq);
-	p.reply_micro = HIGH_DELAY_US;
-	p.sack = sack;
-	p.sack_len = sack ? 4 : 0;
-	test_receive_pkt(c->ctx, c->peer, &p);
+	test_conn_state(c, ack_nr, sack, HIGH_DELAY_US);
 }
 
 // A connection with a window of at most MAX_WINDOW, whose first probe is out behind other

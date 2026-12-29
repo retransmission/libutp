@@ -23,22 +23,13 @@ struct flow {
 
 static void receive_state(struct flow *f, uint16 ack_nr, uint64 sack)
 {
-	f->c.peer_ack = ack_nr;
-	struct test_pkt p = test_conn_pkt(&f->c, TEST_ST_STATE, f->c.peer_seq);
-	p.reply_micro = BASE_DELAY_US + f->queue_us;
-	p.sack = sack;
-	p.sack_len = sack ? 8 : 0;
-	test_receive_pkt(f->c.ctx, f->c.peer, &p);
+	test_conn_state(&f->c, ack_nr, sack, BASE_DELAY_US + f->queue_us);
 }
 
-// Fill the delay history without ACKing a packet: libutp takes the lowest of its three samples.
 static void set_queue(struct flow *f, uint32 queue_us)
 {
 	f->queue_us = queue_us;
-	for (int i = 0; i < 3; ++i) {
-		test_peer_window ^= 1; // window update, not a duplicate ACK
-		receive_state(f, f->c.peer_ack, 0);
-	}
+	test_conn_set_delay(&f->c, BASE_DELAY_US + queue_us);
 }
 
 // Fill the window with full packets. Returns how many.
@@ -252,11 +243,8 @@ static void check_after_loss(const struct test_peer *peer)
 
 	// The first packet is lost. A selective ACK of the three after it, without a delay sample,
 	// shows it. The others follow one by one.
-	struct test_pkt p = test_conn_pkt(&f.c, TEST_ST_STATE, f.c.peer_seq);
-	p.reply_micro = 0;
-	uint64 sack = p.sack = 7;
-	p.sack_len = 4;
-	test_receive_pkt(f.c.ctx, peer, &p);
+	uint64 sack = 7;
+	test_conn_state(&f.c, acked, sack, 0);
 	for (int i = 3; i < FLIGHT - 1; ++i) {
 		sack |= (uint64)1 << i;
 		receive_state(&f, acked, sack);

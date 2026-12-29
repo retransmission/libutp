@@ -15,21 +15,11 @@ static size_t full_payload(const struct test_peer *peer)
 	return (size_t)test_family_floor(peer) - TEST_HEADER;
 }
 
-static void receive_state(struct test_conn *c, uint16 ack_nr, uint32 sack, uint32 reply_micro)
-{
-	c->peer_ack = ack_nr;
-	struct test_pkt p = test_conn_pkt(c, TEST_ST_STATE, c->peer_seq);
-	p.reply_micro = reply_micro;
-	p.sack = sack;
-	p.sack_len = sack ? 4 : 0;
-	test_receive_pkt(c->ctx, c->peer, &p);
-}
-
 // ACK up to `ack_nr` a round trip later, with a queuing delay that adds nothing to the window.
 static void ack_high_delay(struct test_conn *c, uint16 ack_nr)
 {
 	test_now_ms += HIGH_RTT_MS;
-	receive_state(c, ack_nr, 0, HIGH_DELAY_US);
+	test_conn_state(c, ack_nr, 0, HIGH_DELAY_US);
 }
 
 static void expect_window(const struct test_conn *c, size_t want, const char *what)
@@ -52,7 +42,7 @@ static void lose_by_dupacks(struct test_conn *c, uint16 lost, uint64 wait_ms, ui
 	test_now_ms += wait_ms;
 	size_t const before = test_sent_count;
 	for (int i = 0; i < 3; ++i)
-		receive_state(c, (uint16)(lost - 1), 0, reply_micro);
+		test_conn_state(c, (uint16)(lost - 1), 0, reply_micro);
 	test_expect(test_sent_count == before + 1 && test_seq_of(test_sent) == lost,
 		"%s %s: duplicate ACKs resend the lost packet", what, c->peer->name);
 }
@@ -68,7 +58,7 @@ static void clamp_window(struct test_conn *c, size_t sndbuf, uint16 ack_nr, uint
 {
 	set_sndbuf(c, sndbuf);
 	test_now_ms += HIGH_RTT_MS;
-	receive_state(c, ack_nr, 0, reply_micro);
+	test_conn_state(c, ack_nr, 0, reply_micro);
 	expect_window(c, sndbuf, what);
 }
 
@@ -148,7 +138,7 @@ static void check_rack_cuts_to_floor(const struct test_peer *peer)
 
 	test_now_ms += HIGH_RTT_MS;
 	size_t const sent_before = test_sent_count;
-	receive_state(&c, acked, test_sack_bit(acked, second), HIGH_DELAY_US);
+	test_conn_state(&c, acked, test_sack_bit(acked, second), HIGH_DELAY_US);
 	test_expect(test_sent_count == sent_before + 1 && test_seq_of(test_sent) == first,
 		"rack 2.x->2 %s: resends the lost packet", peer->name);
 	expect_window(&c, 2 * payload, "rack 2.x->2");
@@ -232,7 +222,7 @@ static void time_out_to_one_packet(struct test_conn *c)
 	}
 	test_expect(test_timeouts == before + 1, "%s: the packet times out once", c->peer->name);
 	test_now_ms += RTT_MS;
-	receive_state(c, test_seq_of(test_sent), 0, 0);
+	test_conn_state(c, test_seq_of(test_sent), 0, 0);
 }
 
 // Send `len` bytes, which fit in the window, and ACK them a round trip later.
@@ -357,7 +347,7 @@ static void check_three_sack_near_floor(const struct test_peer *peer, size_t pac
 		| test_sack_bit(p0, (uint16)(p0 + 4));
 	test_now_ms += HIGH_RTT_MS;
 	size_t const sent_before = test_sent_count;
-	receive_state(&c, p0, sack, HIGH_DELAY_US);
+	test_conn_state(&c, p0, sack, HIGH_DELAY_US);
 	test_expect(test_sent_count >= sent_before + 1
 		&& test_seq_of(test_sent_nth(sent_before)->head) == (uint16)(p0 + 1),
 		"%s %s: resends the lost packet", what, peer->name);
@@ -412,7 +402,7 @@ static void check_tiny_mtu_min_window_floor(void)
 	utp_check_timeouts(c.ctx);
 	expect_cuts(&c, 2, 12, "tiny mtu RTO 10->4");
 	test_now_ms += RTT_MS;
-	receive_state(&c, p5, 0, 0);
+	test_conn_state(&c, p5, 0, 0);
 
 	test_expect(utp_write(c.s, test_data, 2 * TINY_PAYLOAD) == TINY_PAYLOAD,
 		"tiny mtu: RTO window holds 1 tiny packet (4 bytes)");
@@ -420,7 +410,7 @@ static void check_tiny_mtu_min_window_floor(void)
 	lose_by_dupacks(&c, p6, 150, 0, "tiny mtu at 4 bytes");
 	expect_cuts(&c, 2, 12, "tiny mtu at 4 bytes");
 	test_now_ms += RTT_MS;
-	receive_state(&c, p6, 0, 0);
+	test_conn_state(&c, p6, 0, 0);
 	test_expect(utp_write(c.s, test_data, 2 * TINY_PAYLOAD) == TINY_PAYLOAD,
 		"tiny mtu: max_window stayed 4 bytes after loss cut (did not grow to MIN_WIN)");
 

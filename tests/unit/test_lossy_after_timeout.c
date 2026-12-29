@@ -37,17 +37,15 @@ static void receive_ack(struct test_conn *c)
 	size_t missing = 0;
 	while (missing < CAP - 1 && held[missing]) ++missing;
 	c->peer_ack = (uint16)(first + missing - 1);
-	struct test_pkt const p = test_conn_pkt(c, TEST_ST_STATE, c->peer_seq);
-	byte pkt[TEST_HEADER + 2 + MASK] = { 0 };
-	size_t len = 0;
-	for (size_t i = 0; i < MASK * 8 && missing + 1 + i < CAP; ++i) {
+	struct test_pkt p = test_conn_pkt(c, TEST_ST_STATE, c->peer_seq);
+	byte mask[MASK] = { 0 };
+	for (int i = 0; i < MASK * 8 && missing + 1 + i < CAP; ++i) {
 		if (!held[missing + 1 + i]) continue;
-		pkt[TEST_HEADER + 2 + i / 8] |= (byte)(1u << (i % 8));
-		len = (i / 32 + 1) * 4;
+		mask[i / 8] |= (byte)(1u << (i % 8));
+		p.sack_len = (i / 32 + 1) * 4;
 	}
-	test_put_header(pkt, &p, len != 0);
-	pkt[TEST_HEADER + 1] = (byte)len;
-	test_receive(c->ctx, c->peer, pkt, len != 0 ? TEST_HEADER + 2 + len : TEST_HEADER);
+	p.mask = mask;
+	test_receive_pkt(c->ctx, c->peer, &p);
 }
 
 static void check_losses(const struct test_peer *peer)

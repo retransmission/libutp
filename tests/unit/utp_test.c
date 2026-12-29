@@ -274,7 +274,7 @@ struct test_pkt test_pkt(int type, uint16 conn_id, uint16 seq_nr, uint16 ack_nr)
 	// only on a non-zero delay sample. The clock is 1 ms ahead, so the ACK
 	// echoes a copy sent now: the last one, as a real peer's ACK does
 	p.tv_usec = (uint32)((test_now_ms + 1) * 1000);
-	p.reply_micro = 1000;
+	p.reply_micro = TEST_REPLY_MICRO;
 	p.window = test_peer_window;
 	p.seq_nr = seq_nr;
 	p.ack_nr = ack_nr;
@@ -284,16 +284,23 @@ struct test_pkt test_pkt(int type, uint16 conn_id, uint16 seq_nr, uint16 ack_nr)
 void test_receive_pkt(utp_context *ctx, const struct test_peer *peer, const struct test_pkt *p)
 {
 	if (p->ext != 0 && (p->ext < 3 || p->ext > 255)) abort();
-	// a header, an 8-byte selective ACK and a 4-byte extension, each with its
-	// 2-byte extension header, and up to all of test_data. Not static: a
-	// callback may receive another packet while libutp reads this one.
-	byte pkt[TEST_HEADER + 10 + 6 + sizeof test_data];
+	if (p->sack_len < 0 || p->sack_len > (p->mask != NULL ? 255 : 8)) abort();
+	// A header, a 255-byte selective ACK and a 4-byte extension, each with its 2-byte extension
+	// header. Stack-allocate normal packets (not static: a callback may receive another packet
+	// while libutp reads this one) and heap-allocate oversized test payloads.
+	enum { MAX_HDR = TEST_HEADER + 257 + 6 };
+	if (p->len > SIZE_MAX - MAX_HDR) abort();
+	byte small[MAX_HDR + 1500];
+	size_t const need = MAX_HDR + p->len;
+	byte *const pkt = need <= sizeof small ? small : (byte *)malloc(need);
+	if (pkt == NULL) abort();
 	test_put_header(pkt, p, p->sack_len ? 1 : p->ext);
 	size_t len = TEST_HEADER;
 	if (p->sack_len) {
 		pkt[len++] = (byte)p->ext;
 		pkt[len++] = (byte)p->sack_len;
-		for (int i = 0; i < p->sack_len; i++) pkt[len++] = (byte)(p->sack >> (8 * i));
+		for (int i = 0; i < p->sack_len; i++)
+			pkt[len++] = p->mask != NULL ? p->mask[i] : (byte)(p->sack >> (8 * i));
 	}
 	if (p->ext) {
 		pkt[len++] = 0; // no further extension
@@ -301,8 +308,11 @@ void test_receive_pkt(utp_context *ctx, const struct test_peer *peer, const stru
 		put32(pkt + len, 0xffffffff);
 		len += 4;
 	}
-	if (p->len) memcpy(pkt + len, p->data, p->len); // data is NULL when there is none
+	if (p->len != 0)
+		memcpy(pkt + len, p->data, p->len);
 	test_receive(ctx, peer, pkt, len + p->len);
+	if (pkt != small)
+		free(pkt);
 }
 
 uint16 test_seq_of(const byte *pkt) { return (uint16)(pkt[16] << 8 | pkt[17]); }
@@ -510,13 +520,31 @@ size_t test_sack_bit_count(size_t *len)
 	return set;
 }
 
-void test_conn_sack(struct test_conn *c, uint16 ack_nr, uint32 sack)
+void test_conn_state(struct test_conn *c, uint16 ack_nr, uint64 sack, uint32 reply_micro)
 {
 	c->peer_ack = ack_nr;
 	struct test_pkt p = test_conn_pkt(c, TEST_ST_STATE, c->peer_seq);
+	p.reply_micro = reply_micro;
 	p.sack = sack;
-	p.sack_len = sack ? 4 : 0;
+	p.sack_len = sack == 0 ? 0 : sack >> 32 == 0 ? 4 : 8;
 	test_receive_pkt(c->ctx, c->peer, &p);
+}
+
+void test_conn_set_delay(struct test_conn *c, uint32 reply_micro)
+{
+	// Fill CUR_DELAY_SIZE (3) samples of our_hist without advancing c->peer_ack, triggering
+	// duplicate ACKs, updating max_window_user, or running RACK. Two behind peer_ack is within
+	// ACK_NR_ALLOWED_WINDOW (3) and avoids the keepalive window-update check at peer_ack - 1.
+	struct test_pkt p = test_conn_pkt(c, TEST_ST_STATE, c->peer_seq);
+	p.ack_nr = (uint16)(c->peer_ack - 2);
+	p.reply_micro = reply_micro;
+	for (int i = 0; i < 3; ++i)
+		test_receive_pkt(c->ctx, c->peer, &p);
+}
+
+void test_conn_sack(struct test_conn *c, uint16 ack_nr, uint32 sack)
+{
+	test_conn_state(c, ack_nr, sack, TEST_REPLY_MICRO);
 }
 
 void test_conn_ack(struct test_conn *c, uint16 ack_nr)
@@ -584,10 +612,7 @@ long test_conn_round_trip(struct test_conn *c, uint64 rtt_ms, uint32 delay_us)
 	uint16 first;
 	(void)test_conn_fill(c, &first);
 	test_now_ms += rtt_ms;
-	c->peer_ack = test_seq_of(test_sent);
-	struct test_pkt p = test_conn_pkt(c, TEST_ST_STATE, c->peer_seq);
-	p.reply_micro = delay_us;
-	test_receive_pkt(c->ctx, c->peer, &p);
+	test_conn_state(c, test_seq_of(test_sent), 0, delay_us);
 	return test_max_window;
 }
 
