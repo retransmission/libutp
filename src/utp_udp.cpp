@@ -33,7 +33,7 @@
 #define MAX_INCOMING_SOCKETS 3000
 
 static UTPSocket* lookup_by_send_id(utp_context *ctx, PackedSockAddr const& addr,
-	uint16 const recv_id, uint16 const send_id)
+	uint16_t const recv_id, uint16_t const send_id)
 {
 	auto* const conn = ctx->utp_sockets.lookup(UTPSocketKey{ addr, recv_id });
 	return conn != nullptr && conn->conn_id_send == send_id ? conn : nullptr;
@@ -42,23 +42,23 @@ static UTPSocket* lookup_by_send_id(utp_context *ctx, PackedSockAddr const& addr
 // `id` is either our recv id or our send id.
 // If it is our send id and we accepted the connection, our recv id is id + 1.
 // If it is our send id and we initiated the connection, our recv id is id - 1.
-UTPSocket* LookupAdjacent(utp_context *ctx, PackedSockAddr const& addr, uint16 const id) {
+UTPSocket* LookupAdjacent(utp_context *ctx, PackedSockAddr const& addr, uint16_t const id) {
 	if (auto* conn = ctx->utp_sockets.lookup(UTPSocketKey{ addr, id }); conn != nullptr)
 		return conn;
-	if (auto* conn = lookup_by_send_id(ctx, addr, uint16(id + 1), id); conn != nullptr)
+	if (auto* conn = lookup_by_send_id(ctx, addr, uint16_t(id + 1), id); conn != nullptr)
 		return conn;
-	return lookup_by_send_id(ctx, addr, uint16(id - 1), id);
+	return lookup_by_send_id(ctx, addr, uint16_t(id - 1), id);
 }
 
 // Whether a socket to `addr` uses `conn_seed` or conn_seed + 1, the two ids of a new connection.
 // An id has one socket at most, so a RESET or an ICMP report on it is about that socket.
-bool conn_ids_in_use(utp_context *ctx, PackedSockAddr const& addr, uint16 const conn_seed)
+bool conn_ids_in_use(utp_context *ctx, PackedSockAddr const& addr, uint16_t const conn_seed)
 {
-	const uint16 next = uint16(conn_seed + 1);
+	const uint16_t next = uint16_t(conn_seed + 1);
 	return ctx->utp_sockets.lookup(UTPSocketKey{ addr, conn_seed }) != nullptr
 		|| ctx->utp_sockets.lookup(UTPSocketKey{ addr, next }) != nullptr
-		|| lookup_by_send_id(ctx, addr, uint16(conn_seed - 1), conn_seed) != nullptr
-		|| lookup_by_send_id(ctx, addr, uint16(conn_seed + 2), next) != nullptr;
+		|| lookup_by_send_id(ctx, addr, uint16_t(conn_seed - 1), conn_seed) != nullptr
+		|| lookup_by_send_id(ctx, addr, uint16_t(conn_seed + 2), next) != nullptr;
 }
 
 // Reports a received packet's overhead: `len` bytes of uTP, and the headers below it.
@@ -69,7 +69,7 @@ static void report_received_overhead(UTPSocket *conn, size_t len, bandwidth_type
 		utp_call_on_overhead_statistics(conn->ctx, conn, false, len + conn->get_udp_overhead(), type);
 }
 
-static bool can_accept_incoming(utp_context *ctx, PackedSockAddr const& addr, uint16 const id)
+static bool can_accept_incoming(utp_context *ctx, PackedSockAddr const& addr, uint16_t const id)
 {
 	if (!ctx->callbacks[UTP_ON_ACCEPT]) {
 		UTP_DEBUG_LOG(ctx->log, NULL,
@@ -92,12 +92,12 @@ static bool can_accept_incoming(utp_context *ctx, PackedSockAddr const& addr, ui
 }
 
 // Returns 1 if the UDP payload was recognized as a UTP packet, or 0 if it was not
-int utp_process_udp(utp_context *ctx, const byte *buffer, size_t len, const struct sockaddr *to, socklen_t tolen)
+int utp_process_udp(utp_context *ctx, const uint8_t *buffer, size_t len, const struct sockaddr *to, socklen_t tolen)
 {
 	return utp_process_udp_received(ctx, buffer, len, to, tolen, 0);
 }
 
-int utp_process_udp_received(utp_context *ctx, const byte *buffer, size_t len, const struct sockaddr *to, socklen_t tolen, uint64 received_us)
+int utp_process_udp_received(utp_context *ctx, const uint8_t *buffer, size_t len, const struct sockaddr *to, socklen_t tolen, uint64_t received_us)
 {
 	assert(ctx);
 	if (!ctx) return 0;
@@ -108,33 +108,33 @@ int utp_process_udp_received(utp_context *ctx, const byte *buffer, size_t len, c
 	assert(to);
 	if (!to) return 0;
 
-	const PackedSockAddr addr((const SOCKADDR_STORAGE*)to, tolen);
+	const PackedSockAddr addr((const sockaddr_storage*)to, tolen);
 
 	if (len < sizeof(PacketFormatV1)) {
-		UTP_DEBUG_LOG(ctx->log, NULL, "recv %s len:%u too small", addrfmt(addr, addrbuf), (uint)len);
+		UTP_DEBUG_LOG(ctx->log, NULL, "recv %s len:%u too small", addrfmt(addr, addrbuf), (unsigned)len);
 		return 0;
 	}
 
 	const PacketFormatV1 *pf1 = (PacketFormatV1*)buffer;
-	const byte version = UTP_Version(pf1);
-	const uint16 id = pf1->connid;
+	const uint8_t version = UTP_Version(pf1);
+	const uint16_t id = pf1->connid;
 
 	if (version != 1) {
-		UTP_DEBUG_LOG(ctx->log, NULL, "recv %s len:%u version:%u unsupported version", addrfmt(addr, addrbuf), (uint)len, version);
+		UTP_DEBUG_LOG(ctx->log, NULL, "recv %s len:%u version:%u unsupported version", addrfmt(addr, addrbuf), (unsigned)len, version);
 
 		return 0;
 	}
 
 	if (parse_extensions(buffer, len) == nullptr) {
-		UTP_DEBUG_LOG(ctx->log, NULL, "recv %s len:%u invalid extension chain", addrfmt(addr, addrbuf), (uint)len);
+		UTP_DEBUG_LOG(ctx->log, NULL, "recv %s len:%u invalid extension chain", addrfmt(addr, addrbuf), (unsigned)len);
 
 		return 0;
 	}
 
-	UTP_DEBUG_LOG(ctx->log, NULL, "recv %s len:%u id:%u", addrfmt(addr, addrbuf), (uint)len, id);
-	UTP_DEBUG_LOG(ctx->log, NULL, "recv id:%u seq_nr:%u ack_nr:%u", id, (uint)pf1->seq_nr, (uint)pf1->ack_nr);
+	UTP_DEBUG_LOG(ctx->log, NULL, "recv %s len:%u id:%u", addrfmt(addr, addrbuf), (unsigned)len, id);
+	UTP_DEBUG_LOG(ctx->log, NULL, "recv id:%u seq_nr:%u ack_nr:%u", id, (unsigned)pf1->seq_nr, (unsigned)pf1->ack_nr);
 
-	const byte flags = pf1->type();
+	const uint8_t flags = pf1->type();
 
 	if (flags == ST_RESET) {
 		if (auto* conn = LookupAdjacent(ctx, addr, id); conn != nullptr) {
@@ -167,7 +167,7 @@ int utp_process_udp_received(utp_context *ctx, const byte *buffer, size_t len, c
 	}
 
 	// We have not found a matching socket. Reject a packet that is not a SYN.
-	const uint32 seq_nr = pf1->seq_nr;
+	const uint32_t seq_nr = pf1->seq_nr;
 	if (flags != ST_SYN) {
 		utp_update_clock(ctx);
 
@@ -195,7 +195,7 @@ int utp_process_udp_received(utp_context *ctx, const byte *buffer, size_t len, c
 		return 1;
 	}
 
-	const uint16 recv_id = uint16(id + 1);
+	const uint16_t recv_id = uint16_t(id + 1);
 	auto const key = UTPSocketKey{ addr, recv_id };
 	if (auto* const conn = ctx->utp_sockets.lookup(key); conn != nullptr) {
 		// The SYN we accepted, resent: our SYN-ACK was lost. The accept below
@@ -205,7 +205,7 @@ int utp_process_udp_received(utp_context *ctx, const byte *buffer, size_t len, c
 		if (conn->state == CS_SYN_RECV && conn->ack_nr == seq_nr && conn->retransmit_count < 4) {
 			UTP_DEBUG_LOG(ctx->log, NULL, "recv repeated SYN, resend connect ACK");
 
-			const uint32 syn_usec = pf1->tv_usec;
+			const uint32_t syn_usec = pf1->tv_usec;
 			const size_t read = utp_process_incoming(conn, buffer, len, true, received_us);
 			set_reply_micro(conn, syn_usec, syn_usec == 0 ? 0
 				: (received_us ? received_us : utp_socket_microseconds(ctx, conn)));
@@ -233,7 +233,7 @@ int utp_process_udp_received(utp_context *ctx, const byte *buffer, size_t len, c
 		return 1;
 	}
 
-	const uint16 init_seq_nr = uint16(utp_call_get_random(ctx, NULL));
+	const uint16_t init_seq_nr = uint16_t(utp_call_get_random(ctx, NULL));
 	utp_update_clock(ctx);
 
 	// Pre-accept callbacks (UTP_ON_FIREWALL, UTP_GET_RANDOM, clock, UTP_LOG) may have
@@ -242,7 +242,7 @@ int utp_process_udp_received(utp_context *ctx, const byte *buffer, size_t len, c
 		return 1;
 
 	// Create a new UTP socket to handle this new connection
-	const uint32 syn_usec = pf1->tv_usec;
+	const uint32_t syn_usec = pf1->tv_usec;
 	UTPSocket *conn = utp_create_socket(ctx);
 	utp_initialize_socket(conn, addr, id, recv_id, id, init_seq_nr);
 	conn->ack_nr = seq_nr;
@@ -258,10 +258,10 @@ int utp_process_udp_received(utp_context *ctx, const byte *buffer, size_t len, c
 	// Snapshot arrival time when no custom clock callback runs before accept (so a slow
 	// UTP_ON_ACCEPT does not inflate reply_micro); custom clocks wait until after accept so
 	// UTP_ON_ACCEPT can attach socket userdata or install a clock callback first.
-	const uint64 clock_gen = ctx->us_clock_gen;
-	const std::optional<uint64> arrival_us = received_us
-		? std::optional<uint64>(received_us) : utp_cached_microseconds(ctx);
-	const uint64 init_delay_ms = conn->last_measured_delay;
+	const uint64_t clock_gen = ctx->us_clock_gen;
+	const std::optional<uint64_t> arrival_us = received_us
+		? std::optional<uint64_t>(received_us) : utp_cached_microseconds(ctx);
+	const uint64_t init_delay_ms = conn->last_measured_delay;
 
 	// Before the SYN-ACK: the application may report an ICMP error, or hand us the peer's
 	// answer, from UTP_SENDTO. The callbacks for those need a socket it was given.

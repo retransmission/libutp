@@ -23,11 +23,11 @@
 #include <chrono>
 #include "utp_clock.h"
 
-uint64 utp_default_get_milliseconds(utp_callback_arguments *args) {
+uint64_t utp_default_get_milliseconds(utp_callback_arguments *args) {
 	return utp_default_get_microseconds(args) / 1000;
 }
 
-uint64 utp_default_get_microseconds(utp_callback_arguments * /*args*/) {
+uint64_t utp_default_get_microseconds(utp_callback_arguments * /*args*/) {
 	auto const now = std::chrono::steady_clock::now().time_since_epoch();
-	return (uint64)std::chrono::duration_cast<std::chrono::microseconds>(now).count();
+	return (uint64_t)std::chrono::duration_cast<std::chrono::microseconds>(now).count();
 }

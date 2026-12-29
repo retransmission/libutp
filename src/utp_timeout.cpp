@@ -55,7 +55,7 @@ bool UTPSocket::probe_closed_window()
 		} else {
 			send_window_probe();
 			if (in_close_wait() || state >= CS_RESET) return false;
-			const uint answer_timeout = rto << window_probes;
+			const unsigned answer_timeout = rto << window_probes;
 			zerowindow_time = ctx->current_ms + answer_timeout;
 			++window_probes;
 		}
@@ -79,9 +79,9 @@ bool UTPSocket::probe_closed_window()
 // probe's ACK has a round trip to come back (7.3).
 void UTPSocket::send_tail_loss_probe()
 {
-	const uint probe_timeout = 2U * rtt_ms() + 10U;
+	const unsigned probe_timeout = 2U * rtt_ms() + 10U;
 	const bool rto_due = (int)(ctx->current_ms - rto_timeout) >= 0 && rto_timeout > 0;
-	const uint16 oldest = oldest_seq();
+	const uint16_t oldest = oldest_seq();
 	// Not while the peer's window is closed: it holds back on purpose. Not while the oldest
 	// packet is the MTU probe: its ACK may only be late, and the timeout judges its size.
 	if (cur_window_packets > 0 && !probe_sent && !timeout_resent && got_rtt && state != CS_FIN_SENT
@@ -89,9 +89,9 @@ void UTPSocket::send_tail_loss_probe()
 		&& (rto_due || (int)(ctx->current_ms - last_acked) >= (int)probe_timeout)) {
 		OutgoingPacket *pkt = outbuf.get(oldest);
 		if (pkt != NULL && pkt->transmissions > 0 && !pkt->need_resend
-			&& (rto_due || utp_socket_microseconds(ctx, this) - pkt->time_sent >= uint64(probe_timeout) * 1000U)) {
-			const uint64 lost_send_nr = pkt->send_nr;
-			const uint32 lost_window = pkt->sent_window;
+			&& (rto_due || utp_socket_microseconds(ctx, this) - pkt->time_sent >= uint64_t(probe_timeout) * 1000U)) {
+			const uint64_t lost_send_nr = pkt->send_nr;
+			const uint32_t lost_window = pkt->sent_window;
 			probe_sent = true;
 			log(UTP_LOG_NORMAL, "Tail loss probe. Resend seq_nr:%u", oldest);
 			send_packet(pkt);
@@ -118,7 +118,7 @@ bool UTPSocket::retransmit_on_timeout()
 	bool const ignore_loss = mtu_timeout();
 
 	// Increase RTO
-	const uint new_timeout = ignore_loss ? retransmit_timeout : retransmit_timeout * 2;
+	const unsigned new_timeout = ignore_loss ? retransmit_timeout : retransmit_timeout * 2;
 
 	// A SYN gets only 2 resends.
 	if (gives_up(retransmit_count, retransmit_timeout)
@@ -157,7 +157,7 @@ bool UTPSocket::retransmit_on_timeout()
 		log(UTP_LOG_NORMAL, "Packet timeout. Resend. seq_nr:%u. timeout:%u "
 			"max_window:%u cur_window_packets:%d"
 			, oldest_seq(), retransmit_timeout
-			, (uint)max_window, int(cur_window_packets));
+			, (unsigned)max_window, int(cur_window_packets));
 
 		OutgoingPacket *pkt = oldest_packet();
 		assert(pkt);
@@ -181,7 +181,7 @@ void UTPSocket::check_timeouts()
 
 	UTP_DEBUG_LOG(log, "CheckTimeouts timeout:%d max_window:%u cur_window:%u "
 		"state:%s cur_window_packets:%u",
-		(int)(rto_timeout - ctx->current_ms), (uint)max_window, (uint)cur_window,
+		(int)(rto_timeout - ctx->current_ms), (unsigned)max_window, (unsigned)cur_window,
 		statenames[state], cur_window_packets);
 
 	if (!in_close_wait()) flush_packets();

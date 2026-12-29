@@ -20,22 +20,22 @@
  * THE SOFTWARE.
  */
 
+#include <stdint.h>
 #include <string.h>
 
 #include "utp_hash.h"
-#include "internal_types.h"
 
-uint utp_hash_mem(const void *keyp, size_t keysize)
+uint32_t utp_hash_mem(const void *keyp, size_t keysize)
 {
-	const byte *p = static_cast<const byte *>(keyp);
-	uint hash = 0;
-	while (keysize >= sizeof(uint32)) {
-		uint32 word;
+	const uint8_t *p = static_cast<const uint8_t *>(keyp);
+	uint32_t hash = 0;
+	while (keysize >= sizeof(uint32_t)) {
+		uint32_t word;
 		memcpy(&word, p, sizeof word);
 		hash ^= word;
-		p += sizeof(uint32);
+		p += sizeof(uint32_t);
 		hash = (hash << 13) | (hash >> 19);
-		keysize -= sizeof(uint32);
+		keysize -= sizeof(uint32_t);
 	}
 	while (keysize != 0) {
 		hash ^= *p++;

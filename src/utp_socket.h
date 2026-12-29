@@ -30,8 +30,6 @@
 #include <algorithm>
 #include <limits>
 
-#include "internal_types.h"
-#include "utp_packedsockaddr.h"
 #include "utp_internal.h"
 #include "utp_clock.h"
 #include "utp_utils.h"
@@ -128,7 +126,7 @@ enum CONN_STATE {
 };
 
 #if UTP_DEBUG_LOGGING
-static const cstr statenames[] = {
+static const char *const statenames[] = {
 	"UNINITIALIZED", "SYN_SENT", "SYN_RECV", "CONNECTED", "CONNECTED_FULL",
 	"GOT_FIN", "DESTROY_DELAY", "FIN_SENT", "RESET", "DESTROY"
 };
@@ -149,13 +147,13 @@ static constexpr size_t REORDER_MAX_PACKET_PAYLOAD = POOLED_PACKET_DATA - sizeof
 static constexpr size_t REORDER_BUFFER_MIN_CAP = 1023 * REORDER_MAX_PACKET_PAYLOAD;
 
 struct DelayHist {
-	uint32 delay_base;
+	uint32_t delay_base;
 
 	// this is the history of delay samples,
 	// normalized by using the delay_base. These
 	// values are always greater than 0 and measures
 	// the queuing delay in microseconds
-	uint32 cur_delay_hist[CUR_DELAY_SIZE];
+	uint32_t cur_delay_hist[CUR_DELAY_SIZE];
 	size_t cur_delay_idx;
 
 	// this is the history of delay_base. It's
@@ -163,14 +161,14 @@ struct DelayHist {
 	// only relative. It doesn't make sense to initialize
 	// it to anything other than values relative to
 	// what's been seen in the real world.
-	uint32 delay_base_hist[DELAY_BASE_HISTORY];
+	uint32_t delay_base_hist[DELAY_BASE_HISTORY];
 	size_t delay_base_idx;
 	// the time when we last stepped the delay_base_idx
-	uint64 delay_base_time;
+	uint64_t delay_base_time;
 
 	bool delay_base_initialized;
 
-	void clear(uint64 current_ms)
+	void clear(uint64_t current_ms)
 	{
 		delay_base_initialized = false;
 		delay_base = 0;
@@ -185,14 +183,14 @@ struct DelayHist {
 		}
 	}
 
-	void shift_cur_delay(const uint32 offset)
+	void shift_cur_delay(const uint32_t offset)
 	{
 		for (size_t i = 0; i < CUR_DELAY_SIZE; i++) {
 			cur_delay_hist[i] = cur_delay_hist[i] > offset ? cur_delay_hist[i] - offset : 0;
 		}
 	}
 
-	void shift(const uint32 offset)
+	void shift(const uint32_t offset)
 	{
 		// increase all of our base delays by this amount
 		// this is used to take clock skew into account
@@ -205,7 +203,7 @@ struct DelayHist {
 		shift_cur_delay(offset);
 	}
 
-	uint32 add_sample(const uint32 sample, uint64 current_ms)
+	uint32_t add_sample(const uint32_t sample, uint64_t current_ms)
 	{
 		// The two clocks (in the two peers) are assumed not to
 		// progress at the exact same rate. They are assumed to be
@@ -262,7 +260,7 @@ struct DelayHist {
 		// Rotate the 1-minute bucket before recording cur_delay_hist so the stored
 		// delay matches the current delay_base.
 		if (current_ms - delay_base_time > 60 * 1000) {
-			const uint32 old_base = delay_base;
+			const uint32_t old_base = delay_base;
 			delay_base_time = current_ms;
 			delay_base_idx = (delay_base_idx + 1) % DELAY_BASE_HISTORY;
 			delay_base_hist[delay_base_idx] = sample;
@@ -285,16 +283,16 @@ struct DelayHist {
 		}
 
 		// this operation may wrap, and is supposed to
-		const uint32 delay = sample - delay_base;
+		const uint32_t delay = sample - delay_base;
 
 		cur_delay_hist[cur_delay_idx] = delay;
 		cur_delay_idx = (cur_delay_idx + 1) % CUR_DELAY_SIZE;
 		return delay;
 	}
 
-	uint32 get_value()
+	uint32_t get_value()
 	{
-		uint32 value = UINT_MAX;
+		uint32_t value = UINT_MAX;
 		for (size_t i = 0; i < CUR_DELAY_SIZE; i++) {
 			value = std::min(cur_delay_hist[i], value);
 		}
@@ -306,22 +304,22 @@ struct DelayHist {
 // The path MTU search of one connection
 struct MtuSearch {
 	// time when we should restart the MTU discovery
-	uint64 discover_time = 0;
+	uint64_t discover_time = 0;
 	// ceiling and floor of binary search. floor is the largest size known
 	// to get through, and the size of every new packet. last is the size
 	// of the next probe
-	uint32 ceiling = 0, floor = 0, last = 0;
+	uint32_t ceiling = 0, floor = 0, last = 0;
 	// we only ever have a single probe in flight at any given time: this
 	// packet, or NULL. mtu_probe_acked() clears it before ack_packet() frees
 	// the packet, and utp_write_ref_copy() moves it to the copy that replaces it
 	OutgoingPacket *probe = NULL;
 	// probes lost in a row at probe_losses_size or less
-	uint32 probe_losses = 0, probe_losses_size = 0;
+	uint32_t probe_losses = 0, probe_losses_size = 0;
 	// late probes that started probe_losses again since mtu_search_update()
-	uint32 probe_late = 0;
+	uint32_t probe_late = 0;
 	// the last probe counted lost: an ACK of its padded copy after the
 	// resend shows that size (its probe_size) gets through
-	uint32 lost_seq = 0;
+	uint32_t lost_seq = 0;
 	// the ceiling needs no probe before the search ends (mtu_probe_lost())
 	bool ceiling_probed = false;
 	// with no common size left between floor and ceiling, probe the grid
@@ -345,15 +343,15 @@ struct UTPSocket {
 	int ida; // index in ctx->ack_sockets, or ACK_NOT_SCHEDULED
 	socklen_t peer_sockaddr_len; // here rather than beside peer_sockaddr: fills the hole before cur_window
 
-	uint16 retransmit_count;
+	uint16_t retransmit_count;
 
-	uint16 reorder_count;
-	byte duplicate_ack;
+	uint16_t reorder_count;
+	uint8_t duplicate_ack;
 
 	// the number of packets in the send queue. Packets that haven't
 	// yet been sent count as well as packets marked as needing resend
 	// the oldest un-acked packet in the send queue is seq_nr - cur_window_packets
-	uint16 cur_window_packets;
+	uint16_t cur_window_packets;
 
 	// bytes in flight: sent, unacked payload plus MTU probe padding;
 	// unsent packets and packets marked lost (need_resend) do not count
@@ -397,20 +395,20 @@ struct UTPSocket {
 	bool reordering_seen:1;
 	// The UTP_ON_ERROR code of the last ICMP report that left the connection
 	// open, given when a timeout ends it; -1: none since the peer's last packet
-	int8 icmp_error;
+	int8_t icmp_error;
 
 	// max receive window for other end, in bytes
 	size_t max_window_user;
 	// seq_nr and ack_nr of the packet max_window_user came from
-	uint16 window_seq_nr;
-	uint16 window_ack_nr;
+	uint16_t window_seq_nr;
+	uint16_t window_ack_nr;
 	// the peer's timestamp of the packet max_window_user came from
-	uint32 window_usec;
+	uint32_t window_usec;
 	CONN_STATE state;
 	// TickCount when the last halving for loss began (wraps)
-	int64 last_rwin_decay;
+	int64_t last_rwin_decay;
 	// The send_nr of the last packet sent, 0 before the first. send_packet() increments it.
-	uint64 next_send_nr;
+	uint64_t next_send_nr;
 	// next_send_nr when the window was last cut for loss, or restarted from one packet by a
 	// timeout, but not counting what the ACK or timeout that did it resent. A loss of a copy with
 	// send_nr <= loss_cut_send_nr belongs to the window already cut (RFC 6675, section 5; RFC
@@ -418,87 +416,87 @@ struct UTPSocket {
 	// held-clock tick.
 	// A cut that only completes or shares a halving moves it only up to the last copy sent under at
 	// least twice what the cut leaves: copies sent after that still answer for their own losses.
-	uint64 loss_cut_send_nr;
+	uint64_t loss_cut_send_nr;
 	// next_send_nr when the last halving for loss began, and the least fraction of the window that
 	// losses sharing that halving may leave: 0.5 at its start, 1 once all of it is taken. Losses of
 	// copies sent up to then share it, and so do all losses for MAX_WINDOW_DECAY.
-	uint64 loss_halving_send_nr;
+	uint64_t loss_halving_send_nr;
 	double loss_keep_ratio;
 	// The send_nr of the copy a tail loss probe replaced, while no later resend or ACK of the
 	// oldest packet has settled it; 0 otherwise.
-	uint64 probe_lost_send_nr;
+	uint64_t probe_lost_send_nr;
 	// That copy's sent_window.
-	uint32 probe_lost_window;
+	uint32_t probe_lost_window;
 
 	// the sequence number of the FIN packet. This field is only set
 	// when we have received a FIN, and the flag field has the FIN flag set.
 	// it is used to know when it is safe to destroy the socket, we must have
 	// received all packets up to this sequence number first.
-	uint16 eof_pkt;
+	uint16_t eof_pkt;
 
 	// All sequence numbers up to including this have been properly received
 	// by us
-	uint16 ack_nr;
+	uint16_t ack_nr;
 	// Whether UTP_ON_READ has the packet after ack_nr now. ack_nr moves once it returns, so that
 	// a later packet that arrives in the callback is held, and read after this one.
 	bool reading;
 	// This is the sequence number for the next packet to be sent.
-	uint16 seq_nr;
+	uint16_t seq_nr;
 
 	// The first packet that three duplicate ACKs without a selective ACK may resend, so that
 	// they resend each packet once.
 	// selective_ack() and resend_lost_packets() do not check it: they go by send_nr and
 	// time_sent, and resend a packet again when its resend is lost.
-	uint16 fast_resend_seq_nr;
+	uint16_t fast_resend_seq_nr;
 
-	uint32 reply_micro;
+	uint32_t reply_micro;
 
-	uint64 last_got_packet;
+	uint64_t last_got_packet;
 	// When the peer last acknowledged a packet, in ms
-	uint64 last_acked;
+	uint64_t last_acked;
 	// The latest send time, in microseconds, of a packet the peer has acknowledged
-	uint64 latest_acked_send_time;
-	uint64 last_sent_packet;
-	uint64 last_measured_delay;
+	uint64_t latest_acked_send_time;
+	uint64_t last_sent_packet;
+	uint64_t last_measured_delay;
 
 	// timestamp of the last time the cwnd was full
 	// this is used to prevent the congestion window
 	// from growing when we're not sending at capacity
-	mutable uint64 last_maxed_out_window;
+	mutable uint64_t last_maxed_out_window;
 
 	void *userdata;
 
 	// The smoothed round trip time and its variance in us. In whole ms a LAN's
 	// samples read 0 or 1, and an average of them stops moving within a few ms
 	// of the samples.
-	uint64 rtt_us;
-	uint64 rtt_var_us;
+	uint64_t rtt_us;
+	uint64_t rtt_var_us;
 	// false until the first sample
 	bool got_rtt;
 	// Round trip timeout
-	uint rto;
+	unsigned rto;
 	DelayHist rtt_hist;
-	uint retransmit_timeout;
+	unsigned retransmit_timeout;
 	// The RTO timer will timeout here, or the close wait in CS_GOT_FIN and CS_DESTROY_DELAY.
-	uint64 rto_timeout;
+	uint64_t rto_timeout;
 	// When a window probe is due: window_probe_delay() after the peer's last ACK that put it off,
 	// or the answer timeout after a probe that has no answer yet. A window that releases a held
 	// packet sets it to now: the packet may go into a window below a full one (flush_packets()).
-	uint64 zerowindow_time;
+	uint64_t zerowindow_time;
 	// Window probes sent since the peer last advertised a window
-	byte window_probes;
+	uint8_t window_probes;
 	// Probes the peer answered with a window still too small since it last acked a packet or had
 	// room for a full one and the held one, or since utp_close(). Each doubles the time to the
 	// next (window_probe_delay()).
-	byte window_probe_backoff;
+	uint8_t window_probe_backoff;
 
 	// Connection IDs are 16 bits, as on the wire. The two IDs of a
 	// connection are one apart, so they can be 0xffff and 0.
-	uint16 conn_seed;
+	uint16_t conn_seed;
 	// Connection ID for packets I receive
-	uint16 conn_id_recv;
+	uint16_t conn_id_recv;
 	// Connection ID for packets I send
-	uint16 conn_id_send;
+	uint16_t conn_id_send;
 	// Sentinel for last_rcv_win until the first packet advertises a receive window; exceeds any
 	// opt_rcvbuf (int), so utp_read_drained() skips the socket until then.
 	static constexpr size_t RCV_WIN_UNADVERTISED = std::numeric_limits<size_t>::max();
@@ -509,14 +507,14 @@ struct UTPSocket {
 	DelayHist their_hist;
 
 	// extension bytes from SYN packet
-	byte extensions[8];
+	uint8_t extensions[8];
 
 	// flush_packets() starts here: every packet in flight before it has been sent and
 	// is not waiting to be resent. Outside the window it is ignored.
-	uint16 flush_from;
+	uint16_t flush_from;
 
 	// Stream bytes written so far: the stream offset of the next byte written
-	uint64 write_offset;
+	uint64_t write_offset;
 
 	// UTP_WRITE_REF: the caller writes only with utp_write_ref() and keeps the bytes
 	bool write_ref;
@@ -525,35 +523,36 @@ struct UTPSocket {
 
 	// this is the average delay samples, as compared to the initial
 	// sample. It's averaged over 5 seconds
-	int32 average_delay;
+	int32_t average_delay;
 	// this is the sum of all the delay samples
 	// we've made recently. The important distinction
 	// of these samples is that they are all made compared
 	// to the initial sample, this is to deal with
 	// wrapping in a simple way.
-	int64 current_delay_sum;
+	int64_t current_delay_sum;
 	// number of sample ins current_delay_sum
 	int current_delay_samples;
 	// initialized to 0, set to the first raw delay sample
 	// each sample that's added to current_delay_sum
 	// is subtracted from the value first, to make it
 	// a delay relative to this sample
-	uint32 average_delay_base;
+	uint32_t average_delay_base;
 	// the next time we should add an average delay
 	// sample into average_delay_hist
-	uint64 average_sample_time;
+	uint64_t average_sample_time;
 	// the estimated clock drift between our computer
 	// and the endpoint computer. The unit is microseconds
 	// per 5 seconds
-	int32 clock_drift;
+	int32_t clock_drift;
 	// just used for logging
-	int32 clock_drift_raw;
+	int32_t clock_drift_raw;
 
 	SizableCircularBuffer<HeldPacket> inbuf;
 	SizableCircularBuffer<OutgoingPacket> outbuf;
 
 	// The seq_nr of the oldest packet in the window, and that packet. seq_nr when it is empty.
-	[[nodiscard]] uint16 oldest_seq() const noexcept { return uint16(seq_nr - cur_window_packets); }
+	[[nodiscard]] uint16_t oldest_seq() const noexcept
+	{ return uint16_t(seq_nr - cur_window_packets); }
 	[[nodiscard]] OutgoingPacket *oldest_packet() const { return outbuf.get(oldest_seq()); }
 
 	// A sent packet that is lost takes no room in the window; flush_packets() resends it once
@@ -572,9 +571,9 @@ struct UTPSocket {
 
 	// What holds data back since send_limit_ms, for the *_limited_ms stats.
 	// is_full() and is_write_full() set it each time they decide.
-	enum SendLimit : uint8 { SEND_LIMIT_NONE, SEND_LIMIT_APP, SEND_LIMIT_CWND, SEND_LIMIT_RWND };
+	enum SendLimit : uint8_t { SEND_LIMIT_NONE, SEND_LIMIT_APP, SEND_LIMIT_CWND, SEND_LIMIT_RWND };
 	SendLimit send_limit;
-	uint64 send_limit_ms;
+	uint64_t send_limit_ms;
 	// Add the time since send_limit_ms to the stat of send_limit, then switch to `limit`.
 	void set_send_limit(SendLimit limit);
 
@@ -586,24 +585,24 @@ struct UTPSocket {
 	// The most bytes in flight since inflight_peak_ms, about one round trip, as RFC 7661's
 	// pipeACK: slow start grows the window only while this is half of it or more.
 	size_t inflight_peak;
-	uint64 inflight_peak_ms;
+	uint64_t inflight_peak_ms;
 
 	// The congestion state before the last timeout, restored if it proves spurious
 	struct UndoState {
 		size_t max_window = 0;
 		size_t ssthresh = 0;
-		uint64 loss_cut_bytes = 0;
-		uint64 loss_cut_send_nr = 0;
+		uint64_t loss_cut_bytes = 0;
+		uint64_t loss_cut_send_nr = 0;
 		// When the oldest packet was resent before the timeout it judges, in microseconds.
 		// Later resends move its time_sent.
-		uint64 first_resend = 0;
-		uint32 loss_cuts = 0;
+		uint64_t first_resend = 0;
+		uint32_t loss_cuts = 0;
 		bool slow_start = false;
 		bool pending = false; // waiting for the first ACK to judge the timeout
 	};
 	UndoState undo;
 
-	void undo_spurious_timeout(bool oldest_acked, uint32 peer_time, uint32 peer_reply_micro);
+	void undo_spurious_timeout(bool oldest_acked, uint32_t peer_time, uint32_t peer_reply_micro);
 
 	UTP_PRINTF_FORMAT(3, 4)
 	void log(int level, char const *fmt, ...)
@@ -637,38 +636,38 @@ struct UTPSocket {
 	void mtu_probe_lost();
 	void mtu_probe_mark_lost();
 	// `pkt`, the packet numbered `seq`, was acked: it may show that a probe size gets through
-	void mtu_probe_acked(const OutgoingPacket *pkt, uint16 seq, uint32 peer_time,
-		uint32 peer_reply_micro);
+	void mtu_probe_acked(const OutgoingPacket *pkt, uint16_t seq, uint32_t peer_time,
+		uint32_t peer_reply_micro);
 	void mtu_packet_lost(const OutgoingPacket *pkt, const char *tag);
 	void mtu_settle_probe(const OutgoingPacket *pkt, bool acked, bool unacked, const char *tag);
 	bool mtu_timeout();
-	void packets_after(uint16 seq, bool &acked, bool &unacked) const;
-	void mtu_too_big(uint16 quoted_seq, uint32 reported);
-	void mtu_reset(uint32 max_ceiling = UINT32_MAX, uint32 first_probe = UINT32_MAX);
-	void mtu_search_from_ceiling(uint32 grid_floor, bool reported);
+	void packets_after(uint16_t seq, bool &acked, bool &unacked) const;
+	void mtu_too_big(uint16_t quoted_seq, uint32_t reported);
+	void mtu_reset(uint32_t max_ceiling = UINT32_MAX, uint32_t first_probe = UINT32_MAX);
+	void mtu_search_from_ceiling(uint32_t grid_floor, bool reported);
 	void mtu_log(const char *tag);
 	// Never started (0), or past the deadline: more time left than the whole wait.
 	// current_ms may be a wrapping 32-bit counter, and the last check any time ago.
 	bool mtu_reset_due() const
 	{
 		return mtu.discover_time == 0
-			|| uint32(mtu.discover_time - ctx->current_ms) > MTU_SEARCH_RESTART_MS;
+			|| uint32_t(mtu.discover_time - ctx->current_ms) > MTU_SEARCH_RESTART_MS;
 	}
-	uint32 mtu_family_floor() const;
-	bool mtu_no_common_size_above(uint32 floor) const;
-	uint32 mtu_common_size(uint32 lo, uint32 hi, bool median) const;
-	uint32 mtu_grid_size(uint32 lo, uint32 hi) const;
+	uint32_t mtu_family_floor() const;
+	bool mtu_no_common_size_above(uint32_t floor) const;
+	uint32_t mtu_common_size(uint32_t lo, uint32_t hi, bool median) const;
+	uint32_t mtu_grid_size(uint32_t lo, uint32_t hi) const;
 	size_t mtu_probe_size_wanted(bool &lone) const;
 	size_t mtu_probe_size_for(const OutgoingPacket *pkt) const;
 
 	// Give the application the payload of the packet after ack_nr
-	void deliver_payload(const byte *data, size_t len);
+	void deliver_payload(const uint8_t *data, size_t len);
 	// Give the application the held packet after ack_nr and free it. False: it is not held.
 	// The caller moves ack_nr.
 	[[nodiscard]] bool deliver_held_packet();
 	// How many packets past the next one expected packet `seq` is: 0 for that one, and close to
 	// SEQ_NR_MASK for one received before.
-	[[nodiscard]] uint past_expected(uint16 seq) const noexcept
+	[[nodiscard]] unsigned past_expected(uint16_t seq) const noexcept
 	{
 		return (seq - ack_nr - 1) & SEQ_NR_MASK;
 	}
@@ -676,13 +675,13 @@ struct UTPSocket {
 	// another in flight behind the same hole, as get_rcv_window() ignores held bytes.
 	[[nodiscard]] size_t reorder_cap() const noexcept { return std::max(2 * opt_rcvbuf, REORDER_BUFFER_MIN_CAP); }
 	// What hold_out_of_order() did with a packet
-	enum class HoldResult : uint8 {
+	enum class HoldResult : uint8_t {
 		DROPPED, // past the peer's FIN, or held already: send no ACK
 		REFUSED, // over reorder_cap(), or no memory: send an ACK, which does not SACK it
 		HELD,    // send an ACK
 	};
 	// Hold the packet `seqnr` past the next one expected, until the ones before it arrive
-	[[nodiscard]] HoldResult hold_out_of_order(uint16 pk_seq_nr, uint seqnr, const byte *data,
+	[[nodiscard]] HoldResult hold_out_of_order(uint16_t pk_seq_nr, unsigned seqnr, const uint8_t *data,
 		size_t len);
 	// Free payloads held in the reorder buffer, keeping only sequence markers
 	void drop_reorder_payload() noexcept;
@@ -700,12 +699,12 @@ struct UTPSocket {
 		return opt_rcvbuf > numbuf ? opt_rcvbuf - numbuf : 0;
 	}
 
-	void resend_lost_packets(uint16 reported_end, uint64 cut_send_nr);
+	void resend_lost_packets(uint16_t reported_end, uint64_t cut_send_nr);
 
 	// `seq` was resent or acked: see fast_resend_seq_nr
-	void skip_fast_resend_past(const uint16 seq) noexcept
+	void skip_fast_resend_past(const uint16_t seq) noexcept
 	{
-		const uint16 next = (seq + 1) & ACK_NR_MASK;
+		const uint16_t next = (seq + 1) & ACK_NR_MASK;
 		if (wrapping_compare_less(fast_resend_seq_nr, next, ACK_NR_MASK))
 			fast_resend_seq_nr = next;
 	}
@@ -718,20 +717,20 @@ struct UTPSocket {
 	}
 
 	// The shortest round trip seen recently, in microseconds
-	[[nodiscard]] uint64 shortest_rtt() const noexcept
+	[[nodiscard]] uint64_t shortest_rtt() const noexcept
 	{
 		return rtt_hist.delay_base_initialized ? rtt_hist.delay_base : rtt_us;
 	}
 
 	// Whether the window already answers for a copy sent at `send_nr` under a window of
 	// `sent_window`: a loss cut or a timeout since covers it, or the window is down to half of that.
-	[[nodiscard]] bool window_answers(const uint64 send_nr, const size_t sent_window) const noexcept
+	[[nodiscard]] bool window_answers(const uint64_t send_nr, const size_t sent_window) const noexcept
 	{
 		return send_nr <= loss_cut_send_nr || sent_window / 2 >= max_window;
 	}
 
-	void maybe_decay_win(uint64 current_ms, uint64 lost_send_nr, size_t lost_window,
-		uint64 cut_send_nr) noexcept;
+	void maybe_decay_win(uint64_t current_ms, uint64_t lost_send_nr, size_t lost_window,
+		uint64_t cut_send_nr) noexcept;
 
 	size_t get_header_size() const
 	{
@@ -745,7 +744,7 @@ struct UTPSocket {
 
 	// Not get_udp_overhead(): libutp's default adds Teredo's outer headers for
 	// IPv6, and those are not part of a link's MTU
-	uint32 ip_overhead() const { return udp_ip_overhead(addr.get_family() == AF_INET6); }
+	uint32_t ip_overhead() const { return udp_ip_overhead(addr.get_family() == AF_INET6); }
 
 	size_t get_udp_overhead()
 	{
@@ -757,11 +756,11 @@ struct UTPSocket {
 		return get_udp_overhead() + get_header_size();
 	}
 
-	void send_data(byte* b, size_t length, bandwidth_type_t type, uint32 flags = 0, const OutgoingPacket *ref = NULL,
+	void send_data(uint8_t* b, size_t length, bandwidth_type_t type, uint32_t flags = 0, const OutgoingPacket *ref = NULL,
 		size_t padding = 0);
 
 	// Send an ST_STATE packet that acks up to `ack`
-	void send_state(uint16 ack);
+	void send_state(uint16_t ack);
 
 	void send_ack();
 
@@ -770,17 +769,16 @@ struct UTPSocket {
 	void send_window_probe();
 
 	static void send_rst(utp_context *ctx,
-						 const PackedSockAddr &addr, uint32 conn_id_send,
-						 uint16 ack_nr, uint16 seq_nr);
+						 const PackedSockAddr &addr, uint32_t conn_id_send,
+						 uint16_t ack_nr, uint16_t seq_nr);
 
 	void send_packet(OutgoingPacket *pkt, bool fast_resend = false);
 
 	// Whether to give up on a peer that answered neither a packet nor the `resends` copies after
 	// it, the last of which waited `timeout` ms.
-	[[nodiscard]] static constexpr bool gives_up(const uint resends, const uint timeout) noexcept
-	{
-		return resends >= 4 && timeout >= MIN_GIVE_UP_TIMEOUT;
-	}
+	[[nodiscard]] static constexpr bool gives_up(const unsigned resends,
+		const unsigned timeout) noexcept
+	{ return resends >= 4 && timeout >= MIN_GIVE_UP_TIMEOUT; }
 	// Whether the window has no room for `bytes` of payload.
 	// `resend`: the packet to send is a resend, which never waits for a lone MTU probe
 	bool is_full(size_t bytes, bool resend = false);
@@ -799,14 +797,15 @@ struct UTPSocket {
 	// NOLINTNEXTLINE(modernize-min-max-use-initializer-list)
 	size_t max_send() const { return std::min(std::min(max_window, send_buffer()), max_window_user); }
 	// The smoothed round trip time in ms, rounded, for the RTO and the logs
-	[[nodiscard]] uint rtt_ms() const noexcept { return (uint)((rtt_us + 500) / 1000); }
-	[[nodiscard]] bool answers_last_send(const OutgoingPacket *pkt, uint64 now, uint32 peer_time, uint32 peer_reply_micro) const noexcept;
-	[[nodiscard]] uint64 sacked_send_nr(const OutgoingPacket *pkt, uint64 now, uint32 peer_time, uint32 peer_reply_micro) const noexcept;
-	[[nodiscard]] uint sent_after_past_sack(uint64 after_send_nr, int reported_bits) const noexcept;
+	[[nodiscard]] unsigned rtt_ms() const noexcept { return (unsigned)((rtt_us + 500) / 1000); }
+	[[nodiscard]] bool answers_last_send(const OutgoingPacket *pkt, uint64_t now, uint32_t peer_time, uint32_t peer_reply_micro) const noexcept;
+	[[nodiscard]] uint64_t sacked_send_nr(const OutgoingPacket *pkt, uint64_t now, uint32_t peer_time, uint32_t peer_reply_micro) const noexcept;
+	[[nodiscard]] unsigned sent_after_past_sack(uint64_t after_send_nr,
+		int reported_bits) const noexcept;
 	bool flush_packets();
 	[[nodiscard]] bool sends_each_new_packet();
 	[[nodiscard]] size_t packets_per_flush(size_t bytes, size_t packet_size);
-	void write_outgoing_packet(size_t payload, uint flags, struct utp_iovec *iovec, size_t num_iovecs, bool flush = true);
+	void write_outgoing_packet(size_t payload, unsigned flags, struct utp_iovec *iovec, size_t num_iovecs, bool flush = true);
 
 	#ifdef _DEBUG
 	void check_invariant();
@@ -825,13 +824,13 @@ struct UTPSocket {
 		size_t bytes = 0;
 		size_t sent_window = std::numeric_limits<size_t>::max(); // the lowest of its packets
 	};
-	int ack_packet(uint16 seq, uint64 now, uint32 peer_time, uint32 peer_reply_micro, DelayCredit& credit);
-	void selective_ack(uint base, const byte *mask, byte len, bool dup_ack, uint64 now,
-		uint32 peer_time, uint32 peer_reply_micro, uint64 cut_send_nr, DelayCredit& credit);
-	void resend_lost(uint16 v, OutgoingPacket *pkt, uint64 cut_send_nr);
+	int ack_packet(uint16_t seq, uint64_t now, uint32_t peer_time, uint32_t peer_reply_micro, DelayCredit& credit);
+	void selective_ack(unsigned base, const uint8_t *mask, uint8_t len, bool dup_ack, uint64_t now,
+		uint32_t peer_time, uint32_t peer_reply_micro, uint64_t cut_send_nr, DelayCredit& credit);
+	void resend_lost(uint16_t v, OutgoingPacket *pkt, uint64_t cut_send_nr);
 	[[nodiscard]] size_t delay_decrease(const DelayCredit& credit, double overshoot) noexcept;
 	int apply_ccontrol(size_t bytes_acked, const DelayCredit& credit, size_t prev_peer_window,
-		uint32 actual_delay, int64 min_rtt);
+		uint32_t actual_delay, int64_t min_rtt);
 	// returns the max number of bytes of payload the uTP
 	// connection is allowed to send
 	size_t get_packet_size() const { return mtu.floor - get_header_size(); }
@@ -848,10 +847,10 @@ struct UTPSocket {
 	}
 	// Extends the close wait after the peer's FIN to at least `wait` ms from now (capped at
 	// MAX_CLOSE_WAIT), never shortening it. Wrap-safe for 32-bit clocks (utp_clock_floor()).
-	void extend_close_wait(uint wait) noexcept
+	void extend_close_wait(unsigned wait) noexcept
 	{
 		if (!got_fin) return;
-		const uint64 deadline = ctx->current_ms + std::min<uint>(wait, MAX_CLOSE_WAIT);
+		const uint64_t deadline = ctx->current_ms + std::min<unsigned>(wait, MAX_CLOSE_WAIT);
 		if ((int)(deadline - rto_timeout) > 0) rto_timeout = deadline;
 	}
 	// How long (ms) a peer window too small for a full packet holds new packets before a window
@@ -859,10 +858,10 @@ struct UTPSocket {
 	// the ACK that did may be lost. As in TCP (RFC 9293, 3.8.6.1), the first probe goes after one
 	// RTO, and later ones back off while the window stays closed. The probe of a half-open peer
 	// is a byte past its window, so that one waits the longest.
-	[[nodiscard]] uint window_probe_delay() const noexcept
+	[[nodiscard]] unsigned window_probe_delay() const noexcept
 	{
 		return peer_half_open() ? MAX_WINDOW_PROBE_DELAY
-			: std::min<uint>(rto << window_probe_backoff, MAX_WINDOW_PROBE_DELAY);
+			: std::min<unsigned>(rto << window_probe_backoff, MAX_WINDOW_PROBE_DELAY);
 	}
 	// The most payload of a new packet. A peer window below a full packet holds new packets, so
 	// that they do not shrink to each small opening (RFC 9293, 3.8.6.2.1), until a window probe
@@ -879,7 +878,7 @@ struct UTPSocket {
 	// (BEP 29: CS_SYN_RECV).
 	[[nodiscard]] bool peer_half_open() const noexcept
 	{
-		return write_offset == 0 && !peer_sent_data && conn_id_send == (uint16)(conn_id_recv + 1);
+		return write_offset == 0 && !peer_sent_data && conn_id_send == (uint16_t)(conn_id_recv + 1);
 	}
 	// Whether the oldest packet never went out and is larger than the peer's window. Nothing is
 	// then in flight.
@@ -929,53 +928,53 @@ static inline void removeSocketFromAckList(UTPSocket *conn)
 }
 
 void expire_rst_info(utp_context *ctx);
-UTPSocket* LookupAdjacent(utp_context *ctx, PackedSockAddr const& addr, uint16 const id);
-bool conn_ids_in_use(utp_context *ctx, PackedSockAddr const& addr, uint16 const conn_seed);
-size_t utp_process_incoming(UTPSocket *conn, const byte *packet, size_t len, bool syn, uint64 received_us);
+UTPSocket* LookupAdjacent(utp_context *ctx, PackedSockAddr const& addr, uint16_t const id);
+bool conn_ids_in_use(utp_context *ctx, PackedSockAddr const& addr, uint16_t const conn_seed);
+size_t utp_process_incoming(UTPSocket *conn, const uint8_t *packet, size_t len, bool syn, uint64_t received_us);
 void utp_initialize_socket(utp_socket *conn, PackedSockAddr const& psaddr,
-	uint16 conn_seed, uint16 conn_id_recv, uint16 conn_id_send, uint16 seq_nr);
+	uint16_t conn_seed, uint16_t conn_id_recv, uint16_t conn_id_send, uint16_t seq_nr);
 
-static const uint32 PROBE_PADDING_MIN = (2 + 8) + 2;
+static const uint32_t PROBE_PADDING_MIN = (2 + 8) + 2;
 
 // Whether an ACK says when the packet it answers was sent: not if the peer sends no timestamps, nor
 // with a reply_micro of 0 (nothing received yet) or INT_MAX.
-[[nodiscard]] static constexpr bool has_timestamps(const uint32 peer_time, const uint32 peer_reply_micro) noexcept
+[[nodiscard]] static constexpr bool has_timestamps(const uint32_t peer_time, const uint32_t peer_reply_micro) noexcept
 {
 	return peer_time != 0 && peer_reply_micro != 0 && peer_reply_micro != INT_MAX;
 }
 
 // Signed difference (us) between the timestamp the ACK echoes and `send_time`.
 // Caller must check has_timestamps(peer_time, peer_reply_micro).
-[[nodiscard]] static constexpr int32 echo_delta(const uint64 send_time, const uint32 peer_time,
-	const uint32 peer_reply_micro) noexcept
+[[nodiscard]] static constexpr int32_t echo_delta(const uint64_t send_time, const uint32_t peer_time,
+	const uint32_t peer_reply_micro) noexcept
 {
-	return int32(peer_time - peer_reply_micro - uint32(send_time));
+	return int32_t(peer_time - peer_reply_micro - uint32_t(send_time));
 }
 
 // The peer's time minus its reply_micro is our timestamp on the packet it last received, plus how
 // long it held the ACK: at or after `send_time` means the ACK answers a copy sent then or later.
 // Without timestamps: false.
-[[nodiscard]] static constexpr bool echoes_send_since(const uint64 send_time, const uint32 peer_time, const uint32 peer_reply_micro) noexcept
+[[nodiscard]] static constexpr bool echoes_send_since(const uint64_t send_time, const uint32_t peer_time, const uint32_t peer_reply_micro) noexcept
 {
 	return has_timestamps(peer_time, peer_reply_micro)
 		&& echo_delta(send_time, peer_time, peer_reply_micro) >= 0;
 }
 
 // Whether the ACK's timestamps echo a packet sent more than `margin_us` before `send_time`.
-[[nodiscard]] static constexpr bool echoes_earlier_by(const uint64 send_time,
-	const uint64 margin_us, const uint32 peer_time, const uint32 peer_reply_micro) noexcept
+[[nodiscard]] static constexpr bool echoes_earlier_by(const uint64_t send_time,
+	const uint64_t margin_us, const uint32_t peer_time, const uint32_t peer_reply_micro) noexcept
 {
 	if (!has_timestamps(peer_time, peer_reply_micro))
 		return false;
-	const int32 delta = echo_delta(send_time, peer_time, peer_reply_micro);
-	return delta < 0 && uint64(-int64(delta)) > margin_us;
+	const int32_t delta = echo_delta(send_time, peer_time, peer_reply_micro);
+	return delta < 0 && uint64_t(-int64_t(delta)) > margin_us;
 }
 
 // Whether the ACK's timestamps echo a packet sent more than half the shortest round trip before
 // `pkt`'s last send: then an earlier copy of `pkt` arrived. A younger echo is likely of a packet
 // reordered behind that send.
 [[nodiscard]] static inline bool echoes_earlier_copy(const UTPSocket *conn,
-	const OutgoingPacket *pkt, const uint32 peer_time, const uint32 peer_reply_micro) noexcept
+	const OutgoingPacket *pkt, const uint32_t peer_time, const uint32_t peer_reply_micro) noexcept
 {
 	return echoes_earlier_by(pkt->time_sent, (conn->shortest_rtt() + 1) / 2,
 		peer_time, peer_reply_micro);
@@ -983,17 +982,17 @@ static const uint32 PROBE_PADDING_MIN = (2 + 8) + 2;
 
 // Measures how long a packet took, for our next packet to report (BEP 29's timestamp
 // difference). Returns the difference, or 0 if the packet has no timestamp.
-static inline uint32 set_reply_micro(UTPSocket *conn, const uint32 peer_usec,
-	const uint64 time) noexcept
+static inline uint32_t set_reply_micro(UTPSocket *conn, const uint32_t peer_usec,
+	const uint64_t time) noexcept
 {
 	// Wire timestamps are the low 32 bits of microseconds, wrapping modulo 2^32.
-	conn->reply_micro = peer_usec == 0 ? 0 : (uint32)time - peer_usec;
+	conn->reply_micro = peer_usec == 0 ? 0 : (uint32_t)time - peer_usec;
 	return conn->reply_micro;
 }
 
 // utp_ccontrol.cpp
 
-uint32 update_delays(UTPSocket *conn, const PacketFormatV1 *pf1, const uint64 time,
-	const int64 min_rtt);
+uint32_t update_delays(UTPSocket *conn, const PacketFormatV1 *pf1, const uint64_t time,
+	const int64_t min_rtt);
 
 #endif //__UTP_SOCKET_H__

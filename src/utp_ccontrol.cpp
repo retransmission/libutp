@@ -21,6 +21,7 @@
  */
 
 #include <assert.h>
+#include <inttypes.h>
 #include <limits.h>
 
 #include <algorithm>
@@ -56,13 +57,13 @@ size_t UTPSocket::delay_decrease(const DelayCredit& credit, const double oversho
 // Returns the delay sample for UTP_ON_DELAY_SAMPLE, in ms: our delay before
 // the clock drift penalty.
 int UTPSocket::apply_ccontrol(const size_t bytes_acked, const DelayCredit& credit,
-	const size_t prev_peer_window, const uint32 actual_delay, const int64 min_rtt)
+	const size_t prev_peer_window, const uint32_t actual_delay, const int64_t min_rtt)
 {
 	// the delay can never be greater than the rtt. The min_rtt
 	// variable is the RTT in microseconds
 
 	assert(min_rtt >= 0);
-	int32 our_delay = std::min<uint32>(our_hist.get_value(), uint32(min_rtt));
+	int32_t our_delay = std::min<uint32_t>(our_hist.get_value(), uint32_t(min_rtt));
 	assert(our_delay != INT_MAX);
 	assert(our_delay >= 0);
 	const int delay_sample_ms = our_delay / 1000;
@@ -80,7 +81,7 @@ int UTPSocket::apply_ccontrol(const size_t bytes_acked, const DelayCredit& credi
 	// and this definitely catches that without any risk of false positives
 	// if clock_drift < -200000 start applying a penalty delay proportional
 	// to how far beoynd -200000 the clock drift is
-	int32 penalty = 0;
+	int32_t penalty = 0;
 	if (clock_drift < -200000) {
 		penalty = (-clock_drift - 200000) / 7;
 		our_delay += penalty;
@@ -134,15 +135,15 @@ int UTPSocket::apply_ccontrol(const size_t bytes_acked, const DelayCredit& credi
 	//
 	// Use the window from before the ACK if it is larger: an ACK of a whole flight shows only what
 	// that flight left of it.
-	uint64 const larger_peer_window = std::max(prev_peer_window, max_window_user);
-	uint64 const growth_limit = std::max<uint64>(max_window, 2 * larger_peer_window);
+	uint64_t const larger_peer_window = std::max(prev_peer_window, max_window_user);
+	uint64_t const growth_limit = std::max<uint64_t>(max_window, 2 * larger_peer_window);
 
 	size_t ledbat_cwnd;
 	if (scaled_gain > 0) {
 		// An ACK of one packet can earn less than a byte: carry the fraction to the next ACK.
 		const double total_gain = delay_increase_fraction + scaled_gain;
 		const size_t whole_bytes = static_cast<size_t>(total_gain);
-		ledbat_cwnd = size_t(std::min<uint64>(max_window + whole_bytes, growth_limit));
+		ledbat_cwnd = size_t(std::min<uint64_t>(max_window + whole_bytes, growth_limit));
 		delay_increase_fraction = total_gain - whole_bytes;
 	} else {
 		ledbat_cwnd = (max_window + scaled_gain < MIN_WINDOW_SIZE) ? MIN_WINDOW_SIZE : (size_t)(max_window + scaled_gain);
@@ -163,7 +164,7 @@ int UTPSocket::apply_ccontrol(const size_t bytes_acked, const DelayCredit& credi
 		// last round trip (RFC 7661): growth while the application or the peer's
 		// receive window holds sending back would open a window the path was never
 		// tested at.
-		size_t const ss_cwnd = size_t(std::min<uint64>(
+		size_t const ss_cwnd = size_t(std::min<uint64_t>(
 			max_window + std::min(bytes_acked, max_window), growth_limit));
 		if (inflight_peak * 2 < max_window) {
 			// Up to the window an MTU probe needs (mtu_probe_size_wanted(): four packets and the
@@ -181,7 +182,7 @@ int UTPSocket::apply_ccontrol(const size_t bytes_acked, const DelayCredit& credi
 	}
 	// a new sample each round trip, from what was in flight before this ACK. At least 1 ms: under
 	// 0.5 ms rtt_ms() is 0, and each ACK would start a sample.
-	if (ctx->current_ms - inflight_peak_ms >= std::max<uint>(rtt_ms(), 1U)) {
+	if (ctx->current_ms - inflight_peak_ms >= std::max<unsigned>(rtt_ms(), 1U)) {
 		inflight_peak = cur_window + bytes_acked;
 		inflight_peak_ms = ctx->current_ms;
 	}
@@ -199,9 +200,9 @@ int UTPSocket::apply_ccontrol(const size_t bytes_acked, const DelayCredit& credi
 		for (int i = 0; i < cur_window_packets; ++i) {
 			OutgoingPacket *const pkt = outbuf.get(seq_nr - i - 1);
 			if (pkt != NULL)
-				pkt->sent_window = uint32(pkt->sent_window * scale);
+				pkt->sent_window = uint32_t(pkt->sent_window * scale);
 		}
-		probe_lost_window = uint32(probe_lost_window * scale);
+		probe_lost_window = uint32_t(probe_lost_window * scale);
 	}
 
 	// Check slow-start exit after clamping: send_buffer() caps both max_window and a delay-exit
@@ -216,23 +217,24 @@ int UTPSocket::apply_ccontrol(const size_t bytes_acked, const DelayCredit& credi
 	// used in parse_log.py
 	log(UTP_LOG_NORMAL, "actual_delay:%u our_delay:%d their_delay:%u off_target:%d max_window:%u "
 			"delay_base:%u delay_sum:%d target_delay:%d acked_bytes:%u cur_window:%u "
-			"scaled_gain:%f rtt:%u rate:" I64u " wnduser:%u rto:%u timeout:%d get_microseconds:" I64u " "
+			"scaled_gain:%f rtt:%u rate:%" PRIu64 " wnduser:%u rto:%u timeout:%d "
+			"get_microseconds:%" PRIu64 " "
 			"cur_window_packets:%u packet_size:%u their_delay_base:%u their_actual_delay:%u "
 			"average_delay:%d clock_drift:%d clock_drift_raw:%d delay_penalty:%d "
 			"current_delay_sum:%" PRId64 " "
-			"current_delay_samples:%d average_delay_base:%d last_maxed_out_window:" I64u " opt_sndbuf:%d "
-			"current_ms:" I64u "",
+			"current_delay_samples:%d average_delay_base:%d last_maxed_out_window:%" PRIu64 " opt_sndbuf:%d "
+			"current_ms:%" PRIu64,
 			actual_delay, our_delay / 1000, their_hist.get_value() / 1000,
-			int(off_target / 1000), uint(max_window), uint32(our_hist.delay_base),
-			int((our_delay + their_hist.get_value()) / 1000), int(target / 1000), uint(bytes_acked),
-			(uint)cur_window, (float)(scaled_gain), rtt_ms(),
-			uint64(max_window) * 1000000 / (rtt_hist.delay_base?rtt_hist.delay_base:50000),
-			(uint)max_window_user, rto, (int)(rto_timeout - ctx->current_ms),
-			utp_socket_microseconds(ctx, this), cur_window_packets, (uint)get_packet_size(),
+			int(off_target / 1000), unsigned(max_window), uint32_t(our_hist.delay_base),
+			int((our_delay + their_hist.get_value()) / 1000), int(target / 1000), unsigned(bytes_acked),
+			(unsigned)cur_window, (float)(scaled_gain), rtt_ms(),
+			uint64_t(max_window) * 1000000 / (rtt_hist.delay_base?rtt_hist.delay_base:50000),
+			(unsigned)max_window_user, rto, (int)(rto_timeout - ctx->current_ms),
+			utp_socket_microseconds(ctx, this), cur_window_packets, (unsigned)get_packet_size(),
 			their_hist.delay_base, their_hist.delay_base + their_hist.get_value(),
 			average_delay, clock_drift, clock_drift_raw, penalty / 1000,
 			current_delay_sum, current_delay_samples, average_delay_base,
-			uint64(last_maxed_out_window), int(opt_sndbuf), uint64(ctx->current_ms));
+			uint64_t(last_maxed_out_window), int(opt_sndbuf), uint64_t(ctx->current_ms));
 	return delay_sample_ms;
 }
 
@@ -240,7 +242,7 @@ int UTPSocket::apply_ccontrol(const size_t bytes_acked, const DelayCredit& credi
 // XXX this breaks when spaced by > INT_MAX/2, which is 49
 // days; the failure mode in that case is we do an extra decay
 // or fail to do one when we really shouldn't.
-static bool can_decay_win(const UTPSocket *conn, int64 msec) noexcept
+static bool can_decay_win(const UTPSocket *conn, int64_t msec) noexcept
 {
 	return (msec - conn->last_rwin_decay) >= MAX_WINDOW_DECAY;
 }
@@ -255,8 +257,8 @@ static bool can_decay_win(const UTPSocket *conn, int64 msec) noexcept
 // below two full packets, RFC 6817's MIN_CWND (or MIN_WINDOW_SIZE): with one
 // in flight, no later packet's ACK can show its loss, and a window below one
 // could hold every new packet until a timeout.
-void UTPSocket::maybe_decay_win(const uint64 current_ms, const uint64 lost_send_nr,
-	const size_t lost_window, const uint64 cut_send_nr) noexcept
+void UTPSocket::maybe_decay_win(const uint64_t current_ms, const uint64_t lost_send_nr,
+	const size_t lost_window, const uint64_t cut_send_nr) noexcept
 {
 	if (window_answers(lost_send_nr, lost_window))
 		return;
@@ -281,7 +283,7 @@ void UTPSocket::maybe_decay_win(const uint64 current_ms, const uint64 lost_send_
 			if (pkt == NULL)
 				continue;
 			if (pkt->send_nr > cut_send_nr) // this ACK resent it before the cut: count it as sent after
-				pkt->sent_window = uint32(max_window);
+				pkt->sent_window = uint32_t(max_window);
 			else if (pkt->sent_window / 2 >= max_window) // answered, even if the window grows again
 				loss_cut_send_nr = std::max(loss_cut_send_nr, pkt->send_nr);
 		}
@@ -332,10 +334,10 @@ void UTPSocket::cut_window_on_timeout(const int packet_size)
 			// that filled the gap: measured from the timeout's own resend, a packet of
 			// ours reordered behind it would pass a real loss for a delay spike. Resent
 			// twice, the first resend's time is gone.
-			const uint first_sends = oldest_pkt->lost_for_size ? 2U : 1U;
+			const unsigned first_sends = oldest_pkt->lost_for_size ? 2U : 1U;
 			bool pending = oldest_pkt->transmissions == first_sends + 1
 				&& !oldest_pkt->need_resend;
-			const uint16 oldest = oldest_seq();
+			const uint16_t oldest = oldest_seq();
 			for (int i = 1; i < cur_window_packets && pending; ++i) {
 				const OutgoingPacket *pkt = outbuf.get(oldest + i);
 				if (pkt == NULL) continue;
@@ -382,7 +384,7 @@ void UTPSocket::cut_window_on_timeout(const int packet_size)
 }
 
 // Adds one delay sample of the peer to the average that gives the clock drift.
-static void update_average_delay(UTPSocket *conn, const uint32 actual_delay)
+static void update_average_delay(UTPSocket *conn, const uint32_t actual_delay)
 {
 	// this is keeping an average of the delay samples
 	// we've recevied within the last 5 seconds. We sum
@@ -391,11 +393,11 @@ static void update_average_delay(UTPSocket *conn, const uint32 actual_delay)
 	// are based off of the average_delay_base to deal with
 	// wrapping counters.
 	if (conn->average_delay_base == 0) conn->average_delay_base = actual_delay;
-	int64 average_delay_sample = 0;
+	int64_t average_delay_sample = 0;
 	// distance walking from lhs to rhs, downwards
-	const uint32 dist_down = conn->average_delay_base - actual_delay;
+	const uint32_t dist_down = conn->average_delay_base - actual_delay;
 	// distance walking from lhs to rhs, upwards
-	const uint32 dist_up = actual_delay - conn->average_delay_base;
+	const uint32_t dist_up = actual_delay - conn->average_delay_base;
 
 	if (dist_down > dist_up) {
 		// average_delay_base < actual_delay, we should end up
@@ -404,19 +406,19 @@ static void update_average_delay(UTPSocket *conn, const uint32 actual_delay)
 	} else {
 		// average_delay_base >= actual_delay, we should end up
 		// with a negative sample
-		average_delay_sample = -int64(dist_down);
+		average_delay_sample = -int64_t(dist_down);
 	}
 	// The peer chooses actual_delay. A quarter of the int32 range leaves room for the average, its
 	// rebase and the drift between two windows to stay inside int32.
-	conn->current_delay_sum += clamp<int64>(average_delay_sample, -INT_MAX / 4, INT_MAX / 4);
+	conn->current_delay_sum += clamp<int64_t>(average_delay_sample, -INT_MAX / 4, INT_MAX / 4);
 	++conn->current_delay_samples;
 
 	if (conn->ctx->current_ms > conn->average_sample_time) {
 
-		int32 prev_average_delay = conn->average_delay;
+		int32_t prev_average_delay = conn->average_delay;
 
 		// write the new average
-		conn->average_delay = (int32)(conn->current_delay_sum / conn->current_delay_samples);
+		conn->average_delay = (int32_t)(conn->current_delay_sum / conn->current_delay_samples);
 		// each slot represents 5 seconds
 		conn->average_sample_time += 5000;
 
@@ -428,8 +430,8 @@ static void update_average_delay(UTPSocket *conn, const uint32 actual_delay)
 		// of the curve formed by the average delay samples,
 		// we can cancel out the actual offset to make sure
 		// we won't have problems with wrapping.
-		int min_sample = std::min<int32>(prev_average_delay, conn->average_delay);
-		int max_sample = std::max<int32>(prev_average_delay, conn->average_delay);
+		int min_sample = std::min<int32_t>(prev_average_delay, conn->average_delay);
+		int max_sample = std::max<int32_t>(prev_average_delay, conn->average_delay);
 
 		// normalize around zero. Try to keep the min <= 0 and max >= 0
 		int adjust = 0;
@@ -454,24 +456,24 @@ static void update_average_delay(UTPSocket *conn, const uint32 actual_delay)
 		// the average slope across our history. If there is a consistent
 		// trend, it will show up in this value
 
-		int32 drift = conn->average_delay - prev_average_delay;
+		int32_t drift = conn->average_delay - prev_average_delay;
 
 		// clock_drift is a rolling average
-		conn->clock_drift = (int64(conn->clock_drift) * 7 + drift) / 8;
+		conn->clock_drift = (int64_t(conn->clock_drift) * 7 + drift) / 8;
 		conn->clock_drift_raw = drift;
 	}
 }
 
 // Takes the delay samples of a packet, both ways. Returns the peer's sample of our delay, or 0.
-uint32 update_delays(UTPSocket *conn, const PacketFormatV1 *pf1, const uint64 time,
-	const int64 min_rtt)
+uint32_t update_delays(UTPSocket *conn, const PacketFormatV1 *pf1, const uint64_t time,
+	const int64_t min_rtt)
 {
 	conn->last_measured_delay = conn->ctx->current_ms;
 
 	// get delay in both directions
 	// record the delay to report back
-	const uint32 their_delay = set_reply_micro(conn, pf1->tv_usec, time);
-	uint32 prev_delay_base = conn->their_hist.delay_base;
+	const uint32_t their_delay = set_reply_micro(conn, pf1->tv_usec, time);
+	uint32_t prev_delay_base = conn->their_hist.delay_base;
 	if (their_delay != 0) conn->their_hist.add_sample(their_delay, conn->ctx->current_ms);
 
 	// if their new delay base is less than their previous one
@@ -485,7 +487,7 @@ uint32 update_delays(UTPSocket *conn, const PacketFormatV1 *pf1, const uint64 ti
 		}
 	}
 
-	const uint32 actual_delay = (uint32(pf1->reply_micro)==INT_MAX?0:uint32(pf1->reply_micro));
+	const uint32_t actual_delay = (uint32_t(pf1->reply_micro)==INT_MAX?0:uint32_t(pf1->reply_micro));
 
 	// count_acked() keeps min_rtt >= 0 (INT64_MAX when nothing sent once was acked).
 	assert(min_rtt >= 0);
@@ -495,21 +497,21 @@ uint32 update_delays(UTPSocket *conn, const PacketFormatV1 *pf1, const uint64 ti
 	// know what it is. We can't update our history unless
 	// we have a true measured sample
 	if (actual_delay != 0) {
-		const uint32 sample_delay = conn->our_hist.add_sample(actual_delay, conn->ctx->current_ms);
+		const uint32_t sample_delay = conn->our_hist.add_sample(actual_delay, conn->ctx->current_ms);
 
 		update_average_delay(conn, actual_delay);
 
 		// A delay estimate past the RTT means a wrong base delay, as after a clock step.
 		// Adjust the base delay to leave what this RTT adds to the shortest one: the queue
 		// built since then, without shifting past the 3-sample minimum delay.
-		const uint64 rtt = uint64(min_rtt); // non-negative per assert above
+		const uint64_t rtt = uint64_t(min_rtt); // non-negative per assert above
 		if (sample_delay > rtt) {
-			const uint32 delay = conn->our_hist.get_value();
+			const uint32_t delay = conn->our_hist.get_value();
 			if (delay > rtt) {
 				// queue <= rtt < delay <= sample_delay <= UINT32_MAX
-				const uint32 queue = conn->rtt_hist.delay_base_initialized
+				const uint32_t queue = conn->rtt_hist.delay_base_initialized
 					&& rtt > conn->rtt_hist.delay_base
-					? uint32(rtt - conn->rtt_hist.delay_base) : 0;
+					? uint32_t(rtt - conn->rtt_hist.delay_base) : 0;
 				conn->our_hist.shift(std::min(delay, sample_delay - queue));
 			}
 		}

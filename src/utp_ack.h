@@ -23,6 +23,8 @@
 #ifndef __UTP_ACK_H__
 #define __UTP_ACK_H__
 
+#include <stdint.h>
+
 #include <limits>
 
 #include "utp_socket.h"
@@ -31,20 +33,20 @@
 struct AckCount {
 	int acks = 0;
 	size_t acked_bytes = 0;
-	int64 min_rtt = std::numeric_limits<int64_t>::max();
+	int64_t min_rtt = std::numeric_limits<int64_t>::max();
 	bool oldest_acked = false, newly_acked = false, sack_empty = false;
-	uint64 max_sacked_send_nr = 0;
+	uint64_t max_sacked_send_nr = 0;
 };
 
-AckCount count_acked(UTPSocket *conn, const PacketFormatV1 *pf1, const uint16 pk_ack_nr,
-	const byte *selack_ptr, const uint64 time);
-void ack_sent_packets(UTPSocket *conn, const PacketFormatV1 *pf1, const uint16 pk_ack_nr,
-	const uint64 time, const int acks, UTPSocket::DelayCredit &credit);
-void count_duplicate_ack(UTPSocket *conn, const PacketFormatV1 *pf1, const uint16 pk_ack_nr,
-	const uint8 pk_flags, const byte *selack_ptr, const AckCount &count, const uint64 time);
-void resend_losses(UTPSocket *conn, const PacketFormatV1 *pf1, const uint16 pk_ack_nr,
-	const uint8 pk_flags, const byte *selack_ptr, const bool dup_ack, const uint64 time,
-	const uint64 cut_send_nr, UTPSocket::DelayCredit &credit);
+AckCount count_acked(UTPSocket *conn, const PacketFormatV1 *pf1, const uint16_t pk_ack_nr,
+	const uint8_t *selack_ptr, const uint64_t time);
+void ack_sent_packets(UTPSocket *conn, const PacketFormatV1 *pf1, const uint16_t pk_ack_nr,
+	const uint64_t time, const int acks, UTPSocket::DelayCredit &credit);
+void count_duplicate_ack(UTPSocket *conn, const PacketFormatV1 *pf1, const uint16_t pk_ack_nr,
+	const uint8_t pk_flags, const uint8_t *selack_ptr, const AckCount &count, const uint64_t time);
+void resend_losses(UTPSocket *conn, const PacketFormatV1 *pf1, const uint16_t pk_ack_nr,
+	const uint8_t pk_flags, const uint8_t *selack_ptr, const bool dup_ack, const uint64_t time,
+	const uint64_t cut_send_nr, UTPSocket::DelayCredit &credit);
 void resend_deferred_losses(UTPSocket *conn);
 
 #endif //__UTP_ACK_H__

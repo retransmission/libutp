@@ -47,7 +47,7 @@ static void free_inbuf_entry(HeldPacket *const entry) noexcept
 	conn->inbuf.put(seq, NULL);
 	assert(conn->reorder_count > 0);
 	conn->reorder_count--;
-	const uint count = entry->len;
+	const unsigned count = entry->len;
 	assert(conn->reorder_bytes >= count);
 	conn->reorder_bytes -= count;
 	return entry;
@@ -94,10 +94,10 @@ void UTPSocket::check_invariant()
 
 	// flush_packets() starts at flush_from: every packet before it has been sent and is not
 	// waiting for a resend. A flush_from outside the window means a full scan, and holds nothing.
-	const uint16 oldest = oldest_seq();
-	const uint16 flushed = (flush_from - oldest) & ACK_NR_MASK;
+	const uint16_t oldest = oldest_seq();
+	const uint16_t flushed = (flush_from - oldest) & ACK_NR_MASK;
 	if (flushed <= cur_window_packets) {
-		for (uint16 i = 0; i < flushed; ++i) {
+		for (uint16_t i = 0; i < flushed; ++i) {
 			assert(outbuf.get(oldest + i) == NULL
 				|| (outbuf.get(oldest + i)->transmissions > 0
 					&& !outbuf.get(oldest + i)->need_resend));
@@ -112,7 +112,7 @@ void UTPSocket::drop_reorder_payload() noexcept
 		HeldPacket *const entry = inbuf.elements[i];
 		if (entry == NULL)
 			continue;
-		const uint count = entry->len;
+		const unsigned count = entry->len;
 		assert(reorder_bytes >= count);
 		reorder_bytes -= count;
 		inbuf.elements[i] = &reorder_empty_marker;
@@ -136,7 +136,7 @@ void UTPSocket::drop_reorder_past_eof() noexcept
 		free_inbuf_entry(take_reorder_entry(this, ack_nr + 1 + i));
 }
 
-void UTPSocket::deliver_payload(const byte *const data, const size_t len)
+void UTPSocket::deliver_payload(const uint8_t *const data, const size_t len)
 {
 	reading = true;
 	utp_call_on_read(ctx, this, data, len);
@@ -152,7 +152,7 @@ bool UTPSocket::deliver_held_packet()
 	HeldPacket *const pp = take_reorder_entry(this, ack_nr + 1);
 	if (pp == NULL)
 		return false;
-	const uint count = pp->len;
+	const unsigned count = pp->len;
 	if (count > 0 && state != CS_FIN_SENT) {
 		// Pass the bytes to the upper layer
 		deliver_payload(pp->data, count);
@@ -164,8 +164,8 @@ bool UTPSocket::deliver_held_packet()
 // Getting an out of order packet.
 // The packet needs to be remembered and rearranged later.
 // Returns HELD if it keeps the packet, DROPPED or REFUSED if not.
-UTPSocket::HoldResult UTPSocket::hold_out_of_order(const uint16 pk_seq_nr, const uint seqnr,
-	const byte *data, const size_t len)
+UTPSocket::HoldResult UTPSocket::hold_out_of_order(const uint16_t pk_seq_nr, const unsigned seqnr,
+	const uint8_t *data, const size_t len)
 {
 	// if we have received a FIN packet, and the EOF-sequence number
 	// is lower than the sequence number of the packet we just received
@@ -173,7 +173,7 @@ UTPSocket::HoldResult UTPSocket::hold_out_of_order(const uint16 pk_seq_nr, const
 	if (got_fin && wrapping_compare_less(eof_pkt, pk_seq_nr, SEQ_NR_MASK)) {
 		UTP_DEBUG_LOG(log, "Got an invalid packet sequence number, past EOF "
 			"reorder_count:%u len:%u (rb:%u)",
-			reorder_count, (uint)len, (uint)utp_call_get_read_buffer_size(ctx, this));
+			reorder_count, (unsigned)len, (unsigned)utp_call_get_read_buffer_size(ctx, this));
 		return HoldResult::DROPPED;
 	}
 
@@ -197,7 +197,7 @@ UTPSocket::HoldResult UTPSocket::hold_out_of_order(const uint16 pk_seq_nr, const
 	if (held > 0 && reorder_bytes + held > reorder_cap()) {
 		UTP_DEBUG_LOG(log, "Got out of order data past reorder buffer cap "
 			"reorder_count:%u reorder_bytes:%u len:%u", reorder_count,
-			(uint)reorder_bytes, (uint)held);
+			(unsigned)reorder_bytes, (unsigned)held);
 		return HoldResult::REFUSED;
 	}
 
@@ -211,7 +211,7 @@ UTPSocket::HoldResult UTPSocket::hold_out_of_order(const uint16 pk_seq_nr, const
 		if (buf == NULL) {
 			return HoldResult::REFUSED;
 		}
-		buf->len = (uint)held;
+		buf->len = (unsigned)held;
 		memcpy(buf->data, data, held);
 		mem = buf;
 	}
@@ -230,7 +230,7 @@ UTPSocket::HoldResult UTPSocket::hold_out_of_order(const uint16 pk_seq_nr, const
 	reorder_bytes += held;
 
 	UTP_DEBUG_LOG(log, "Got out of order data reorder_count:%u len:%u (rb:%u)",
-		reorder_count, (uint)held, (uint)utp_call_get_read_buffer_size(ctx, this));
+		reorder_count, (unsigned)held, (unsigned)utp_call_get_read_buffer_size(ctx, this));
 
 	return HoldResult::HELD;
 }

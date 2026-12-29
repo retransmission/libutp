@@ -25,18 +25,10 @@
 	#define _CRT_RAND_S
 #endif
 #include <stdlib.h>
-#include <assert.h>
 #include <algorithm>
-#include "utp.h"
-#include "internal_types.h"
+#include "utp_utils.h"
 
-#ifdef WIN32
-	#define WIN32_LEAN_AND_MEAN
-	#include <windows.h>
-	#include <winsock2.h>
-	#include <ws2tcpip.h>
-#else //!WIN32
-	#include <sys/socket.h>
+#ifndef _WIN32
 	#include <netinet/in.h>
 	#include <unistd.h>
 #endif
@@ -82,8 +74,6 @@
 	#include <chrono>
 #endif
 
-#include "utp_utils.h"
-
 #define GRE_HEADER_SIZE 24
 #define PPPOE_HEADER_SIZE 8
 #define MPPE_HEADER_SIZE 2
@@ -104,7 +94,7 @@
 #define UTP_ROUTE_MTU 1
 // The MTU of the local route to `address`, from a UDP socket connected to it: connect() picks the
 // route and sends nothing. 0 if unknown.
-static uint32 route_mtu(const struct sockaddr *address, socklen_t address_len)
+static uint32_t route_mtu(const struct sockaddr *address, socklen_t address_len)
 {
 	int const family = address->sa_family;
 #ifdef WIN32
@@ -119,7 +109,7 @@ static uint32 route_mtu(const struct sockaddr *address, socklen_t address_len)
 	if (fd < 0) return 0;
 #endif
 	// a DWORD on Windows, an int on Linux: 4 bytes either way
-	uint32 mtu = 0;
+	uint32_t mtu = 0;
 	socklen_t len = sizeof(mtu);
 	if (connect(fd, address, address_len) != 0
 		|| getsockopt(fd, family == AF_INET6 ? IPPROTO_IPV6 : IPPROTO_IP,
@@ -143,14 +133,15 @@ static uint32 route_mtu(const struct sockaddr *address, socklen_t address_len)
 #define ROUTE_SOCK_CLOEXEC 0 // macOS
 #endif
 // The MTU of network interface `index`; 0 if unknown.
-static uint32 interface_mtu(unsigned index)
+static uint32_t interface_mtu(unsigned index)
 {
 	struct ifreq ifr;
 	memset(&ifr, 0, sizeof(ifr));
 	if (if_indextoname(index, ifr.ifr_name) == NULL) return 0;
 	int const fd = socket(AF_INET, SOCK_DGRAM | ROUTE_SOCK_CLOEXEC, 0);
 	if (fd < 0) return 0;
-	uint32 const mtu = ioctl(fd, SIOCGIFMTU, &ifr) == 0 && ifr.ifr_mtu > 0 ? (uint32)ifr.ifr_mtu : 0;
+	uint32_t const mtu = ioctl(fd, SIOCGIFMTU, &ifr) == 0 && ifr.ifr_mtu > 0
+		? (uint32_t)ifr.ifr_mtu : 0;
 	close(fd);
 	return mtu;
 }
@@ -173,7 +164,7 @@ static size_t route_msg_padded(size_t len)
 static std::atomic<int> route_seq;
 
 // The MTU of the route to `address`, from an RTM_GET request on a routing socket. 0 if unknown.
-static uint32 route_mtu(const struct sockaddr *address, socklen_t address_len)
+static uint32_t route_mtu(const struct sockaddr *address, socklen_t address_len)
 {
 	if (address_len > sizeof(struct sockaddr_storage)) return 0;
 	int const fd = socket(PF_ROUTE, SOCK_RAW | ROUTE_SOCK_CLOEXEC, 0);
@@ -208,7 +199,7 @@ static uint32 route_mtu(const struct sockaddr *address, socklen_t address_len)
 	((struct sockaddr*)(buf.bytes + sizeof(request)))->sa_len = (uint8_t)address_len;
 	memcpy(buf.bytes + sizeof(request) + route_msg_padded(address_len), &ifp, sizeof(ifp));
 
-	uint32 mtu = 0;
+	uint32_t mtu = 0;
 	if (write(fd, buf.bytes, request.rtm_msglen) == request.rtm_msglen) {
 		// each message restarts the timeout, and a kernel short of buffers drops the reply: no read
 		// starts once the timeout has passed in all
@@ -224,7 +215,7 @@ static uint32 route_mtu(const struct sockaddr *address, socklen_t address_len)
 			if (reply.rtm_type != RTM_GET || reply.rtm_pid != request.rtm_pid || reply.rtm_seq != request.rtm_seq)
 				continue;
 			if (reply.rtm_errno == 0)
-				mtu = reply.rtm_rmx.rmx_mtu > 0 ? (uint32)std::min<uint64>(reply.rtm_rmx.rmx_mtu, ETHERNET_MTU) : interface_mtu(reply.rtm_index);
+				mtu = reply.rtm_rmx.rmx_mtu > 0 ? (uint32_t)std::min<uint64_t>(reply.rtm_rmx.rmx_mtu, ETHERNET_MTU) : interface_mtu(reply.rtm_index);
 			break;
 		} while (std::chrono::steady_clock::now() < give_up);
 	}
@@ -233,34 +224,34 @@ static uint32 route_mtu(const struct sockaddr *address, socklen_t address_len)
 }
 #endif
 
-uint64 utp_default_get_udp_mtu(utp_callback_arguments *args) {
+uint64_t utp_default_get_udp_mtu(utp_callback_arguments *args) {
 	// Since we don't know the local address of the interface,
 	// be conservative and assume all IPv6 connections are Teredo.
 	return (args->address->sa_family == AF_INET6) ? UDP_TEREDO_MTU : UDP_IPV4_MTU;
 }
 
-uint64 utp_route_udp_mtu(utp_callback_arguments *args) {
+uint64_t utp_route_udp_mtu(utp_callback_arguments *args) {
 #if UTP_ROUTE_MTU
 	// The MTU search only ever sends probes above the size it has
 	// confirmed, so it may search up to the local route's MTU. Not above
 	// an Ethernet MTU: a loopback or jumbo-frame route would make probes
 	// larger than many programs' receive buffers.
-	uint32 const mtu = route_mtu(args->address, args->address_len);
+	uint32_t const mtu = route_mtu(args->address, args->address_len);
 	// libutp passes a v4-mapped peer as AF_INET (PackedSockAddr)
 	bool const ipv6 = args->address->sa_family == AF_INET6;
 	// below the protocol's minimum the MTU is not one: treat it as unknown
-	if (mtu >= (uint32)(ipv6 ? IPV6_MIN_MTU : IPV4_MIN_MTU)) return std::min<uint32>(mtu, ETHERNET_MTU) - udp_ip_overhead(ipv6);
+	if (mtu >= (uint32_t)(ipv6 ? IPV6_MIN_MTU : IPV4_MIN_MTU)) return std::min<uint32_t>(mtu, ETHERNET_MTU) - udp_ip_overhead(ipv6);
 #endif
 	return utp_default_get_udp_mtu(args);
 }
 
-uint64 utp_default_get_udp_overhead(utp_callback_arguments *args) {
+uint64_t utp_default_get_udp_overhead(utp_callback_arguments *args) {
 	// Since we don't know the local address of the interface,
 	// be conservative and assume all IPv6 connections are Teredo.
 	return (args->address->sa_family == AF_INET6) ? UDP_TEREDO_OVERHEAD : UDP_IPV4_OVERHEAD;
 }
 
-uint64 utp_default_get_random(utp_callback_arguments * /*args*/) {
+uint64_t utp_default_get_random(utp_callback_arguments * /*args*/) {
 #if defined(UTP_RANDOM_ARC4RANDOM)
 	return arc4random();
 #else
@@ -269,7 +260,7 @@ uint64 utp_default_get_random(utp_callback_arguments * /*args*/) {
 	if (rand_s(&value) == 0) return value;
 #elif defined(UTP_RANDOM_GETRANDOM)
 	// Fails with ENOSYS on a kernel without getrandom(), or EPERM under seccomp.
-	uint32 value;
+	uint32_t value;
 	ssize_t n;
 	do {
 		n = getrandom(&value, sizeof(value), 0);
@@ -278,15 +269,15 @@ uint64 utp_default_get_random(utp_callback_arguments * /*args*/) {
 #endif
 	// Fallback when no OS source is available or the call fails: avoid rand(), whose global
 	// state races across threads and belongs to the application.
-	static std::atomic<uint32> fallback_seq;
-	uint64 const seq = fallback_seq.fetch_add(1, std::memory_order_relaxed);
+	static std::atomic<uint32_t> fallback_seq;
+	uint64_t const seq = fallback_seq.fetch_add(1, std::memory_order_relaxed);
 	// Signed-to-unsigned wrap and address-to-integer conversion are intentional for bit mixing.
-	uint64 x = (uint64)std::chrono::steady_clock::now().time_since_epoch().count();
-	x ^= (uint64)(uintptr_t)&fallback_seq;
+	uint64_t x = (uint64_t)std::chrono::steady_clock::now().time_since_epoch().count();
+	x ^= (uint64_t)(uintptr_t)&fallback_seq;
 	// SplitMix64 (Steele et al. 2014) golden-ratio step and Mix13 finalizer.
-	uint64 const SPLITMIX_STEP = 0x9e3779b97f4a7c15ULL;
-	uint64 const SPLITMIX_MUL1 = 0xbf58476d1ce4e5b9ULL;
-	uint64 const SPLITMIX_MUL2 = 0x94d049bb133111ebULL;
+	uint64_t const SPLITMIX_STEP = 0x9e3779b97f4a7c15ULL;
+	uint64_t const SPLITMIX_MUL1 = 0xbf58476d1ce4e5b9ULL;
+	uint64_t const SPLITMIX_MUL2 = 0x94d049bb133111ebULL;
 	x += seq * SPLITMIX_STEP;
 	x = (x ^ (x >> 30)) * SPLITMIX_MUL1;
 	x = (x ^ (x >> 27)) * SPLITMIX_MUL2;

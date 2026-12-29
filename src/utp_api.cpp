@@ -153,7 +153,7 @@ void* utp_context_get_userdata(utp_context *ctx) {
 	return ctx ? ctx->userdata : NULL;
 }
 
-int utp_context_set_time(utp_context *ctx, uint64 now_ms, uint64 now_us) {
+int utp_context_set_time(utp_context *ctx, uint64_t now_ms, uint64_t now_us) {
 	assert(ctx);
 	if (!ctx || ctx->time_held) return 0;
 	bool floor = true;
@@ -262,5 +262,5 @@ void struct_utp_context::log_impl(int level, utp_socket *socket, char const *fmt
 	vsnprintf(buf, 4096, fmt, va);
 	buf[4095] = '\0';
 
-	utp_call_log(this, socket, level, reinterpret_cast<const byte *>(buf));
+	utp_call_log(this, socket, level, reinterpret_cast<const uint8_t *>(buf));
 }

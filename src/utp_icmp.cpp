@@ -23,7 +23,7 @@
 #include "utp_socket.h"
 
 // Called by the utp_process_icmp*() functions below
-static UTPSocket* parse_icmp_payload(utp_context *ctx, const byte *buffer, size_t len, const struct sockaddr *to, socklen_t tolen)
+static UTPSocket* parse_icmp_payload(utp_context *ctx, const uint8_t *buffer, size_t len, const struct sockaddr *to, socklen_t tolen)
 {
 	assert(ctx);
 	if (!ctx) return NULL;
@@ -34,7 +34,7 @@ static UTPSocket* parse_icmp_payload(utp_context *ctx, const byte *buffer, size_
 	assert(to);
 	if (!to) return NULL;
 
-	const PackedSockAddr addr((const SOCKADDR_STORAGE*)to, tolen);
+	const PackedSockAddr addr((const sockaddr_storage*)to, tolen);
 
 	// ICMP packets are only required to quote the first 8 bytes of the layer4
 	// payload.  The UDP header is 8 bytes, and the UTP header is another 20
@@ -42,13 +42,13 @@ static UTPSocket* parse_icmp_payload(utp_context *ctx, const byte *buffer, size_
 	// packet to quote 28 bytes.
 	if (len < sizeof(PacketFormatV1)) {
 		UTP_DEBUG_LOG(ctx->log, NULL, "Ignoring ICMP from %s: runt length %u",
-			addrfmt(addr, addrbuf), (uint)len);
+			addrfmt(addr, addrbuf), (unsigned)len);
 		return NULL;
 	}
 
 	const PacketFormatV1 *pf = (PacketFormatV1*)buffer;
-	const byte version = UTP_Version(pf);
-	const uint16 id = pf->connid;
+	const uint8_t version = UTP_Version(pf);
+	const uint16_t id = pf->connid;
 
 	// ICMP quotes a packet we sent, and libutp never sends an extension type above UTP_EXT_BITS.
 	if (version != 1 || pf->ext > UTP_EXT_BITS) {
@@ -74,9 +74,9 @@ static UTPSocket* parse_icmp_payload(utp_context *ctx, const byte *buffer, size_
 // @tolen: address length
 // @next_hop_mtu: the next hop's MTU as the ICMP or ICMPv6 message reports it: an IP datagram size,
 //                 headers included (sock_extended_err.ee_info on Linux), not a UDP payload size
-static int icmp_too_big(UTPSocket *conn, const byte *buffer, uint32 next_hop_mtu);
+static int icmp_too_big(UTPSocket *conn, const uint8_t *buffer, uint32_t next_hop_mtu);
 
-int utp_process_icmp_fragmentation(utp_context *ctx, const byte* buffer, size_t len, const struct sockaddr *to, socklen_t tolen, uint16 next_hop_mtu)
+int utp_process_icmp_fragmentation(utp_context *ctx, const uint8_t* buffer, size_t len, const struct sockaddr *to, socklen_t tolen, uint16_t next_hop_mtu)
 {
 	UTPSocket* conn = parse_icmp_payload(ctx, buffer, len, to, tolen);
 	if (!conn) return 0;
@@ -85,7 +85,7 @@ int utp_process_icmp_fragmentation(utp_context *ctx, const byte* buffer, size_t 
 
 // utp_process_icmp_fragmentation() on the connection `buffer` quotes; an
 // ICMPv6 next-hop MTU has 32 bits
-static int icmp_too_big(UTPSocket *conn, const byte *buffer, uint32 next_hop_mtu)
+static int icmp_too_big(UTPSocket *conn, const uint8_t *buffer, uint32_t next_hop_mtu)
 {
 	utp_update_clock(conn->ctx);
 	++conn->_stats.icmp_too_big;
@@ -98,8 +98,8 @@ static int icmp_too_big(UTPSocket *conn, const byte *buffer, uint32 next_hop_mtu
 	// and every IPv6 link carries at least 1280 bytes (RFC 8200). A jumbo one
 	// at or above the ceiling changes nothing (mtu_too_big()).
 	// next_hop_mtu is an IP datagram size; mtu.ceiling is a UDP payload size
-	uint32 const min_mtu = conn->addr.get_family() == AF_INET6 ? IPV6_MIN_MTU : IPV4_MIN_DATAGRAM;
-	uint32 const reported = next_hop_mtu >= min_mtu ? next_hop_mtu - conn->ip_overhead() : 0;
+	uint32_t const min_mtu = conn->addr.get_family() == AF_INET6 ? IPV6_MIN_MTU : IPV4_MIN_DATAGRAM;
+	uint32_t const reported = next_hop_mtu >= min_mtu ? next_hop_mtu - conn->ip_overhead() : 0;
 	// parse_icmp_payload() checked that `buffer` holds a whole header
 	conn->mtu_too_big(((const PacketFormatV1*)buffer)->seq_nr, reported);
 	return 1;
@@ -112,12 +112,12 @@ static int icmp_too_big(UTPSocket *conn, const byte *buffer, uint32 next_hop_mtu
 // A receiving connection sends only ACKs, all with the same seq_nr.
 static bool icmp_in_flight(const UTPSocket *conn, const PacketFormatV1 *pf)
 {
-	uint16 const seq = pf->seq_nr;
+	uint16_t const seq = pf->seq_nr;
 	switch (pf->type()) {
 		case ST_SYN:
 		case ST_DATA:
 		case ST_FIN: {
-			if (uint16(conn->seq_nr - 1 - seq) >= conn->cur_window_packets)
+			if (uint16_t(conn->seq_nr - 1 - seq) >= conn->cur_window_packets)
 				return false;
 			const OutgoingPacket *const pkt = conn->outbuf.get(seq);
 			if (pkt == NULL || pkt->transmissions == 0)
@@ -127,16 +127,16 @@ static bool icmp_in_flight(const UTPSocket *conn, const PacketFormatV1 *pf)
 		}
 		case ST_STATE: {
 			if (conn->state == CS_SYN_SENT || pf->connid != conn->conn_id_send
-				|| uint16(conn->ack_nr - pf->ack_nr) > 1)
+				|| uint16_t(conn->ack_nr - pf->ack_nr) > 1)
 				return false;
-			uint16 const behind = uint16(conn->seq_nr - seq);
+			uint16_t const behind = uint16_t(conn->seq_nr - seq);
 			if (behind > conn->cur_window_packets)
 				return false;
 			// Every packet in [seq, conn->seq_nr) was written after this ST_STATE:
 			// a NULL slot means it was selectively ACKed, so this ST_STATE is stale.
 			if (conn->peer_sent_sack) {
-				for (uint16 i = 0; i < behind; ++i) {
-					const OutgoingPacket *const pkt = conn->outbuf.get(uint16(seq + i));
+				for (uint16_t i = 0; i < behind; ++i) {
+					const OutgoingPacket *const pkt = conn->outbuf.get(uint16_t(seq + i));
 					if (pkt == NULL)
 						return false;
 					if (pkt->transmissions == 0)
@@ -165,7 +165,7 @@ static void icmp_reset(UTPSocket *conn)
 // @len: buffer length
 // @to: destination address of the original UDP pakcet
 // @tolen: address length
-int utp_process_icmp_error(utp_context *ctx, const byte *buffer, size_t len, const struct sockaddr *to, socklen_t tolen)
+int utp_process_icmp_error(utp_context *ctx, const uint8_t *buffer, size_t len, const struct sockaddr *to, socklen_t tolen)
 {
 	UTPSocket* conn = parse_icmp_payload(ctx, buffer, len, to, tolen);
 	if (!conn) return 0;
@@ -176,27 +176,27 @@ int utp_process_icmp_error(utp_context *ctx, const byte *buffer, size_t len, con
 }
 
 // ICMPv4 (RFC 792) and ICMPv6 (RFC 4443) numbers utp_process_icmp() acts on
-static const uint8 UTP_ICMP4_DEST_UNREACH = 3;
-static const uint8 UTP_ICMP4_NET_UNREACH = 0;	// code of UTP_ICMP4_DEST_UNREACH
-static const uint8 UTP_ICMP4_NET_UNKNOWN = 6;	// code of UTP_ICMP4_DEST_UNREACH
-static const uint8 UTP_ICMP4_NET_PROHIBITED = 9;	// code of UTP_ICMP4_DEST_UNREACH
-static const uint8 UTP_ICMP4_NET_TOS = 11;	// code of UTP_ICMP4_DEST_UNREACH
-static const uint8 UTP_ICMP4_PROT_UNREACH = 2;	// code of UTP_ICMP4_DEST_UNREACH
-static const uint8 UTP_ICMP4_PORT_UNREACH = 3;	// code of UTP_ICMP4_DEST_UNREACH
-static const uint8 UTP_ICMP4_FRAG_NEEDED = 4;	// code of UTP_ICMP4_DEST_UNREACH
-static const uint8 UTP_ICMP6_DEST_UNREACH = 1;
-static const uint8 UTP_ICMP6_NO_ROUTE = 0;	// code of UTP_ICMP6_DEST_UNREACH
-static const uint8 UTP_ICMP6_PORT_UNREACH = 4;	// code of UTP_ICMP6_DEST_UNREACH
-static const uint8 UTP_ICMP6_TOO_BIG = 2;
-static const uint8 UTP_ICMP6_PARAM_PROB = 4;
-static const uint8 UTP_ICMP6_UNKNOWN_NEXT = 1;	// code of UTP_ICMP6_PARAM_PROB: IPv6's protocol unreachable
+static const uint8_t UTP_ICMP4_DEST_UNREACH = 3;
+static const uint8_t UTP_ICMP4_NET_UNREACH = 0;	// code of UTP_ICMP4_DEST_UNREACH
+static const uint8_t UTP_ICMP4_NET_UNKNOWN = 6;	// code of UTP_ICMP4_DEST_UNREACH
+static const uint8_t UTP_ICMP4_NET_PROHIBITED = 9;	// code of UTP_ICMP4_DEST_UNREACH
+static const uint8_t UTP_ICMP4_NET_TOS = 11;	// code of UTP_ICMP4_DEST_UNREACH
+static const uint8_t UTP_ICMP4_PROT_UNREACH = 2;	// code of UTP_ICMP4_DEST_UNREACH
+static const uint8_t UTP_ICMP4_PORT_UNREACH = 3;	// code of UTP_ICMP4_DEST_UNREACH
+static const uint8_t UTP_ICMP4_FRAG_NEEDED = 4;	// code of UTP_ICMP4_DEST_UNREACH
+static const uint8_t UTP_ICMP6_DEST_UNREACH = 1;
+static const uint8_t UTP_ICMP6_NO_ROUTE = 0;	// code of UTP_ICMP6_DEST_UNREACH
+static const uint8_t UTP_ICMP6_PORT_UNREACH = 4;	// code of UTP_ICMP6_DEST_UNREACH
+static const uint8_t UTP_ICMP6_TOO_BIG = 2;
+static const uint8_t UTP_ICMP6_PARAM_PROB = 4;
+static const uint8_t UTP_ICMP6_UNKNOWN_NEXT = 1;	// code of UTP_ICMP6_PARAM_PROB: IPv6's protocol unreachable
 
 enum IcmpKind { ICMP_SOFT, ICMP_HARD, ICMP_TOO_BIG };
 
 // Only a report that nothing listens on the peer's port (or for UDP at all)
 // ends a connection, as for TCP (RFC 1122 4.2.3.9). Other reports, such as
 // host unreachable during a route change, are left to the timeouts.
-static IcmpKind icmp_kind(bool v6, uint8 type, uint8 code)
+static IcmpKind icmp_kind(bool v6, uint8_t type, uint8_t code)
 {
 	if (!v6) {
 		if (type != UTP_ICMP4_DEST_UNREACH) return ICMP_SOFT;
@@ -214,7 +214,7 @@ static IcmpKind icmp_kind(bool v6, uint8 type, uint8 code)
 // timeout to give: the peer's port closed (`refused`, a hard report from the
 // peer), no route to the peer's net, or any other reason the peer cannot be
 // reached.
-static int icmp_error_code(bool v6, uint8 type, uint8 code, bool refused)
+static int icmp_error_code(bool v6, uint8_t type, uint8_t code, bool refused)
 {
 	if (refused) return UTP_ECONNREFUSED;
 	if (v6) return (type == UTP_ICMP6_DEST_UNREACH && code == UTP_ICMP6_NO_ROUTE) ? UTP_ENETUNREACH : UTP_EHOSTUNREACH;
@@ -244,7 +244,7 @@ static bool icmp_from_peer(const UTPSocket *conn, const utp_icmp_report *r)
 			return true;
 	} else if (o->sa_family != AF_INET)
 		return true;
-	const PackedSockAddr offender((const SOCKADDR_STORAGE*)r->offender, r->offenderlen);
+	const PackedSockAddr offender((const sockaddr_storage*)r->offender, r->offenderlen);
 	return memcmp(&offender._in, &conn->addr._in, sizeof offender._in) == 0;
 }
 
@@ -282,7 +282,7 @@ int utp_process_icmp(utp_context *ctx, const utp_icmp_report *r)
 		: soft ? "hard, ignored (UTP_ICMP_SOFT)"
 		: "hard, ends the connection";
 	conn->log(UTP_LOG_NORMAL, "ICMP %s%u/%u about seq_nr:%u: %s", (r->flags & UTP_ICMP_V6) ? "v6 " : "", r->type,
-		r->code, (uint)(uint16)pf->seq_nr, what);
+		r->code, (unsigned)(uint16_t)pf->seq_nr, what);
 
 	if (ask) {
 		utp_update_clock(ctx);

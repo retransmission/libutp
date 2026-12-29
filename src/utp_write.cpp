@@ -32,7 +32,7 @@
 // @iovec: base address of iovec array, or NULL for bytes written with utp_write_ref()
 // @num_iovecs: number of iovecs in array
 // @flush: false leaves the packet queued for a later flush_packets()
-void UTPSocket::write_outgoing_packet(size_t payload, uint flags, struct utp_iovec *iovec, size_t num_iovecs, bool const flush)
+void UTPSocket::write_outgoing_packet(size_t payload, unsigned flags, struct utp_iovec *iovec, size_t num_iovecs, bool const flush)
 {
 	// Setup initial timeout timer
 	if (cur_window_packets == 0) {
@@ -93,7 +93,7 @@ void UTPSocket::write_outgoing_packet(size_t payload, uint flags, struct utp_iov
 
 			iovec[i].iov_len -= num;
 			// iovec[i].iov_base += num, without void* arithmetic
-			iovec[i].iov_base = (byte*)iovec[i].iov_base + num;
+			iovec[i].iov_base = (uint8_t*)iovec[i].iov_base + num;
 			needed -= num;
 		}
 
@@ -166,7 +166,7 @@ ssize_t utp_write_ref(utp_socket *conn, size_t count)
 	return write_bytes(conn, NULL, 0, count);
 }
 
-uint64 utp_write_ref_acked(utp_socket *conn)
+uint64_t utp_write_ref_acked(utp_socket *conn)
 {
 	assert(conn);
 	if (!conn) return 0;
@@ -174,7 +174,7 @@ uint64 utp_write_ref_acked(utp_socket *conn)
 	// The first packet in the window carries the first unacked byte, and the ones after it later
 	// bytes. While libutp handles an ACK (in a UTP_LOG callback, say), the window can still start
 	// with packets the ACK freed: their bytes are acked.
-	for (uint16 i = conn->cur_window_packets; i > 0; i--) {
+	for (uint16_t i = conn->cur_window_packets; i > 0; i--) {
 		const OutgoingPacket *pkt = conn->outbuf.get(conn->seq_nr - i);
 		if (pkt != NULL) return pkt->offset;
 	}
@@ -182,7 +182,7 @@ uint64 utp_write_ref_acked(utp_socket *conn)
 }
 
 // Copies n bytes, starting skip bytes into the iovecs, to dst.
-static void copy_from_iovecs(byte *dst, const struct utp_iovec *iovec, size_t num_iovecs, size_t skip, size_t n)
+static void copy_from_iovecs(uint8_t *dst, const struct utp_iovec *iovec, size_t num_iovecs, size_t skip, size_t n)
 {
 	for (size_t i = 0; i < num_iovecs && n > 0; i++) {
 		if (skip >= iovec[i].iov_len) {
@@ -190,7 +190,7 @@ static void copy_from_iovecs(byte *dst, const struct utp_iovec *iovec, size_t nu
 			continue;
 		}
 		const size_t len = std::min(iovec[i].iov_len - skip, n);
-		memcpy(dst, (const byte*)iovec[i].iov_base + skip, len);
+		memcpy(dst, (const uint8_t*)iovec[i].iov_base + skip, len);
 		dst += len;
 		n -= len;
 		skip = 0;
@@ -203,14 +203,14 @@ int utp_write_ref_copy(utp_socket *conn, const struct utp_iovec *iovec, size_t n
 	if (!conn) return -1;
 	if (!conn->write_ref) return -1;
 
-	const uint64 base = utp_write_ref_acked(conn);
+	const uint64_t base = utp_write_ref_acked(conn);
 	size_t total = 0;
 	for (size_t i = 0; i < num_iovecs; i++) total += iovec[i].iov_len;
 	if (total != conn->write_offset - base) return -1;
 
 	// Every packet from the oldest in the window to the newest written; ACKed ones are NULL.
-	for (uint16 i = 0; i < conn->cur_window_packets; i++) {
-		const uint16 seq = (conn->oldest_seq() + i) & ACK_NR_MASK;
+	for (uint16_t i = 0; i < conn->cur_window_packets; i++) {
+		const uint16_t seq = (conn->oldest_seq() + i) & ACK_NR_MASK;
 		OutgoingPacket *pkt = conn->outbuf.get(seq);
 		if (pkt == NULL || !pkt->by_ref) continue;
 
@@ -238,7 +238,7 @@ static ssize_t write_bytes(utp_socket *conn, struct utp_iovec *iovec, size_t num
 	size_t sent = 0;
 
 	if (conn->state != CS_CONNECTED) {
-		UTP_DEBUG_LOG(conn->log, "UTP_Write %u bytes = false (not CS_CONNECTED)", (uint)bytes);
+		UTP_DEBUG_LOG(conn->log, "UTP_Write %u bytes = false (not CS_CONNECTED)", (unsigned)bytes);
 		return 0;
 	}
 
@@ -253,7 +253,7 @@ static ssize_t write_bytes(utp_socket *conn, struct utp_iovec *iovec, size_t num
 			// Bytes are left, so mark the socket as not being writable: UTP_STATE_WRITABLE has
 			// to follow.
 			conn->state = CS_CONNECTED_FULL;
-			UTP_DEBUG_LOG(conn->log, "UTP_Write %u bytes = false", (uint)bytes);
+			UTP_DEBUG_LOG(conn->log, "UTP_Write %u bytes = false", (unsigned)bytes);
 			return sent;
 		}
 
@@ -276,10 +276,10 @@ static ssize_t write_bytes(utp_socket *conn, struct utp_iovec *iovec, size_t num
 			sent  += chunk;
 
 			UTP_DEBUG_LOG(conn->log, "Writing packet %u of %u. seq_nr:%u ack_nr:%u wnd:%u/%u/%u rcv_win:%u size:%u cur_window_packets:%u",
-				(uint)i, (uint)packets, conn->seq_nr, conn->ack_nr,
-				(uint)conn->cur_window,
-				(uint)conn->max_window, (uint)conn->max_window_user,
-				(uint)conn->last_rcv_win, (uint)chunk,
+				(unsigned)i, (unsigned)packets, conn->seq_nr, conn->ack_nr,
+				(unsigned)conn->cur_window,
+				(unsigned)conn->max_window, (unsigned)conn->max_window_user,
+				(unsigned)conn->last_rcv_win, (unsigned)chunk,
 				conn->cur_window_packets);
 			conn->write_outgoing_packet(chunk, ST_DATA, iovec, num_iovecs, i == packets);
 		}
@@ -288,7 +288,7 @@ static ssize_t write_bytes(utp_socket *conn, struct utp_iovec *iovec, size_t num
 		if (conn->state != CS_CONNECTED) return sent;
 	}
 
-	UTP_DEBUG_LOG(conn->log, "UTP_Write %u bytes = true", (uint)sent);
+	UTP_DEBUG_LOG(conn->log, "UTP_Write %u bytes = true", (unsigned)sent);
 	return sent;
 }
 

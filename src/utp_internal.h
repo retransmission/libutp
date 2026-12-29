@@ -33,7 +33,6 @@
 #include <vector>
 
 #include "utp.h"
-#include "internal_types.h"
 #include "utp_callbacks.h"
 #include "utp_templates.h"
 #include "utp_packedsockaddr.h"
@@ -76,7 +75,7 @@ enum bandwidth_type_t {
 struct RST_Info {
 	RST_Info() = default;
 
-	RST_Info(PackedSockAddr _addr, uint32 _connid, uint16 _ack_nr, uint64 _timestamp)
+	RST_Info(PackedSockAddr _addr, uint32_t _connid, uint16_t _ack_nr, uint64_t _timestamp)
 		: addr{ _addr }
 		, connid{ _connid }
 		, ack_nr{ _ack_nr }
@@ -85,24 +84,24 @@ struct RST_Info {
 	}
 
 	PackedSockAddr addr;
-	uint32 connid;
-	uint16 ack_nr;
-	uint64 timestamp;
+	uint32_t connid;
+	uint16_t ack_nr;
+	uint64_t timestamp;
 };
 
 struct UTPSocketKey {
 	PackedSockAddr addr;
 	// 16 bits, as on the wire: a key made from id + 1 or id - 1 wraps
-	uint16 recv_id;		 // "conn_seed", "conn_id"
+	uint16_t recv_id;		 // "conn_seed", "conn_id"
 
-	UTPSocketKey(const PackedSockAddr& _addr, uint32 _recv_id)
-		: addr(_addr), recv_id(uint16(_recv_id)) {}
+	UTPSocketKey(const PackedSockAddr& _addr, uint32_t _recv_id)
+		: addr(_addr), recv_id(uint16_t(_recv_id)) {}
 
 	bool operator == (const UTPSocketKey &other) const {
 		return recv_id == other.recv_id && addr == other.addr;
 	}
 
-	uint32 compute_hash() const {
+	uint32_t compute_hash() const {
 		return recv_id ^ addr.compute_hash();
 	}
 };
@@ -195,15 +194,15 @@ struct struct_utp_context {
 
 	// The clock on entry to the current API call (or to a nested one made from a callback): one read
 	// serves the packets the call handles. Refreshed by utp_update_clock().
-	uint64 current_ms;
-	uint64 current_us;
+	uint64_t current_ms;
+	uint64_t current_us;
 	// While time_held, clock helpers use the held time without calling the clock callbacks;
 	// see utp_context_set_time().
 	bool time_held;
 	// The latest time handed out, in milliseconds and microseconds (also the held time while time_held).
 	// The two clocks may count from different points, so each has its own latest value.
-	uint64 last_time_ms;
-	uint64 last_time_us;
+	uint64_t last_time_ms;
+	uint64_t last_time_us;
 	// Set by utp_context_set_time(), and floor_us also by a received_us ahead of the clock
 	// (utp_process_incoming()): until each clock catches up with its last_time_*, a read returns
 	// last_time_*; see utp_clock_floor().
@@ -211,7 +210,7 @@ struct struct_utp_context {
 	bool floor_us;
 	// Incremented each time utp_set_callback() replaces UTP_GET_MICROSECONDS, so snapshots
 	// taken before a callback (such as UTP_ON_ACCEPT) detect even same-pointer clock resets.
-	uint64 us_clock_gen;
+	uint64_t us_clock_gen;
 	utp_context_stats context_stats;
 	UTPSocket *last_utp_socket;
 	std::vector<UTPSocket*> ack_sockets;
@@ -220,7 +219,7 @@ struct struct_utp_context {
 	size_t target_delay;
 	size_t opt_sndbuf;
 	size_t opt_rcvbuf;
-	uint64 last_check;
+	uint64_t last_check;
 	// Freed outgoing packet buffers of the pooled size, reused before allocating new ones.
 	std::vector<void*> packet_pool;
 
@@ -269,7 +268,7 @@ inline size_t utp_call_get_read_buffer_size(utp_context *ctx, utp_socket *socket
 	return (size_t)ctx->callbacks[UTP_GET_READ_BUFFER_SIZE](&args);
 }
 
-inline void utp_call_sendto_impl(utp_context *ctx, utp_socket *socket, const byte *buf, size_t len, uint64 ref_offset, size_t ref_len, const struct sockaddr *address, socklen_t address_len, uint32 flags)
+inline void utp_call_sendto_impl(utp_context *ctx, utp_socket *socket, const uint8_t *buf, size_t len, uint64_t ref_offset, size_t ref_len, const struct sockaddr *address, socklen_t address_len, uint32_t flags)
 {
 	utp_callback_arguments args;
 	if (!ctx->callbacks[UTP_SENDTO]) return;
@@ -286,13 +285,13 @@ inline void utp_call_sendto_impl(utp_context *ctx, utp_socket *socket, const byt
 	ctx->callbacks[UTP_SENDTO](&args);
 }
 
-inline void utp_call_sendto(utp_context *ctx, utp_socket *socket, const byte *buf, size_t len, const struct sockaddr *address, socklen_t address_len, uint32 flags)
+inline void utp_call_sendto(utp_context *ctx, utp_socket *socket, const uint8_t *buf, size_t len, const struct sockaddr *address, socklen_t address_len, uint32_t flags)
 {
 	utp_call_sendto_impl(ctx, socket, buf, len, 0, 0, address, address_len, flags);
 }
 
 // UTP_SENDTO for a packet written with utp_write_ref(): buf is only the header
-inline void utp_call_sendto_ref(utp_context *ctx, utp_socket *socket, const byte *buf, size_t len, uint64 ref_offset, size_t ref_len, const struct sockaddr *address, socklen_t address_len, uint32 flags)
+inline void utp_call_sendto_ref(utp_context *ctx, utp_socket *socket, const uint8_t *buf, size_t len, uint64_t ref_offset, size_t ref_len, const struct sockaddr *address, socklen_t address_len, uint32_t flags)
 {
 	utp_call_sendto_impl(ctx, socket, buf, len, ref_offset, ref_len, address, address_len, flags | UTP_UDP_BY_REFERENCE);
 }
