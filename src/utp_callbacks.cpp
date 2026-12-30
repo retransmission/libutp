@@ -22,9 +22,11 @@
  * THE SOFTWARE.
  */
 
+#include <assert.h>
 #include <algorithm>
 
 #include "utp_callbacks.h"
+#include "utp_internal.h"
 
 bool utp_call_on_firewall(utp_context *ctx, const struct sockaddr *address, socklen_t address_len)
 {
@@ -71,7 +73,7 @@ void utp_call_on_error(utp_context *ctx, utp_socket *socket, int error_code)
 	ctx->callbacks[UTP_ON_ERROR](&args);
 }
 
-void utp_call_on_read(utp_context *ctx, utp_socket *socket, const byte *buf, size_t len)
+void utp_call_on_read(utp_context *ctx, utp_socket *socket, const uint8_t *buf, size_t len)
 {
 	utp_callback_arguments args;
 	if (!ctx->callbacks[UTP_ON_READ]) return;
@@ -118,7 +120,7 @@ void utp_call_on_state_change(utp_context *ctx, utp_socket *socket, int state)
 	ctx->callbacks[UTP_ON_STATE_CHANGE](&args);
 }
 
-uint16 utp_call_get_udp_mtu(utp_context *ctx, utp_socket *socket, const struct sockaddr *address, socklen_t address_len)
+uint16_t utp_call_get_udp_mtu(utp_context *ctx, utp_socket *socket, const struct sockaddr *address, socklen_t address_len)
 {
 	utp_callback_arguments args;
 	if (!ctx->callbacks[UTP_GET_UDP_MTU]) return 0;
@@ -127,10 +129,10 @@ uint16 utp_call_get_udp_mtu(utp_context *ctx, utp_socket *socket, const struct s
 	args.socket = socket;
 	args.address = address;
 	args.address_len = address_len;
-	return (uint16)std::min<uint64>(ctx->callbacks[UTP_GET_UDP_MTU](&args), UINT16_MAX);
+	return (uint16_t)std::min<uint64_t>(ctx->callbacks[UTP_GET_UDP_MTU](&args), UINT16_MAX);
 }
 
-uint16 utp_call_get_udp_overhead(utp_context *ctx, utp_socket *socket, const struct sockaddr *address, socklen_t address_len)
+uint16_t utp_call_get_udp_overhead(utp_context *ctx, utp_socket *socket, const struct sockaddr *address, socklen_t address_len)
 {
 	utp_callback_arguments args;
 	if (!ctx->callbacks[UTP_GET_UDP_OVERHEAD]) return 0;
@@ -139,14 +141,14 @@ uint16 utp_call_get_udp_overhead(utp_context *ctx, utp_socket *socket, const str
 	args.socket = socket;
 	args.address = address;
 	args.address_len = address_len;
-	return (uint16)ctx->callbacks[UTP_GET_UDP_OVERHEAD](&args);
+	return (uint16_t)ctx->callbacks[UTP_GET_UDP_OVERHEAD](&args);
 }
 
 // A time set by utp_context_set_time(), or a received_us, may be ahead of the clock. Until the
 // clock catches up, a read returns the latest time handed out, so libutp's clock does not go back.
 // A step back of half the 32-bit range or more is a custom clock's wrapping counter, such as
 // GetTickCount(), and passes through.
-uint64 utp_clock_floor(uint64 now, uint64 *last, bool *floor)
+uint64_t utp_clock_floor(uint64_t now, uint64_t *last, bool *floor)
 {
 	if (*floor && now < *last && *last - now < 0x80000000ULL)
 		return *last;
@@ -155,9 +157,10 @@ uint64 utp_clock_floor(uint64 now, uint64 *last, bool *floor)
 	return now;
 }
 
-uint64 utp_call_get_milliseconds(utp_context *ctx, utp_socket *socket)
+// Callers in utp_clock.h handle time_held before invoking the clock callbacks.
+uint64_t utp_call_get_milliseconds(utp_context *ctx, utp_socket *socket)
 {
-	if (ctx->time_held) return ctx->last_time_ms;
+	assert(!ctx->time_held);
 	utp_callback_arguments args;
 	if (!ctx->callbacks[UTP_GET_MILLISECONDS]) return 0;
 	args.callback_type = UTP_GET_MILLISECONDS;
@@ -166,9 +169,9 @@ uint64 utp_call_get_milliseconds(utp_context *ctx, utp_socket *socket)
 	return utp_clock_floor(ctx->callbacks[UTP_GET_MILLISECONDS](&args), &ctx->last_time_ms, &ctx->floor_ms);
 }
 
-uint64 utp_call_get_microseconds(utp_context *ctx, utp_socket *socket)
+uint64_t utp_call_get_microseconds(utp_context *ctx, utp_socket *socket)
 {
-	if (ctx->time_held) return ctx->last_time_us;
+	assert(!ctx->time_held);
 	utp_callback_arguments args;
 	if (!ctx->callbacks[UTP_GET_MICROSECONDS]) return 0;
 	args.callback_type = UTP_GET_MICROSECONDS;
@@ -177,17 +180,17 @@ uint64 utp_call_get_microseconds(utp_context *ctx, utp_socket *socket)
 	return utp_clock_floor(ctx->callbacks[UTP_GET_MICROSECONDS](&args), &ctx->last_time_us, &ctx->floor_us);
 }
 
-uint32 utp_call_get_random(utp_context *ctx, utp_socket *socket)
+uint32_t utp_call_get_random(utp_context *ctx, utp_socket *socket)
 {
 	utp_callback_arguments args;
 	if (!ctx->callbacks[UTP_GET_RANDOM]) return 0;
 	args.callback_type = UTP_GET_RANDOM;
 	args.context = ctx;
 	args.socket = socket;
-	return (uint32)ctx->callbacks[UTP_GET_RANDOM](&args);
+	return (uint32_t)ctx->callbacks[UTP_GET_RANDOM](&args);
 }
 
-void utp_call_log(utp_context *ctx, utp_socket *socket, int level, const byte *buf)
+void utp_call_log(utp_context *ctx, utp_socket *socket, int level, const uint8_t *buf)
 {
 	utp_callback_arguments args;
 	if (!ctx->callbacks[UTP_LOG]) return;

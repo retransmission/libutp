@@ -25,7 +25,7 @@ static void add_event(char event)
 	if (len + 1 < sizeof events) events[len] = event;
 }
 
-static uint64 on_accept(utp_callback_arguments *a)
+static uint64_t on_accept(utp_callback_arguments *a)
 {
 	add_event('A');
 	test_accepted = a->socket;
@@ -33,7 +33,7 @@ static uint64 on_accept(utp_callback_arguments *a)
 	return 0;
 }
 
-static uint64 on_error(utp_callback_arguments *a)
+static uint64_t on_error(utp_callback_arguments *a)
 {
 	add_event('E');
 	test_error = a->error_code;
@@ -41,21 +41,21 @@ static uint64 on_error(utp_callback_arguments *a)
 	return 0;
 }
 
-static uint64 on_read(utp_callback_arguments *a)
+static uint64_t on_read(utp_callback_arguments *a)
 {
 	(void)a;
 	add_event('R');
 	return 0;
 }
 
-static uint64 on_state_change(utp_callback_arguments *a)
+static uint64_t on_state_change(utp_callback_arguments *a)
 {
 	if (a->state == UTP_STATE_EOF) add_event('F');
 	if (a->state == UTP_STATE_DESTROYING) add_event('D');
 	return 0;
 }
 
-static uint64 on_overhead(utp_callback_arguments *a)
+static uint64_t on_overhead(utp_callback_arguments *a)
 {
 	if (a->socket != test_accepted) ++overhead_unknown;
 	else if (a->send) ++overhead_sent;
@@ -64,9 +64,9 @@ static uint64 on_overhead(utp_callback_arguments *a)
 }
 
 // The peer's DATA, `ahead` packets past its first.
-static void receive_data(utp_context *ctx, uint16 ahead)
+static void receive_data(utp_context *ctx, uint16_t ahead)
 {
-	struct test_pkt data = test_pkt(TEST_ST_DATA, ID + 1, (uint16)(SYN_SEQ + 1 + ahead),
+	struct test_pkt data = test_pkt(TEST_ST_DATA, ID + 1, (uint16_t)(SYN_SEQ + 1 + ahead),
 		SYN_ACK_SEQ - 1);
 	data.data = test_data;
 	data.len = 5;

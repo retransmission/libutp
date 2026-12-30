@@ -4,14 +4,14 @@
 
 static int asked;
 
-static uint64 on_udp_overhead(utp_callback_arguments *a)
+static uint64_t on_udp_overhead(utp_callback_arguments *a)
 {
 	(void)a;
 	asked++;
 	return 28;
 }
 
-static uint64 on_statistics(utp_callback_arguments *a)
+static uint64_t on_statistics(utp_callback_arguments *a)
 {
 	(void)a;
 	return 0;

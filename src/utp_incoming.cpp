@@ -21,6 +21,7 @@
  */
 
 #include <stdio.h>
+#include <inttypes.h>
 #include <stddef.h>
 #include <assert.h>
 #include <string.h>
@@ -31,7 +32,7 @@
 #include <algorithm>
 #include <limits>
 
-#include "utp_socket.h"
+#include "utp_ack.h"
 
 // How many packets a packet's ack_nr may be behind the last one acked. A packet further behind is
 // dropped: a sender with a spoofed address has to guess ack_nr. An ACK-only packet that late has
@@ -56,8 +57,8 @@ static void utp_register_recv_packet(UTPSocket *conn, size_t len)
 }
 
 
-static void update_peer_window(UTPSocket *conn, const PacketFormatV1 *pf1, const uint16 pk_seq_nr,
-	const uint16 pk_ack_nr, const uint8 pk_flags, const bool overtaken, const bool oldest_acked)
+static void update_peer_window(UTPSocket *conn, const PacketFormatV1 *pf1, const uint16_t pk_seq_nr,
+	const uint16_t pk_ack_nr, const uint8_t pk_flags, const bool overtaken, const bool oldest_acked)
 {
 	// Take the window only from a packet no older than the one it last came from, as TCP
 	// does (RFC 9293, SND.WL1 and SND.WL2). A resent packet can carry the window from when
@@ -81,10 +82,10 @@ static void update_peer_window(UTPSocket *conn, const PacketFormatV1 *pf1, const
 	// A packet's timestamp is when it was last sent, so skip such an ACK-only packet a little
 	// older than the packet the window came from (WINDOW_REORDER_USEC). A keepalive comes long
 	// after that packet, so one with the same timestamp is reordered too. 0 is no timestamp.
-	const uint32 pk_usec = pf1->tv_usec;
+	const uint32_t pk_usec = pf1->tv_usec;
 	const bool reordered = (keepalive ? pk_usec != 0
 			: pk_ack_nr == conn->window_ack_nr && pk_usec != conn->window_usec)
-		&& (uint32)(conn->window_usec - pk_usec) <= WINDOW_REORDER_USEC;
+		&& (uint32_t)(conn->window_usec - pk_usec) <= WINDOW_REORDER_USEC;
 	const bool current = pk_flags == ST_STATE
 		? (newer_ack || keepalive) && !reordered
 		: !overtaken && !wrapping_compare_less(pk_seq_nr, conn->window_seq_nr, SEQ_NR_MASK)
@@ -126,7 +127,7 @@ static void update_peer_window(UTPSocket *conn, const PacketFormatV1 *pf1, const
 }
 
 // Returns true if this packet completes a connection we opened.
-static bool complete_connect(UTPSocket *conn, const uint16 pk_ack_nr, const uint8 pk_flags)
+static bool complete_connect(UTPSocket *conn, const uint16_t pk_ack_nr, const uint8_t pk_flags)
 {
 	bool connected = false;
 
@@ -160,10 +161,10 @@ static bool complete_connect(UTPSocket *conn, const uint16 pk_ack_nr, const uint
 }
 
 // Delivers an in-order packet, and what waited for it in the reorder buffer.
-static void deliver_in_order(UTPSocket *conn, const byte *data, const size_t len)
+static void deliver_in_order(UTPSocket *conn, const uint8_t *data, const size_t len)
 {
 	if (len > 0 && conn->state != CS_FIN_SENT) {
-		UTP_DEBUG_LOG(conn->log, "Got Data len:%u (rb:%u)", (uint)len, (uint)utp_call_get_read_buffer_size(conn->ctx, conn));
+		UTP_DEBUG_LOG(conn->log, "Got Data len:%u (rb:%u)", (unsigned)len, (unsigned)utp_call_get_read_buffer_size(conn->ctx, conn));
 
 		// Post bytes to the upper layer
 		conn->deliver_payload(data, len);
@@ -180,12 +181,12 @@ static void deliver_in_order(UTPSocket *conn, const byte *data, const size_t len
 			// that re-entered utp_process_udp() can have left an entry.
 			conn->clear_reorder_buffer();
 
-			uint wait = 0;
+			unsigned wait = 0;
 			// on_read may have closed or aborted the connection: then no EOF follows
 			if (conn->state == CS_CONNECTED || conn->state == CS_CONNECTED_FULL) {
 				conn->state = CS_GOT_FIN;
 				wait = (conn->got_rtt || conn->cur_window_packets > 0)
-					? (uint)clamp<uint64>(uint64(conn->rto) * 3, MIN_CLOSE_WAIT, MAX_CLOSE_WAIT)
+					? (unsigned)clamp<uint64_t>(uint64_t(conn->rto) * 3, MIN_CLOSE_WAIT, MAX_CLOSE_WAIT)
 					: MIN_CLOSE_WAIT;
 				conn->rto_timeout = conn->ctx->current_ms + wait;
 
@@ -200,6 +201,8 @@ static void deliver_in_order(UTPSocket *conn, const byte *data, const size_t len
 			if (wait != 0 && conn->in_close_wait())
 				conn->extend_close_wait(wait);
 			conn->send_ack();
+			if (wait != 0 && conn->in_close_wait())
+				resend_deferred_losses(conn);
 		}
 
 		// Quick get-out in case there is nothing to reorder
@@ -211,8 +214,8 @@ static void deliver_in_order(UTPSocket *conn, const byte *data, const size_t len
 	conn->schedule_ack();
 }
 
-static size_t receive_payload(UTPSocket *conn, const uint16 pk_seq_nr, const uint8 pk_flags,
-	const uint seqnr, const byte *data, const byte *packet_end)
+static size_t receive_payload(UTPSocket *conn, const uint16_t pk_seq_nr, const uint8_t pk_flags,
+	const unsigned seqnr, const uint8_t *data, const uint8_t *packet_end)
 {
 	if (pk_flags == ST_STATE) {
 		// This is a state packet only.
@@ -258,22 +261,23 @@ static size_t receive_payload(UTPSocket *conn, const uint16 pk_seq_nr, const uin
 // Process an incoming packet
 // syn is true if this is the first packet received. It will cut off parsing
 // as soon as the header is done
-size_t utp_process_incoming(UTPSocket *conn, const byte *packet, size_t len, bool syn, uint64 received_us)
+size_t utp_process_incoming(UTPSocket *conn, const uint8_t *packet, size_t len, bool syn, uint64_t received_us)
 {
 	utp_register_recv_packet(conn, len);
 
 	utp_update_clock(conn->ctx);
 
 	const PacketFormatV1 *pf1 = (PacketFormatV1*)packet;
-	const byte *packet_end = packet + len;
+	const uint8_t *packet_end = packet + len;
 
-	uint16 pk_seq_nr = pf1->seq_nr;
-	uint16 pk_ack_nr = pf1->ack_nr;
-	uint8 pk_flags   = pf1->type();
+	uint16_t pk_seq_nr = pf1->seq_nr;
+	uint16_t pk_ack_nr = pf1->ack_nr;
+	uint8_t pk_flags   = pf1->type();
 
-	UTP_DEBUG_LOG(conn->log, "Got %s. seq_nr:%u ack_nr:%u state:%s timestamp:" I64u " reply_micro:%u"
+	UTP_DEBUG_LOG(conn->log,
+		"Got %s. seq_nr:%u ack_nr:%u state:%s timestamp:%" PRIu64 " reply_micro:%u"
 		, flagnames[pk_flags], pk_seq_nr, pk_ack_nr, statenames[conn->state]
-		, uint64(pf1->tv_usec), (uint32)(pf1->reply_micro));
+		, uint64_t(pf1->tv_usec), (uint32_t)(pf1->reply_micro));
 
 	// The clock never reads earlier than an arrival it was given (a time held before the packet
 	// arrived, a receive timestamp ahead of the clock), as utp_context_set_time() raises a time
@@ -289,7 +293,7 @@ size_t utp_process_incoming(UTPSocket *conn, const byte *packet, size_t len, boo
 	// out of this range are dropped
 	const int allowed_window = pk_flags == ST_STATE || conn->state < CS_CONNECTED
 		? ACK_NR_ALLOWED_WINDOW : DATA_ACK_NR_ALLOWED_WINDOW;
-	const uint16 curr_window = conn->cur_window_packets + allowed_window;
+	const uint16_t curr_window = conn->cur_window_packets + allowed_window;
 
 	// ignore packets whose ack_nr is invalid. This would imply a spoofed address
 	// or a malicious attempt to attach the uTP implementation.
@@ -323,12 +327,12 @@ size_t utp_process_incoming(UTPSocket *conn, const byte *packet, size_t len, boo
 
 	// TODO: maybe send a ST_RESET if we're in CS_RESET?
 
-	const byte *selack_ptr = NULL;
-	const byte *ext_bits = NULL;
+	const uint8_t *selack_ptr = NULL;
+	const uint8_t *ext_bits = NULL;
 
 	// Unpack UTP packet options
 	// Data pointer, past the extension headers
-	const byte *const data = parse_extensions(packet, len, overtaken ? NULL : &selack_ptr,
+	const uint8_t *const data = parse_extensions(packet, len, overtaken ? NULL : &selack_ptr,
 		&ext_bits);
 	if (data == NULL) {
 		UTP_DEBUG_LOG(conn->log, "Invalid extension chain");
@@ -360,7 +364,7 @@ size_t utp_process_incoming(UTPSocket *conn, const byte *packet, size_t len, boo
 		return 0;
 	}
 
-	const uint seqnr = conn->past_expected(pk_seq_nr);
+	const unsigned seqnr = conn->past_expected(pk_seq_nr);
 
 	// Getting an invalid sequence number?
 	if (seqnr >= REORDER_BUFFER_MAX_SIZE) {
@@ -382,12 +386,12 @@ size_t utp_process_incoming(UTPSocket *conn, const byte *packet, size_t len, boo
 	}
 
 	// After the early returns so SYNs and dropped packets skip custom clock callbacks.
-	const uint64 time = received_us ? received_us : utp_socket_microseconds(conn->ctx, conn);
+	const uint64_t time = received_us ? received_us : utp_socket_microseconds(conn->ctx, conn);
 
 	const AckCount count = count_acked(conn, pf1, pk_ack_nr, selack_ptr, time);
 	const int acks = count.acks;
 	const size_t acked_bytes = count.acked_bytes;
-	const int64 min_rtt = count.min_rtt;
+	const int64_t min_rtt = count.min_rtt;
 	const bool newly_acked = count.newly_acked;
 	const bool oldest_acked = count.oldest_acked;
 
@@ -400,10 +404,10 @@ size_t utp_process_incoming(UTPSocket *conn, const byte *packet, size_t len, boo
 		conn->undo_spurious_timeout(oldest_acked, pf1->tv_usec, pf1->reply_micro);
 
 	UTP_DEBUG_LOG(conn->log, "acks:%d acked_bytes:%u seq_nr:%d cur_window:%u cur_window_packets:%u relative_seqnr:%u max_window:%u min_rtt:%u rtt:%u",
-		acks, (uint)acked_bytes, conn->seq_nr, (uint)conn->cur_window, conn->cur_window_packets,
-		seqnr, (uint)conn->max_window, (uint)(min_rtt / 1000), conn->rtt_ms());
+		acks, (unsigned)acked_bytes, conn->seq_nr, (unsigned)conn->cur_window, conn->cur_window_packets,
+		seqnr, (unsigned)conn->max_window, (unsigned)(min_rtt / 1000), conn->rtt_ms());
 
-	const uint32 actual_delay = update_delays(conn, pf1, time, min_rtt);
+	const uint32_t actual_delay = update_delays(conn, pf1, time, min_rtt);
 
 	// UTP_ON_DELAY_SAMPLE and UTP_ON_CONNECT wait for ack_packet() and
 	// selective_ack(): utp_get_rtt() in them reads this ACK's sample
@@ -411,7 +415,7 @@ size_t utp_process_incoming(UTPSocket *conn, const byte *packet, size_t len, boo
 
 	// Snapshot the transmission boundary before any resend in response to this packet increments
 	// next_send_nr, so every resend sent here sits above a cut triggered later in the same packet.
-	const uint64 cut_send_nr = conn->next_send_nr;
+	const uint64_t cut_send_nr = conn->next_send_nr;
 	const size_t prev_peer_window = conn->max_window_user;
 
 	// Before the window is taken: a peer that has sent data is not half open (peer_half_open()).
@@ -423,7 +427,7 @@ size_t utp_process_incoming(UTPSocket *conn, const byte *packet, size_t len, boo
 
 	ack_sent_packets(conn, pf1, pk_ack_nr, time, acks);
 
-	resend_losses(conn, pf1, pk_ack_nr, pk_flags, selack_ptr, time, cut_send_nr);
+	resend_losses(conn, pf1, pk_ack_nr, pk_flags, selack_ptr, acks == 0, time, cut_send_nr);
 
 	if (newly_acked && conn->in_close_wait() && conn->cur_window_packets > 0)
 		conn->extend_close_wait(conn->rto);
@@ -437,8 +441,8 @@ size_t utp_process_incoming(UTPSocket *conn, const byte *packet, size_t len, boo
 	// loss does not double the window.
 	if (actual_delay != 0 && acked_bytes >= 1
 		&& (min_rtt != std::numeric_limits<int64_t>::max() || conn->got_rtt)) {
-		const int64 rtt_cap = min_rtt != std::numeric_limits<int64_t>::max() ? min_rtt
-			: int64(std::min<uint64>(conn->rtt_us, std::numeric_limits<int64_t>::max()));
+		const int64_t rtt_cap = min_rtt != std::numeric_limits<int64_t>::max() ? min_rtt
+			: int64_t(std::min<uint64_t>(conn->rtt_us, std::numeric_limits<int64_t>::max()));
 		delay_sample_ms = conn->apply_ccontrol(acked_bytes, prev_peer_window, actual_delay,
 			rtt_cap, time);
 	}
@@ -459,7 +463,7 @@ size_t utp_process_incoming(UTPSocket *conn, const byte *packet, size_t len, boo
 	assert(conn->cur_window_packets == 0 || conn->oldest_packet());
 
 	UTP_DEBUG_LOG(conn->log, "acks:%d acked_bytes:%u seq_nr:%u cur_window:%u cur_window_packets:%u ",
-		acks, (uint)acked_bytes, conn->seq_nr, (uint)conn->cur_window, conn->cur_window_packets);
+		acks, (unsigned)acked_bytes, conn->seq_nr, (unsigned)conn->cur_window, conn->cur_window_packets);
 
 	// The callbacks so far may have handed us other packets of this connection, or a copy of
 	// this one, and so moved ack_nr.

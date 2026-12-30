@@ -18,14 +18,14 @@ static struct test_conn conn;
 static enum close_when closing;
 static int errors;
 
-static uint64 on_error(utp_callback_arguments *a)
+static uint64_t on_error(utp_callback_arguments *a)
 {
 	errors++;
 	if (closing == CLOSE_ON_ERROR) utp_close(a->socket);
 	return 0;
 }
 
-static uint64 abort_on_read(utp_callback_arguments *a)
+static uint64_t abort_on_read(utp_callback_arguments *a)
 {
 	if (a->buf[0] != 'F') return 0;
 	(void)utp_write(a->socket, test_data, 1);
@@ -55,10 +55,10 @@ static void open_conn(const struct test_peer *peer, enum close_when when)
 }
 
 // The peer sends one byte: 'F' in a FIN, 'D' in a DATA packet.
-static void receive_byte(int type, uint16 seq)
+static void receive_byte(int type, uint16_t seq)
 {
 	struct test_pkt p = test_conn_pkt(&conn, type, seq);
-	p.data = (const byte *)(type == TEST_ST_FIN ? "F" : "D");
+	p.data = (const uint8_t *)(type == TEST_ST_FIN ? "F" : "D");
 	p.len = 1;
 	test_receive_pkt(conn.ctx, conn.peer, &p);
 }
@@ -93,7 +93,7 @@ static void check_abort_in_read(const struct test_peer *peer, enum close_when wh
 	open_conn(peer, when);
 	utp_set_callback(conn.ctx, UTP_ON_READ, abort_on_read);
 	if (held) {
-		receive_byte(TEST_ST_FIN, (uint16)(conn.peer_seq + 1));
+		receive_byte(TEST_ST_FIN, (uint16_t)(conn.peer_seq + 1));
 		test_expect(errors == 0, "held FIN %s: not read yet", peer->name);
 		receive_byte(TEST_ST_DATA, conn.peer_seq);
 	} else {
@@ -123,12 +123,12 @@ static void check_close_in_write(const struct test_peer *peer)
 	int const written = (int)utp_write(conn.s, test_data, (size_t)payload + 1);
 	test_expect(written == payload, "close in write %s: %d bytes written, want %d", peer->name,
 		written, payload);
-	uint16 const data = test_seq_of(test_sent);
+	uint16_t const data = test_seq_of(test_sent);
 	test_conn_ack(&conn, data);
 	test_expect(test_type_of(test_sent) == TEST_ST_FIN
-		&& test_seq_of(test_sent) == (uint16)(data + 1),
+		&& test_seq_of(test_sent) == (uint16_t)(data + 1),
 		"close in write %s: the FIN follows the DATA", peer->name);
-	test_conn_ack(&conn, (uint16)(data + 1));
+	test_conn_ack(&conn, (uint16_t)(data + 1));
 	test_now_ms += 500;
 	utp_check_timeouts(conn.ctx);
 	test_expect(test_on_destroying == 1 && errors == 0 && test_on_writable == 0,

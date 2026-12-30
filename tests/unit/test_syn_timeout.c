@@ -3,21 +3,21 @@
 #include <string.h>
 
 enum { HEADER_SIZE = 20, UDP_MTU = 576, DATA_SIZE = UDP_MTU - HEADER_SIZE };
-static uint64 on_connect(utp_callback_arguments *a)
+static uint64_t on_connect(utp_callback_arguments *a)
 {
 	test_expect(utp_write(a->socket, test_data, DATA_SIZE) == DATA_SIZE,
 		"connect callback writes a full data packet");
 	return 0;
 }
 
-static void check_syn_timeout(uint16 seq)
+static void check_syn_timeout(uint16_t seq)
 {
 	utp_context *ctx = test_context(UDP_MTU);
-	test_set_random(ctx, (uint32)seq - 1); // conn_seed, then the SYN's seq_nr
+	test_set_random(ctx, (uint32_t)seq - 1); // conn_seed, then the SYN's seq_nr
 	utp_set_callback(ctx, UTP_ON_CONNECT, on_connect);
 	test_connect(ctx, &test_ipv4);
 
-	byte syn[HEADER_SIZE];
+	uint8_t syn[HEADER_SIZE];
 	memcpy(syn, test_sent, sizeof syn);
 	test_expect(test_sent_count == 1 && test_sent_len == sizeof syn &&
 		test_seq_of(syn) == seq, "sent SYN with sequence %u", (unsigned)seq);
@@ -34,7 +34,7 @@ static void check_syn_timeout(uint16 seq)
 	struct test_pkt const syn_ack = test_pkt(TEST_ST_STATE, test_conn_id_of(syn), 100, seq);
 	test_receive_pkt(ctx, &test_ipv4, &syn_ack);
 	test_expect(test_sent_count == 3 && test_sent_len == UDP_MTU &&
-		(test_sent[0] >> 4) == 0 && test_seq_of(test_sent) == (uint16)(seq + 1),
+		(test_sent[0] >> 4) == 0 && test_seq_of(test_sent) == (uint16_t)(seq + 1),
 		"SYN %u: first DATA is sent once, got %zu sends total",
 		(unsigned)seq, test_sent_count);
 
@@ -44,14 +44,14 @@ static void check_syn_timeout(uint16 seq)
 // A DATA flight times out and an ACK then acks all of it. New DATA sent
 // after that is outside the timed-out flight: an ACK that acks nothing new
 // must not resend it.
-static void check_data_timeout_acked_in_full(uint16 seq)
+static void check_data_timeout_acked_in_full(uint16_t seq)
 {
 	struct test_conn c = test_connected(&test_ipv4, UDP_MTU, 20, seq);
 	test_conn_grow(&c, 3);
-	uint16 first;
+	uint16_t first;
 	const size_t n = test_conn_fill(&c, &first);
 	test_expect(n >= 2, "SYN %u: a flight of %zu packets", (unsigned)seq, n);
-	const uint16 last = (uint16)(first + n - 1);
+	const uint16_t last = (uint16_t)(first + n - 1);
 
 	test_now_ms += 3000;
 	utp_check_timeouts(c.ctx);
@@ -62,8 +62,8 @@ static void check_data_timeout_acked_in_full(uint16 seq)
 
 	size_t before = test_sent_count;
 	test_expect(utp_write(c.s, test_data, DATA_SIZE) == DATA_SIZE && test_sent_count == before + 1 &&
-		test_seq_of(test_sent) == (uint16)(last + 1), "SYN %u: new DATA %u goes out",
-		(unsigned)seq, (unsigned)(uint16)(last + 1));
+		test_seq_of(test_sent) == (uint16_t)(last + 1), "SYN %u: new DATA %u goes out",
+		(unsigned)seq, (unsigned)(uint16_t)(last + 1));
 	before = test_sent_count;
 	test_now_ms += 20;
 	test_conn_ack(&c, last);

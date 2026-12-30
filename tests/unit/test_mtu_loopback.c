@@ -18,7 +18,7 @@ enum { MAX_DGRAM = 2400, QUEUE = 1024 };
 struct dgram {
 	int to_receiver;
 	size_t len;
-	byte buf[MAX_DGRAM];
+	uint8_t buf[MAX_DGRAM];
 };
 
 static struct dgram queue[QUEUE];
@@ -36,14 +36,14 @@ static int paddings[MAX_DGRAM];
 // 512 KiB. One period, and a write's worth past it, so any write or read
 // is a slice: built once, compared with memcmp().
 enum { PERIOD = 512 * 1024, WRITE = 8192 };
-static byte pattern[PERIOD + WRITE];
+static uint8_t pattern[PERIOD + WRITE];
 
 static void init_pattern(void)
 {
-	for (size_t i = 0; i < sizeof pattern; i++) pattern[i] = (byte)(i * 7 + (i >> 11));
+	for (size_t i = 0; i < sizeof pattern; i++) pattern[i] = (uint8_t)(i * 7 + (i >> 11));
 }
 
-static uint64 on_sendto(utp_callback_arguments *a)
+static uint64_t on_sendto(utp_callback_arguments *a)
 {
 	int const to_receiver = a->context == sender;
 	if (a->len > MAX_DGRAM) test_expect(0, "loopback: a %zu-byte datagram fits the link", a->len);
@@ -65,13 +65,13 @@ static uint64 on_sendto(utp_callback_arguments *a)
 }
 
 // libutp drops an incoming SYN unless the context has an accept callback
-static uint64 on_accept(utp_callback_arguments *a)
+static uint64_t on_accept(utp_callback_arguments *a)
 {
 	(void)a;
 	return 0;
 }
 
-static uint64 on_read(utp_callback_arguments *a)
+static uint64_t on_read(utp_callback_arguments *a)
 {
 	for (size_t done = 0; done < a->len;) {
 		size_t const at = (received + done) % PERIOD;
@@ -100,7 +100,7 @@ static void deliver(const struct test_peer *peer)
 
 // Sends over a path of `path` bytes until the MTU search is done and every
 // byte written is received; returns the sender's floor, or 0.
-static int transfer(const struct test_peer *peer, uint64 udp_mtu, size_t path)
+static int transfer(const struct test_peer *peer, uint64_t udp_mtu, size_t path)
 {
 	receiver = test_context(udp_mtu);
 	utp_context_set_option(receiver, UTP_LOG_MTU, 0);
@@ -138,7 +138,7 @@ static int transfer(const struct test_peer *peer, uint64 udp_mtu, size_t path)
 	return done.floor;
 }
 
-static void check(const struct test_peer *peer, int floor, uint64 udp_mtu, size_t path)
+static void check(const struct test_peer *peer, int floor, uint64_t udp_mtu, size_t path)
 {
 	int const got = transfer(peer, udp_mtu, path);
 	size_t const want = path < udp_mtu ? path : (size_t)udp_mtu;
@@ -158,23 +158,23 @@ static void sweep(const struct test_peer *peer, int floor)
 	// From 24 bytes over the floor, where a full packet has room for the
 	// 12-byte smallest padding, to a probe padding of 550 bytes. A step of 7
 	// keeps the run short, and cycles through the path widths below.
-	for (uint64 udp_mtu = (uint64)floor + 24; udp_mtu <= (uint64)floor + 1100; udp_mtu += 7) {
+	for (uint64_t udp_mtu = (uint64_t)floor + 24; udp_mtu <= (uint64_t)floor + 1100; udp_mtu += 7) {
 		// a path 0, 40 or 80 bytes narrower than the host's MTU: probes are lost
 		size_t const narrower = (size_t)udp_mtu - (udp_mtu % 3) * 40;
 		check(peer, floor, udp_mtu, narrower > (size_t)floor ? narrower : (size_t)floor);
 	}
 	// the first probe, at the ceiling udp_mtu, has 268 or 525 bytes of padding
-	check(peer, floor, (uint64)floor + 268, (size_t)floor + 268);
-	check(peer, floor, (uint64)floor + 525, (size_t)floor + 525);
+	check(peer, floor, (uint64_t)floor + 268, (size_t)floor + 268);
+	check(peer, floor, (uint64_t)floor + 525, (size_t)floor + 525);
 	// a 1472-byte IP path (6in4 over PPPoE) below an Ethernet host: the
 	// search ends 12 bytes under it, and probes it then
 	int const overhead = test_ip_overhead(peer);
-	check(peer, floor, (uint64)(1500 - overhead), (size_t)(1472 - overhead));
+	check(peer, floor, (uint64_t)(1500 - overhead), (size_t)(1472 - overhead));
 	// the first probe, at the ceiling, lost for another reason than its size:
 	// the search goes on below it, and still ends at the largest common size,
 	// or within 16 bytes of the path
 	drop_probe = 1;
-	check(peer, floor, (uint64)floor + 400, (size_t)floor + 400);
+	check(peer, floor, (uint64_t)floor + 400, (size_t)floor + 400);
 	test_expect(!drop_probe, "loopback %s: the first probe was dropped", peer->name);
 	test_expect(paddings[268] && paddings[525], "loopback %s: probes with 268 and 525 bytes of padding delivered",
 		peer->name);

@@ -9,36 +9,36 @@
 #include <string.h>
 
 struct icmp_report {
-	uint8 type, code;
+	uint8_t type, code;
 };
 
 // IPv4, or IPv6 with a v4-mapped address (::ffff:a.b.c.d)
 static int is_v4(const struct test_peer *peer)
 {
 	if (peer->ss.ss_family != AF_INET6) return 1;
-	static const byte mapped[12] = { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff };
+	static const uint8_t mapped[12] = { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff };
 	return memcmp(&((const struct sockaddr_in6 *)&peer->ss)->sin6_addr, mapped, sizeof mapped) == 0;
 }
 
 // The report a host makes of ICMP `r` quoting `len` bytes of `pkt`; a
 // v4-mapped peer is reached over IPv4, so ICMPv4 reports on it.
-static utp_icmp_report make_report(const struct test_peer *peer, const byte *pkt, size_t len,
-	struct icmp_report r, uint32 mtu)
+static utp_icmp_report make_report(const struct test_peer *peer, const uint8_t *pkt, size_t len,
+	struct icmp_report r, uint32_t mtu)
 {
 	utp_icmp_report const report = { pkt, len, (const struct sockaddr *)&peer->ss, peer->len, NULL, 0,
 		is_v4(peer) ? 0u : UTP_ICMP_V6, r.type, r.code, mtu };
 	return report;
 }
 
-static int report(utp_context *ctx, const struct test_peer *peer, const byte *pkt,
-	struct icmp_report r, uint32 mtu)
+static int report(utp_context *ctx, const struct test_peer *peer, const uint8_t *pkt,
+	struct icmp_report r, uint32_t mtu)
 {
 	utp_icmp_report const report = make_report(peer, pkt, TEST_HEADER, r, mtu);
 	return utp_process_icmp(ctx, &report);
 }
 
 // A hard report through either entry point.
-typedef int (*hard_report_fn)(utp_context *ctx, const struct test_peer *peer, const byte *pkt);
+typedef int (*hard_report_fn)(utp_context *ctx, const struct test_peer *peer, const uint8_t *pkt);
 
 static struct icmp_report port_unreachable(const struct test_peer *peer)
 {
@@ -46,12 +46,12 @@ static struct icmp_report port_unreachable(const struct test_peer *peer)
 	return is_v4(peer) ? v4 : v6;
 }
 
-static int new_api(utp_context *ctx, const struct test_peer *peer, const byte *pkt)
+static int new_api(utp_context *ctx, const struct test_peer *peer, const uint8_t *pkt)
 {
 	return report(ctx, peer, pkt, port_unreachable(peer), 0);
 }
 
-static int old_api(utp_context *ctx, const struct test_peer *peer, const byte *pkt)
+static int old_api(utp_context *ctx, const struct test_peer *peer, const uint8_t *pkt)
 {
 	return utp_process_icmp_error(ctx, pkt, TEST_HEADER, (const struct sockaddr *)&peer->ss, peer->len);
 }
@@ -63,7 +63,7 @@ static struct icmp_report too_big(const struct test_peer *peer)
 }
 
 // A context with a socket connecting to `peer`; its SYN's header goes to `syn`.
-static utp_context *connecting(const struct test_peer *peer, byte *syn)
+static utp_context *connecting(const struct test_peer *peer, uint8_t *syn)
 {
 	utp_context *ctx = test_context(1452);
 	test_track(ctx);
@@ -73,7 +73,7 @@ static utp_context *connecting(const struct test_peer *peer, byte *syn)
 }
 
 // Send one byte on the open connection; its DATA header, unacked, goes to `pkt` if non-NULL.
-static void in_flight(struct test_conn *c, byte *pkt)
+static void in_flight(struct test_conn *c, uint8_t *pkt)
 {
 	test_expect(utp_write(c->s, test_data, 1) == 1, "%s: one byte written", c->peer->name);
 	test_expect(test_type_of(test_sent) == TEST_ST_DATA, "%s: a DATA packet went out", c->peer->name);
@@ -84,7 +84,7 @@ static void in_flight(struct test_conn *c, byte *pkt)
 static int still_reads(struct test_conn *c)
 {
 	struct test_pkt p = test_conn_pkt(c, TEST_ST_DATA, c->peer_seq++);
-	p.data = (const byte *)"x";
+	p.data = (const uint8_t *)"x";
 	p.len = 1;
 	size_t const before = test_read_len;
 	test_receive_pkt(c->ctx, c->peer, &p);
@@ -93,7 +93,7 @@ static int still_reads(struct test_conn *c)
 
 static void check_hard_while_connecting(const struct test_peer *peer, struct icmp_report r)
 {
-	byte syn[TEST_HEADER];
+	uint8_t syn[TEST_HEADER];
 	utp_context *ctx = connecting(peer, syn);
 	test_expect(report(ctx, peer, syn, r, 0) == 1, "hard %s %u/%u connecting: recognised",
 		peer->name, r.type, r.code);
@@ -105,7 +105,7 @@ static void check_hard_while_connecting(const struct test_peer *peer, struct icm
 static void check_hard_when_open(const struct test_peer *peer, struct icmp_report r)
 {
 	struct test_conn c = test_connected(peer, 1452, 0, 1000);
-	byte pkt[TEST_HEADER];
+	uint8_t pkt[TEST_HEADER];
 	in_flight(&c, pkt);
 	test_expect(report(c.ctx, peer, pkt, r, 0) == 1, "hard %s %u/%u open: recognised",
 		peer->name, r.type, r.code);
@@ -133,7 +133,7 @@ static void check_hard_on_ack(const struct test_peer *peer)
 	still_reads(&c);
 	utp_issue_deferred_acks(c.ctx);
 	test_expect(test_type_of(test_sent) == TEST_ST_STATE, "hard on ACK %s: an ACK went out", peer->name);
-	byte ack[TEST_HEADER];
+	uint8_t ack[TEST_HEADER];
 	memcpy(ack, test_sent, sizeof ack);
 	new_api(c.ctx, peer, ack);
 	test_expect(test_error == UTP_ECONNRESET, "hard on ACK %s: error %d, want ECONNRESET", peer->name,
@@ -170,7 +170,7 @@ static void check_hard_on_window_probe(const struct test_peer *peer)
 }
 
 // A receiving connection; its first ACK, two behind the latest, goes to `ack`.
-static struct test_conn older_ack(const struct test_peer *peer, byte *ack)
+static struct test_conn older_ack(const struct test_peer *peer, uint8_t *ack)
 {
 	struct test_conn c = test_connected(peer, 1452, 0, 1000);
 	still_reads(&c);
@@ -187,7 +187,7 @@ static struct test_conn older_ack(const struct test_peer *peer, byte *ack)
 // latest: a late report on it is soft.
 static void check_stale_ack(const struct test_peer *peer)
 {
-	byte ack[TEST_HEADER];
+	uint8_t ack[TEST_HEADER];
 	struct test_conn c = older_ack(peer, ack);
 	test_expect(new_api(c.ctx, peer, ack) == 1, "stale ACK %s: recognised", peer->name);
 	test_expect(test_error == -1, "stale ACK %s: error %d, want none", peer->name, test_error);
@@ -198,15 +198,15 @@ static void check_stale_ack(const struct test_peer *peer)
 // A report on an older ACK asks again with a keep-alive; a report on that ends the connection.
 static void check_hard_on_older_ack(const struct test_peer *peer)
 {
-	byte ack[TEST_HEADER];
+	uint8_t ack[TEST_HEADER];
 	struct test_conn c = older_ack(peer, ack);
-	uint16 const last = test_ack_of(test_sent);
+	uint16_t const last = test_ack_of(test_sent);
 	size_t const sent = test_sent_count;
 	new_api(c.ctx, peer, ack);
 	test_expect(test_error == -1, "older ACK %s: error %d, want none", peer->name, test_error);
 	test_expect(test_sent_count == sent + 1 && test_type_of(test_sent) == TEST_ST_STATE
-		&& test_ack_of(test_sent) == (uint16)(last - 1), "older ACK %s: a keep-alive went out", peer->name);
-	byte keep_alive[TEST_HEADER];
+		&& test_ack_of(test_sent) == (uint16_t)(last - 1), "older ACK %s: a keep-alive went out", peer->name);
+	uint8_t keep_alive[TEST_HEADER];
 	memcpy(keep_alive, test_sent, sizeof keep_alive);
 	new_api(c.ctx, peer, keep_alive);
 	test_expect(test_error == UTP_ECONNRESET, "older ACK %s: error %d on the keep-alive, want ECONNRESET",
@@ -218,17 +218,17 @@ static void check_hard_on_older_ack(const struct test_peer *peer)
 // keep-alive; a report on that ends the connection.
 static void check_hard_on_older_ack_with_ack_due(const struct test_peer *peer)
 {
-	byte ack[TEST_HEADER];
+	uint8_t ack[TEST_HEADER];
 	struct test_conn c = older_ack(peer, ack);
-	uint16 const last = test_ack_of(test_sent);
+	uint16_t const last = test_ack_of(test_sent);
 	still_reads(&c);
 	size_t const sent = test_sent_count;
 	new_api(c.ctx, peer, ack);
 	utp_issue_deferred_acks(c.ctx);
 	test_expect(test_sent_count == sent + 1 && test_type_of(test_sent) == TEST_ST_STATE
-		&& test_ack_of(test_sent) == (uint16)(last + 1), "ACK due %s: ack_nr %u, want %u", peer->name,
-		test_ack_of(test_sent), (uint16)(last + 1));
-	byte due[TEST_HEADER];
+		&& test_ack_of(test_sent) == (uint16_t)(last + 1), "ACK due %s: ack_nr %u, want %u", peer->name,
+		test_ack_of(test_sent), (uint16_t)(last + 1));
+	uint8_t due[TEST_HEADER];
 	memcpy(due, test_sent, sizeof due);
 	new_api(c.ctx, peer, due);
 	test_expect(test_error == UTP_ECONNRESET, "ACK due %s: error %d on the ACK, want ECONNRESET",
@@ -240,7 +240,7 @@ static void check_hard_on_older_ack_with_ack_due(const struct test_peer *peer)
 // is due 29 s after the one that asks, not after the last packet before the gap.
 static void check_hard_on_older_ack_after_idle(const struct test_peer *peer)
 {
-	byte ack[TEST_HEADER];
+	uint8_t ack[TEST_HEADER];
 	struct test_conn c = older_ack(peer, ack);
 	size_t const sent = test_sent_count;
 	test_now_ms += 20000;
@@ -269,7 +269,7 @@ static struct test_conn fin_acked(const struct test_peer *peer)
 static void check_hard_after_fin(const struct test_peer *peer)
 {
 	struct test_conn c = fin_acked(peer);
-	byte ack[TEST_HEADER];
+	uint8_t ack[TEST_HEADER];
 	memcpy(ack, test_sent, sizeof ack);
 	test_expect(new_api(c.ctx, peer, ack) == 1, "hard after FIN %s: recognised", peer->name);
 	test_expect(test_error == -1, "hard after FIN %s: error %d, want none", peer->name, test_error);
@@ -321,22 +321,22 @@ static void check_stale(const struct test_peer *peer, hard_report_fn hard, const
 // leaving the first unacked; copies their headers to `unacked` (if non-NULL)
 // and `sacked`.
 static struct test_conn sacked_flight(const struct test_peer *peer, const char *what,
-	byte *unacked, byte *sacked)
+	uint8_t *unacked, uint8_t *sacked)
 {
 	struct test_conn c = test_connected(peer, 1452, 0, 1000);
 	size_t const before = test_sent_count;
-	uint16 first;
+	uint16_t first;
 	test_expect(test_conn_fill(&c, &first) >= 2, "%s %s: two packets go out", what, peer->name);
 	if (unacked) memcpy(unacked, test_sent_nth(before)->head, TEST_HEADER);
 	memcpy(sacked, test_sent_nth(before + 1)->head, TEST_HEADER);
-	uint16 const ack = (uint16)(first - 1);
-	test_conn_sack(&c, ack, test_sack_bit(ack, (uint16)(first + 1)));
+	uint16_t const ack = (uint16_t)(first - 1);
+	test_conn_sack(&c, ack, test_sack_bit(ack, (uint16_t)(first + 1)));
 	return c;
 }
 
 // A report about a packet not in flight is recognised, does not change MTU
 // (under utp_process_icmp()), and does not raise an error.
-static void expect_icmp_ignored(utp_context *ctx, const struct test_peer *peer, const byte *pkt,
+static void expect_icmp_ignored(utp_context *ctx, const struct test_peer *peer, const uint8_t *pkt,
 	hard_report_fn hard, const char *what, const char *api)
 {
 	if (hard == new_api) {
@@ -354,7 +354,7 @@ static void expect_icmp_ignored(utp_context *ctx, const struct test_peer *peer, 
 // unacked packet before it ends the connection.
 static void check_stale_sacked(const struct test_peer *peer, hard_report_fn hard, const char *api)
 {
-	byte unacked[TEST_HEADER], sacked[TEST_HEADER];
+	uint8_t unacked[TEST_HEADER], sacked[TEST_HEADER];
 	struct test_conn c = sacked_flight(peer, "SACKed", unacked, sacked);
 	expect_icmp_ignored(c.ctx, peer, sacked, hard, "SACKed", api);
 	test_expect(still_reads(&c), "SACKed %s %s: data is still read", peer->name, api);
@@ -371,15 +371,15 @@ static void check_stale_sacked_fin(const struct test_peer *peer, hard_report_fn 
 {
 	struct test_conn c = test_connected(peer, 1452, 0, 1000);
 	utp_setsockopt(c.s, UTP_NODELAY, 1);
-	byte data[TEST_HEADER], fin[TEST_HEADER];
+	uint8_t data[TEST_HEADER], fin[TEST_HEADER];
 	in_flight(&c, data);
-	uint16 const data_seq = test_seq_of(data);
+	uint16_t const data_seq = test_seq_of(data);
 	utp_close(c.s);
 	test_expect(test_type_of(test_sent) == TEST_ST_FIN, "SACKed FIN %s %s: FIN went out",
 		peer->name, api);
 	memcpy(fin, test_sent, sizeof fin);
-	uint16 const fin_seq = test_seq_of(fin);
-	test_conn_sack(&c, (uint16)(data_seq - 1), test_sack_bit((uint16)(data_seq - 1), fin_seq));
+	uint16_t const fin_seq = test_seq_of(fin);
+	test_conn_sack(&c, (uint16_t)(data_seq - 1), test_sack_bit((uint16_t)(data_seq - 1), fin_seq));
 	expect_icmp_ignored(c.ctx, peer, fin, hard, "SACKed FIN", api);
 	hard(c.ctx, peer, data);
 	test_expect(test_error == UTP_ECONNRESET,
@@ -393,26 +393,26 @@ static void check_stale_sacked_fin(const struct test_peer *peer, hard_report_fn 
 static void check_stale_sacked_probe(const struct test_peer *peer)
 {
 	struct test_conn c = test_connected(peer, 1452, 0, 1000);
-	uint16 first;
+	uint16_t first;
 	size_t const n = test_conn_fill(&c, &first);
 	test_expect(n >= 3 && test_dontfrag_count == 0,
 		"SACKed probe %s: initial flight %zu without probe (%zu)",
 		peer->name, n, test_dontfrag_count);
 	// SACK everything after `first` so max_window grows enough to emit an MTU probe
 	// while `first` stays unacked (keeping the probe inside cur_window_packets).
-	uint32 sack = 0;
+	uint32_t sack = 0;
 	for (size_t i = 1; i < n; i++)
-		sack |= test_sack_bit((uint16)(first - 1), (uint16)(first + i));
+		sack |= test_sack_bit((uint16_t)(first - 1), (uint16_t)(first + i));
 	test_now_ms += 10;
-	test_conn_sack(&c, (uint16)(first - 1), sack);
+	test_conn_sack(&c, (uint16_t)(first - 1), sack);
 	(void)utp_write(c.s, test_data, sizeof test_data);
 	test_expect(test_dontfrag_count == 1, "SACKed probe %s: probe went out (%zu)",
 		peer->name, test_dontfrag_count);
-	byte probe[TEST_HEADER];
+	uint8_t probe[TEST_HEADER];
 	memcpy(probe, test_dontfrag, sizeof probe);
-	uint16 const probe_seq = test_seq_of(probe);
+	uint16_t const probe_seq = test_seq_of(probe);
 	test_now_ms += 10;
-	test_conn_sack(&c, (uint16)(first - 1), test_sack_bit((uint16)(first - 1), probe_seq));
+	test_conn_sack(&c, (uint16_t)(first - 1), test_sack_bit((uint16_t)(first - 1), probe_seq));
 	struct test_mtu const acked = test_last_mtu("ACK");
 	test_expect(acked.seen && acked.floor >= 0 && (size_t)acked.floor == test_dontfrag_len,
 		"SACKed probe %s: SACK raised floor to %d (want %zu)",
@@ -430,16 +430,16 @@ static void check_stale_sacked_probe(const struct test_peer *peer)
 static void check_unsent_packet(const struct test_peer *peer, hard_report_fn hard, const char *api)
 {
 	struct test_conn c = test_connected(peer, 1452, 0, 1000);
-	byte sent_hdr[TEST_HEADER];
+	uint8_t sent_hdr[TEST_HEADER];
 	in_flight(&c, sent_hdr);
 	size_t const before = test_sent_count;
 	test_expect(utp_write(c.s, test_data, 1) == 1 && test_sent_count == before,
 		"unsent %s %s: second short write held by Nagle", peer->name, api);
 
 	// Build a quoted header matching the queued (unsent) packet's seq_nr.
-	byte unsent[TEST_HEADER];
+	uint8_t unsent[TEST_HEADER];
 	struct test_pkt const p = test_pkt(TEST_ST_DATA, test_conn_id_of(sent_hdr),
-		(uint16)(test_seq_of(sent_hdr) + 1), 0);
+		(uint16_t)(test_seq_of(sent_hdr) + 1), 0);
 	test_put_header(unsent, &p, 0);
 	expect_icmp_ignored(c.ctx, peer, unsent, hard, "unsent", api);
 	test_expect(still_reads(&c), "unsent %s %s: data is still read", peer->name, api);
@@ -452,33 +452,33 @@ static void check_mismatched_header(const struct test_peer *peer, hard_report_fn
 	const char *api)
 {
 	struct test_conn c = test_connected(peer, 1452, 0, 1000);
-	byte data[TEST_HEADER];
+	uint8_t data[TEST_HEADER];
 	in_flight(&c, data);
-	uint16 const data_seq = test_seq_of(data);
-	uint16 const send_id = test_conn_id_of(data);
+	uint16_t const data_seq = test_seq_of(data);
+	uint16_t const send_id = test_conn_id_of(data);
 
 	// ST_DATA carrying conn_id_recv (libutp sends DATA on conn_id_send)
-	byte bad_data[TEST_HEADER];
+	uint8_t bad_data[TEST_HEADER];
 	struct test_pkt const pd = test_pkt(TEST_ST_DATA, c.conn_id, data_seq, 0);
 	test_put_header(bad_data, &pd, 0);
 	expect_icmp_ignored(c.ctx, peer, bad_data, hard, "mismatch DATA connid", api);
 
 	// ST_FIN carrying conn_id_send at an in-flight ST_DATA's seq_nr (type-only mismatch)
-	byte bad_fin[TEST_HEADER];
+	uint8_t bad_fin[TEST_HEADER];
 	struct test_pkt const pf = test_pkt(TEST_ST_FIN, send_id, data_seq, 0);
 	test_put_header(bad_fin, &pf, 0);
 	expect_icmp_ignored(c.ctx, peer, bad_fin, hard, "mismatch FIN type", api);
 
 	// ST_SYN reusing an in-flight ST_DATA's seq_nr (e.g. after 65,536-packet wrap)
-	byte bad_syn[TEST_HEADER];
+	uint8_t bad_syn[TEST_HEADER];
 	struct test_pkt const ps = test_pkt(TEST_ST_SYN, c.conn_id, data_seq, 0);
 	test_put_header(bad_syn, &ps, 0);
 	expect_icmp_ignored(c.ctx, peer, bad_syn, hard, "mismatch SYN type", api);
 
 	// ST_STATE carrying conn_id_recv must neither reset nor trigger a keep-alive probe
-	byte bad_state[TEST_HEADER];
-	struct test_pkt const pst = test_pkt(TEST_ST_STATE, c.conn_id, (uint16)(data_seq + 1),
-		(uint16)(c.peer_seq - 1));
+	uint8_t bad_state[TEST_HEADER];
+	struct test_pkt const pst = test_pkt(TEST_ST_STATE, c.conn_id, (uint16_t)(data_seq + 1),
+		(uint16_t)(c.peer_seq - 1));
 	test_put_header(bad_state, &pst, 0);
 	size_t const sent_before = test_sent_count;
 	expect_icmp_ignored(c.ctx, peer, bad_state, hard, "mismatch STATE connid", api);
@@ -495,27 +495,27 @@ static void check_stale_ack_before_sack(const struct test_peer *peer, hard_repor
 {
 	struct test_conn c = test_connected(peer, 1452, 0, 1000);
 	utp_setsockopt(c.s, UTP_NODELAY, 1);
-	byte d1[TEST_HEADER];
+	uint8_t d1[TEST_HEADER];
 	in_flight(&c, d1);
-	uint16 const seq1 = test_seq_of(d1);
+	uint16_t const seq1 = test_seq_of(d1);
 
 	// Send an ACK (ST_STATE) whose seq_nr is seq1 + 1, then send DATA(seq1 + 1).
 	test_send_str(&c, TEST_ST_DATA, c.peer_seq++, "a");
 	test_expect(test_flush_ack(&c), "ACK before SACK %s %s: ACK sent", peer->name, api);
-	byte ack_hdr[TEST_HEADER];
+	uint8_t ack_hdr[TEST_HEADER];
 	memcpy(ack_hdr, test_sent, sizeof ack_hdr);
-	test_expect(test_seq_of(ack_hdr) == (uint16)(seq1 + 1),
+	test_expect(test_seq_of(ack_hdr) == (uint16_t)(seq1 + 1),
 		"ACK before SACK %s %s: ACK seq_nr %u, want %u",
-		peer->name, api, test_seq_of(ack_hdr), (uint16)(seq1 + 1));
+		peer->name, api, test_seq_of(ack_hdr), (uint16_t)(seq1 + 1));
 
-	byte d2[TEST_HEADER];
+	uint8_t d2[TEST_HEADER];
 	in_flight(&c, d2);
-	uint16 const seq2 = test_seq_of(d2);
-	test_expect(seq2 == (uint16)(seq1 + 1), "ACK before SACK %s %s: DATA2 seq_nr %u",
+	uint16_t const seq2 = test_seq_of(d2);
+	test_expect(seq2 == (uint16_t)(seq1 + 1), "ACK before SACK %s %s: DATA2 seq_nr %u",
 		peer->name, api, seq2);
 
 	// Peer SACKs DATA2 (leaving DATA1 unacked, without advancing conn->ack_nr).
-	test_conn_sack(&c, (uint16)(seq1 - 1), test_sack_bit((uint16)(seq1 - 1), seq2));
+	test_conn_sack(&c, (uint16_t)(seq1 - 1), test_sack_bit((uint16_t)(seq1 - 1), seq2));
 	size_t const before = test_sent_count;
 	expect_icmp_ignored(c.ctx, peer, ack_hdr, hard, "ACK before SACK", api);
 	if (hard == new_api) {
@@ -529,7 +529,7 @@ static void check_stale_ack_before_sack(const struct test_peer *peer, hard_repor
 
 static void check_soft_report(const struct test_peer *peer, struct icmp_report r)
 {
-	byte syn[TEST_HEADER];
+	uint8_t syn[TEST_HEADER];
 	utp_context *ctx = connecting(peer, syn);
 	test_expect(report(ctx, peer, syn, r, 0) == 1, "soft %s %u/%u connecting: recognised",
 		peer->name, r.type, r.code);
@@ -542,7 +542,7 @@ static void check_soft_report(const struct test_peer *peer, struct icmp_report r
 	utp_destroy(ctx);
 
 	struct test_conn c = test_connected(peer, 1452, 0, 1000);
-	byte pkt[TEST_HEADER];
+	uint8_t pkt[TEST_HEADER];
 	in_flight(&c, pkt);
 	test_expect(report(c.ctx, peer, pkt, r, 0) == 1, "soft %s %u/%u open: recognised",
 		peer->name, r.type, r.code);
@@ -566,10 +566,10 @@ static void check_soft(const struct test_peer *peer)
 // "Too big" with next-hop MTU `mtu` through utp_process_icmp() on an open
 // connection, with UTP_ICMP_SOFT set to `soft`, logs what
 // utp_process_icmp_fragmentation() logs for `want_mtu`.
-static void check_too_big(const struct test_peer *peer, int soft, uint32 mtu, uint16 want_mtu)
+static void check_too_big(const struct test_peer *peer, int soft, uint32_t mtu, uint16_t want_mtu)
 {
 	struct test_conn c = test_connected(peer, 1452, 0, 1000);
-	byte pkt[TEST_HEADER];
+	uint8_t pkt[TEST_HEADER];
 	in_flight(&c, pkt);
 	utp_setsockopt(c.s, UTP_ICMP_SOFT, soft);
 	test_expect(report(c.ctx, peer, pkt, too_big(peer), mtu) == 1, "too big %s soft %d mtu %u: recognised",
@@ -606,7 +606,7 @@ static void check_stale_too_big(const struct test_peer *peer)
 static void check_jumbo_too_big(const struct test_peer *peer)
 {
 	struct test_conn c = test_connected(peer, 1452, 0, 1000);
-	byte pkt[TEST_HEADER];
+	uint8_t pkt[TEST_HEADER];
 	in_flight(&c, pkt);
 	report(c.ctx, peer, pkt, too_big(peer), 66816);
 	test_expect_mtu("jumbo too big", peer, "ICMP", -1, 1452, -1);
@@ -615,7 +615,7 @@ static void check_jumbo_too_big(const struct test_peer *peer)
 
 static void check_not_utp(const struct test_peer *peer)
 {
-	byte pkt[TEST_HEADER];
+	uint8_t pkt[TEST_HEADER];
 	utp_context *ctx = connecting(peer, pkt);
 	utp_icmp_report const short_report = make_report(peer, pkt, TEST_HEADER - 1, port_unreachable(peer), 0);
 	test_expect(utp_process_icmp(ctx, &short_report) == 0,
@@ -646,7 +646,7 @@ static int logged(const char *what)
 // once open, it ends the connection as without the option.
 static void check_soft_option(const struct test_peer *peer)
 {
-	byte syn[TEST_HEADER];
+	uint8_t syn[TEST_HEADER];
 	utp_context *ctx = test_context(1452);
 	test_track(ctx);
 	utp_socket *soft = test_connect(ctx, peer);
@@ -672,7 +672,7 @@ static void check_soft_option(const struct test_peer *peer)
 
 	struct test_conn c = test_connected(peer, 1452, 0, 1000);
 	utp_setsockopt(c.s, UTP_ICMP_SOFT, 1);
-	byte pkt[TEST_HEADER];
+	uint8_t pkt[TEST_HEADER];
 	in_flight(&c, pkt);
 	new_api(c.ctx, peer, pkt);
 	test_expect(test_error == UTP_ECONNRESET, "soft option %s open: error %d, want ECONNRESET", peer->name,
@@ -701,7 +701,7 @@ static struct sockaddr_storage offender_of(const struct test_peer *peer, int oth
 }
 
 // Port unreachable quoting `pkt`, sent by offender_of(peer, other).
-static int port_unreachable_from(utp_context *ctx, const struct test_peer *peer, const byte *pkt, int other)
+static int port_unreachable_from(utp_context *ctx, const struct test_peer *peer, const uint8_t *pkt, int other)
 {
 	struct sockaddr_storage const offender = offender_of(peer, other);
 	utp_icmp_report report = make_report(peer, pkt, TEST_HEADER, port_unreachable(peer), 0);
@@ -716,7 +716,7 @@ static void check_offender_is(const struct test_peer *peer, int other)
 {
 	const char *const name = other == 1 ? "router" : other == 2 ? "unknown" : "peer";
 	struct test_conn c = test_connected(peer, 1452, 0, 1000);
-	byte pkt[TEST_HEADER];
+	uint8_t pkt[TEST_HEADER];
 	in_flight(&c, pkt);
 	test_expect(port_unreachable_from(c.ctx, peer, pkt, other) == 1, "offender %s %s: recognised", name,
 		peer->name);
@@ -735,9 +735,9 @@ static void check_offender_is(const struct test_peer *peer, int other)
 // A sender shorter than sockaddr_in is ignored, as one with an unknown family.
 static void check_short_offender(const struct test_peer *peer, socklen_t len)
 {
-	byte const offender[1] = { 0 };
+	uint8_t const offender[1] = { 0 };
 	struct test_conn c = test_connected(peer, 1452, 0, 1000);
-	byte pkt[TEST_HEADER];
+	uint8_t pkt[TEST_HEADER];
 	in_flight(&c, pkt);
 	utp_icmp_report report = make_report(peer, pkt, TEST_HEADER, port_unreachable(peer), 0);
 	report.offender = (const struct sockaddr *)offender;
@@ -784,7 +784,7 @@ static void time_out(utp_context *ctx)
 static void check_connect_timeout(const struct test_peer *peer, const char *what, struct icmp_report r,
 	int soft_option, int want)
 {
-	byte syn[TEST_HEADER];
+	uint8_t syn[TEST_HEADER];
 	utp_context *ctx = test_context(1452);
 	test_track(ctx);
 	utp_socket *s = test_connect(ctx, peer);
@@ -802,7 +802,7 @@ static void check_connect_timeout(const struct test_peer *peer, const char *what
 // so the timeout gives UTP_EHOSTUNREACH.
 static void check_router_timeout(const struct test_peer *peer)
 {
-	byte syn[TEST_HEADER];
+	uint8_t syn[TEST_HEADER];
 	utp_context *ctx = connecting(peer, syn);
 	port_unreachable_from(ctx, peer, syn, 1);
 	time_out(ctx);
@@ -816,7 +816,7 @@ static void check_router_timeout(const struct test_peer *peer)
 static void check_open_timeout(const struct test_peer *peer, int peer_sends)
 {
 	struct test_conn c = test_connected(peer, 1452, 0, 1000);
-	byte pkt[TEST_HEADER];
+	uint8_t pkt[TEST_HEADER];
 	in_flight(&c, pkt);
 	report(c.ctx, peer, pkt, host_unreachable(peer), 0);
 	if (peer_sends) {
@@ -845,7 +845,7 @@ static void check_window_probe_timeout(const struct test_peer *peer)
 // timeout still reports UTP_ETIMEDOUT instead of the soft error.
 static void check_stale_sacked_soft(const struct test_peer *peer)
 {
-	byte sacked[TEST_HEADER];
+	uint8_t sacked[TEST_HEADER];
 	struct test_conn c = sacked_flight(peer, "SACKed soft", NULL, sacked);
 	test_expect(report(c.ctx, peer, sacked, host_unreachable(peer), 0) == 1,
 		"SACKed soft %s: recognised", peer->name);
@@ -870,7 +870,7 @@ static void check_soft_error(const struct test_peer *peer)
 // utp_process_icmp_error() resets on any report about a packet in flight.
 static void check_old_api(const struct test_peer *peer)
 {
-	byte syn[TEST_HEADER];
+	uint8_t syn[TEST_HEADER];
 	utp_context *ctx = connecting(peer, syn);
 	test_expect(old_api(ctx, peer, syn) == 1, "old API %s: recognised", peer->name);
 	test_expect(test_error == UTP_ECONNREFUSED, "old API %s: error %d, want ECONNREFUSED", peer->name,
@@ -898,7 +898,7 @@ static void expect_freed(utp_context *ctx, int want, const char *what, const str
 static void check_hard_after_close(const struct test_peer *peer, hard_report_fn hard, const char *api)
 {
 	struct test_conn c = test_connected(peer, 1452, 0, 1000);
-	byte pkt[TEST_HEADER];
+	uint8_t pkt[TEST_HEADER];
 	in_flight(&c, pkt);
 	hard(c.ctx, peer, pkt);
 	utp_close(c.s);
@@ -911,7 +911,7 @@ static void check_hard_after_close(const struct test_peer *peer, hard_report_fn 
 // Closed while connecting (CS_DESTROY_DELAY), then port unreachable.
 static void check_close_while_connecting(const struct test_peer *peer, hard_report_fn hard, const char *api)
 {
-	byte syn[TEST_HEADER];
+	uint8_t syn[TEST_HEADER];
 	utp_context *ctx = test_context(1452);
 	test_track(ctx);
 	utp_socket *s = test_connect(ctx, peer);
@@ -926,7 +926,7 @@ static void check_close_while_connecting(const struct test_peer *peer, hard_repo
 static void check_close_with_data(const struct test_peer *peer, hard_report_fn hard, const char *api)
 {
 	struct test_conn c = test_connected(peer, 1452, 0, 1000);
-	byte pkt[TEST_HEADER];
+	uint8_t pkt[TEST_HEADER];
 	in_flight(&c, pkt);
 	utp_close(c.s);
 	test_expect(hard(c.ctx, peer, pkt) == 1, "close with data %s %s: recognised", peer->name, api);

@@ -23,7 +23,7 @@ static void check_init(const struct test_peer *peer, int floor)
 // Thirty minutes after connect the SYN is resent, and send_packet() restarts
 // the search with the host's new UDP MTU. The floor, the size of every
 // packet, must follow a route narrower than it, and stay put otherwise.
-static void check_reset(const struct test_peer *peer, uint64 new_udp_mtu, int floor)
+static void check_reset(const struct test_peer *peer, uint64_t new_udp_mtu, int floor)
 {
 	utp_context *ctx = test_context(1452);
 	test_connect(ctx, peer);
@@ -62,10 +62,10 @@ static void check_probe_across_reset(const struct test_peer *peer)
 	// Write and ACK until a probe goes out, and leave it unacked. Each write is three IPv4 floor
 	// packets (576 - 20 bytes of header): the window still has room after the probe, for the
 	// write that resets.
-	uint16 const probe = test_write_until_probe(&c, 3 * (576 - 20), 1);
+	uint16_t const probe = test_write_until_probe(&c, 3 * (576 - 20), 1);
 	test_expect(test_dontfrag_len != 0, "probe %s: %zu bytes", peer->name, test_dontfrag_len);
 
-	uint64 const narrower = test_dontfrag_len - 1;
+	uint64_t const narrower = test_dontfrag_len - 1;
 	test_udp_mtu = narrower;
 	test_now_ms += 31 * 60 * 1000;
 	test_expect(utp_write(c.s, test_data, sizeof test_data) > 0, "probe %s: the write after it sends", peer->name);
@@ -89,17 +89,17 @@ static void check_reset_ceiling_lost(const struct test_peer *peer)
 	int const ceiling = raised + 20;
 	test_expect(test_common_size(0, raised + TEST_PROBE_PADDING_MIN, ceiling) == 0, "reset ceiling lost %s: no common size in %d-%d",
 		peer->name, raised + TEST_PROBE_PADDING_MIN, ceiling);
-	test_udp_mtu = (uint64)ceiling;
+	test_udp_mtu = (uint64_t)ceiling;
 	test_now_ms += 31 * 60 * 1000;
-	uint16 last = 0;
+	uint16_t last = 0;
 	for (int i = 0; i < TEST_MTU_PROBE_TRIES; i++) {
 		if (i > 0) {
 			test_now_ms += 10;
 			test_conn_ack(&c, last);
 		}
-		uint16 const probe = test_write_until_probe(&c, sizeof test_data, 1);
+		uint16_t const probe = test_write_until_probe(&c, sizeof test_data, 1);
 		last = test_seq_of(test_sent);
-		test_expect(test_dontfrag_len == (size_t)ceiling && (uint16)(last - probe) >= 3,
+		test_expect(test_dontfrag_len == (size_t)ceiling && (uint16_t)(last - probe) >= 3,
 			"reset ceiling lost %s: probe %d bytes (got %zu), 3 packets after it", peer->name, ceiling,
 			test_dontfrag_len);
 		test_lose_probe_dupack(&c);
@@ -151,10 +151,10 @@ static void check_reset_in_write(const struct test_peer *peer)
 	utp_destroy(c.ctx);
 }
 
-static uint64 wrapping_ms(utp_callback_arguments *a)
+static uint64_t wrapping_ms(utp_callback_arguments *a)
 {
 	(void)a;
-	return (uint32)test_now_ms;
+	return (uint32_t)test_now_ms;
 }
 
 // a 32-bit millisecond clock: the 30-minute reset still runs after the clock wraps
@@ -173,7 +173,7 @@ static void check_reset_after_clock_wrap(void)
 }
 
 // a socket's clock an hour behind the context's clock
-static uint64 socket_behind_ms(utp_callback_arguments *a)
+static uint64_t socket_behind_ms(utp_callback_arguments *a)
 {
 	return a->socket != NULL ? test_now_ms - 3600000 : test_now_ms;
 }
@@ -202,7 +202,7 @@ static void check_reset_after_idle_days(void)
 {
 	struct test_conn c = test_done_at_ceiling(&test_ipv4);
 	test_udp_mtu = 1300;
-	test_now_ms += (uint64)30 * 24 * 60 * 60 * 1000;
+	test_now_ms += (uint64_t)30 * 24 * 60 * 60 * 1000;
 	(void)utp_write(c.s, test_data, 100);
 	int const ceiling = test_last_mtu("RESET").ceiling;
 	test_expect(ceiling == 1300, "reset after 30 idle days: ceiling %d", ceiling);

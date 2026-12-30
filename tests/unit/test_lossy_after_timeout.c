@@ -21,15 +21,15 @@ enum {
 	ROUNDS = 30
 };
 
-static uint16 first; // seq_nr of the first packet after the window grew
-static byte held[CAP]; // which packets from `first` on the peer has
-static uint16 sent[CAP]; // the packets sent in this round trip, from `first`
+static uint16_t first; // seq_nr of the first packet after the window grew
+static uint8_t held[CAP]; // which packets from `first` on the peer has
+static uint16_t sent[CAP]; // the packets sent in this round trip, from `first`
 static size_t sent_count;
 
 static void on_sent(utp_callback_arguments *a)
 {
 	int const seq = test_data_seq(a);
-	uint16 const n = (uint16)(seq - first);
+	uint16_t const n = (uint16_t)(seq - first);
 	if (seq >= 0 && n < CAP && sent_count < CAP) sent[sent_count++] = n;
 }
 
@@ -38,12 +38,12 @@ static void receive_ack(struct test_conn *c)
 {
 	size_t missing = 0;
 	while (missing < CAP - 1 && held[missing]) ++missing;
-	c->peer_ack = (uint16)(first + missing - 1);
+	c->peer_ack = (uint16_t)(first + missing - 1);
 	struct test_pkt p = test_conn_pkt(c, TEST_ST_STATE, c->peer_seq);
-	byte mask[MASK] = { 0 };
+	uint8_t mask[MASK] = { 0 };
 	for (int i = 0; i < MASK * 8 && missing + 1 + i < CAP; ++i) {
 		if (!held[missing + 1 + i]) continue;
-		mask[i / 8] |= (byte)(1u << (i % 8));
+		mask[i / 8] |= (uint8_t)(1u << (i % 8));
 		p.sack_len = (i / 32 + 1) * 4;
 	}
 	p.mask = mask;
@@ -55,11 +55,11 @@ static void check_losses(const struct test_peer *peer)
 	struct test_conn c = test_connected(peer, MTU, RTT_MS, SYN_SEQ);
 	for (int i = 0; i < 9; ++i)
 		(void)test_conn_round_trip(&c, RTT_MS, 1000);
-	first = (uint16)(c.peer_ack + 1);
+	first = (uint16_t)(c.peer_ack + 1);
 	memset(held, 0, sizeof held);
-	uint16 unused;
+	uint16_t unused;
 	while (test_conn_fill(&c, &unused) != 0) {}
-	size_t const flight = (uint16)(test_seq_of(test_sent) - first + 1);
+	size_t const flight = (uint16_t)(test_seq_of(test_sent) - first + 1);
 	for (int i = 0; i < 2; ++i) { // the tail loss probe, then the timeout
 		sent_count = 0;
 		test_sendto_hook = on_sent;
@@ -70,13 +70,13 @@ static void check_losses(const struct test_peer *peer)
 		peer->name, flight);
 
 	utp_socket_stats const *st = utp_get_stats(c.s);
-	uint32 cuts = st->loss_cuts;
+	uint32_t cuts = st->loss_cuts;
 	int last_cut = -1, first_cut = ROUNDS; // the round trips that showed them, from 0
 	int longest = 0; // round trips from one cut to the next
 	long most = 0;
 	for (int round = 0, k = 0; round < ROUNDS; ++round) {
 		size_t const n = sent_count;
-		uint16 arriving[CAP];
+		uint16_t arriving[CAP];
 		memcpy(arriving, sent, n * sizeof sent[0]);
 		sent_count = 0;
 		test_now_ms += RTT_MS;

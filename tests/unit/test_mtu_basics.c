@@ -19,7 +19,7 @@ static void check_icmp_lookup(const struct test_peer *peer)
 {
 	utp_context *ctx = test_context(1452);
 	test_connect(ctx, peer);
-	byte quoted[64];
+	uint8_t quoted[64];
 	size_t const len = test_sent_len;
 	memcpy(quoted, test_sent, len);
 	const struct sockaddr *to = (const struct sockaddr *)&peer->ss;
@@ -37,9 +37,9 @@ static void check_icmp_lookup(const struct test_peer *peer)
 		"icmp %s: another peer's address is ignored", peer->name);
 
 	// a data packet carries the send id, the SYN's id + 1 on the connecting side
-	uint16 const id = (uint16)(quoted[2] << 8 | quoted[3]);
-	quoted[2] = (byte)((id + 1) >> 8);
-	quoted[3] = (byte)(id + 1);
+	uint16_t const id = (uint16_t)(quoted[2] << 8 | quoted[3]);
+	quoted[2] = (uint8_t)((id + 1) >> 8);
+	quoted[3] = (uint8_t)(id + 1);
 	test_expect(utp_process_icmp_fragmentation(ctx, quoted, len, to, peer->len, 1420) == 1,
 		"icmp %s: a data packet's connection id is recognised", peer->name);
 	quoted[2] ^= 0x55;
@@ -51,7 +51,7 @@ static void check_icmp_lookup(const struct test_peer *peer)
 // A next-hop MTU below what every link of the family carries (576 for
 // IPv4, 1280 for IPv6, RFC 8200) or above 0x1fff halves the search range
 // instead, and the search goes on below the new ceiling.
-static void check_icmp_bogus_mtu(const struct test_peer *peer, int floor, uint16 next_hop)
+static void check_icmp_bogus_mtu(const struct test_peer *peer, int floor, uint16_t next_hop)
 {
 	utp_context *ctx = test_context(1452);
 	test_connect(ctx, peer);
@@ -72,7 +72,7 @@ int main(void)
 	check_icmp_lookup(&test_ipv4);
 	check_icmp_lookup(&test_ipv6);
 	check_icmp_lookup(&test_v4_mapped);
-	static const uint16 bogus[] = { 0, 575 };
+	static const uint16_t bogus[] = { 0, 575 };
 	for (int i = 0; i < TEST_FAMILIES; i++)
 		for (size_t j = 0; j < sizeof bogus / sizeof bogus[0]; j++)
 			check_icmp_bogus_mtu(test_families[i].peer, test_families[i].floor, bogus[j]);

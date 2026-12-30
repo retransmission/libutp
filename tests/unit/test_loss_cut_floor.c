@@ -16,7 +16,7 @@ static size_t full_payload(const struct test_peer *peer)
 }
 
 // ACK up to `ack_nr` a round trip later, with a queuing delay that adds nothing to the window.
-static void ack_high_delay(struct test_conn *c, uint16 ack_nr)
+static void ack_high_delay(struct test_conn *c, uint16_t ack_nr)
 {
 	test_now_ms += HIGH_RTT_MS;
 	test_conn_state(c, ack_nr, 0, HIGH_DELAY_US);
@@ -28,7 +28,7 @@ static void expect_window(const struct test_conn *c, size_t want, const char *wh
 		what, c->peer->name, test_max_window, want);
 }
 
-static void expect_cuts(const struct test_conn *c, uint32 cuts, uint64 bytes, const char *what)
+static void expect_cuts(const struct test_conn *c, uint32_t cuts, uint64_t bytes, const char *what)
 {
 	utp_socket_stats const *st = utp_get_stats(c->s);
 	test_expect(st->loss_cuts == cuts && st->loss_cut_bytes == bytes,
@@ -37,12 +37,12 @@ static void expect_cuts(const struct test_conn *c, uint32 cuts, uint64 bytes, co
 }
 
 // `wait_ms` from now, three duplicate ACKs show that `lost`, the oldest packet in flight, is lost.
-static void lose_by_dupacks(struct test_conn *c, uint16 lost, uint64 wait_ms, uint32 reply_micro, const char *what)
+static void lose_by_dupacks(struct test_conn *c, uint16_t lost, uint64_t wait_ms, uint32_t reply_micro, const char *what)
 {
 	test_now_ms += wait_ms;
 	size_t const before = test_sent_count;
 	for (int i = 0; i < 3; ++i)
-		test_conn_state(c, (uint16)(lost - 1), 0, reply_micro);
+		test_conn_state(c, (uint16_t)(lost - 1), 0, reply_micro);
 	test_expect(test_sent_count == before + 1 && test_seq_of(test_sent) == lost,
 		"%s %s: duplicate ACKs resend the lost packet", what, c->peer->name);
 }
@@ -53,7 +53,7 @@ static void set_sndbuf(struct test_conn *c, size_t bytes)
 }
 
 // Set UTP_SNDBUF to `sndbuf`; the ACK of `ack_nr` then clamps max_window to it.
-static void clamp_window(struct test_conn *c, size_t sndbuf, uint16 ack_nr, uint32 reply_micro,
+static void clamp_window(struct test_conn *c, size_t sndbuf, uint16_t ack_nr, uint32_t reply_micro,
 	const char *what)
 {
 	set_sndbuf(c, sndbuf);
@@ -64,7 +64,7 @@ static void clamp_window(struct test_conn *c, size_t sndbuf, uint16 ack_nr, uint
 
 // With nothing in flight, a window of `packets` full packets and less than one more sends them all
 // at once, without an RTO. Returns the seq_nr of the last.
-static uint16 expect_full_packets(struct test_conn *c, size_t packets, const char *what)
+static uint16_t expect_full_packets(struct test_conn *c, size_t packets, const char *what)
 {
 	size_t const payload = full_payload(c->peer);
 	size_t const before = test_sent_count;
@@ -99,7 +99,7 @@ static struct test_conn conn_at_delay_floor(const struct test_peer *peer)
 // A connection with high queuing delay, `in_flight` packets in flight and max_window clamped to
 // `window`, less than 5 packets. Sets `acked` to the seq_nr of the last packet ACKed.
 static struct test_conn conn_clamped(const struct test_peer *peer, size_t window, size_t in_flight,
-	uint16 *acked, const char *what)
+	uint16_t *acked, const char *what)
 {
 	size_t const payload = full_payload(peer);
 	size_t const len = (in_flight + 1) * payload;
@@ -110,7 +110,7 @@ static struct test_conn conn_clamped(const struct test_peer *peer, size_t window
 
 	test_expect(utp_write(c.s, test_data, len) == (ssize_t)len, "%s %s: send %zu packets",
 		what, peer->name, in_flight + 1);
-	*acked = (uint16)(test_seq_of(test_sent) - in_flight);
+	*acked = (uint16_t)(test_seq_of(test_sent) - in_flight);
 	clamp_window(&c, window, *acked, HIGH_DELAY_US, what);
 	set_sndbuf(&c, 8 * payload);
 	return c;
@@ -121,17 +121,17 @@ static struct test_conn conn_clamped(const struct test_peer *peer, size_t window
 static void check_rack_cuts_to_floor(const struct test_peer *peer)
 {
 	size_t const payload = full_payload(peer);
-	uint16 acked;
+	uint16_t acked;
 	struct test_conn c = conn_clamped(peer, 2 * payload + EXTRA_BYTES, 0, &acked, "rack 2.x->2");
 
 	test_expect(utp_write(c.s, test_data, payload) == (ssize_t)payload,
 		"rack 2.x->2 %s: send first packet", peer->name);
-	uint16 const first = test_seq_of(test_sent);
+	uint16_t const first = test_seq_of(test_sent);
 	// Space the second packet past RACK's quarter-RTT reorder window.
 	test_now_ms += 100;
 	test_expect(utp_write(c.s, test_data, payload) == (ssize_t)payload,
 		"rack 2.x->2 %s: send second packet", peer->name);
-	uint16 const second = test_seq_of(test_sent);
+	uint16_t const second = test_seq_of(test_sent);
 	test_expect(utp_write(c.s, test_data, payload) == 0,
 		"rack 2.x->2 %s: the window is full", peer->name);
 	int const writable_before = test_on_writable;
@@ -158,8 +158,8 @@ static void check_dupacks_at_delay_floor(const struct test_peer *peer)
 	struct test_conn c = conn_at_delay_floor(peer);
 
 	for (int i = 0; i < 2; ++i) {
-		uint16 const second = expect_full_packets(&c, 2, "dupack 2->2");
-		lose_by_dupacks(&c, (uint16)(second - 1), HIGH_RTT_MS, HIGH_DELAY_US, "dupack 2->2");
+		uint16_t const second = expect_full_packets(&c, 2, "dupack 2->2");
+		lose_by_dupacks(&c, (uint16_t)(second - 1), HIGH_RTT_MS, HIGH_DELAY_US, "dupack 2->2");
 		expect_cuts(&c, 0, 0, "dupack 2->2");
 		ack_high_delay(&c, second);
 		expect_window(&c, 2 * payload, "dupack 2->2 drained");
@@ -179,7 +179,7 @@ static void check_initial_window_tlp_loss(const struct test_peer *peer)
 
 	test_expect(utp_write(c.s, test_data, payload) == (ssize_t)payload,
 		"initial window %s: send first packet", peer->name);
-	uint16 const first = test_seq_of(test_sent);
+	uint16_t const first = test_seq_of(test_sent);
 
 	// Advance past probe_timeout (2 * RTT_MS + 10 = 50 ms) while below MIN_RTO (250 ms)
 	// so the tail loss probe fires cleanly before any RTO.
@@ -256,12 +256,12 @@ static void check_loss_at_one_packet(const struct test_peer *peer, int after_tim
 		time_out_to_one_packet(&c);
 	else
 		idle_to_one_packet(&c);
-	uint32 const cuts = utp_get_stats(c.s)->loss_cuts;
-	uint64 const cut_bytes = utp_get_stats(c.s)->loss_cut_bytes;
+	uint32_t const cuts = utp_get_stats(c.s)->loss_cuts;
+	uint64_t const cut_bytes = utp_get_stats(c.s)->loss_cut_bytes;
 
 	test_expect(utp_write(c.s, test_data, payload) == (ssize_t)payload,
 		"%s %s: send the packet to lose", what, peer->name);
-	uint16 const lost = test_seq_of(test_sent);
+	uint16_t const lost = test_seq_of(test_sent);
 	lose_by_dupacks(&c, lost, RTT_MS, 1000, what);
 	expect_cuts(&c, cuts, cut_bytes, what);
 	test_now_ms += RTT_MS;
@@ -313,16 +313,16 @@ static void check_uncut_loss_limits_next_cut(const struct test_peer *peer)
 	struct test_conn c = conn_at_delay_floor(peer);
 
 	// Offer more than the window holds, so that LEDBAT grows it.
-	uint16 first;
+	uint16_t first;
 	(void)test_conn_fill(&c, &first);
 	lose_by_dupacks(&c, first, RTT_MS, 1000, "decay limit, first loss");
 	expect_cuts(&c, 0, 0, "decay limit, first loss");
 	test_now_ms += RTT_MS;
-	test_conn_ack(&c, (uint16)(first + 1));
+	test_conn_ack(&c, (uint16_t)(first + 1));
 	test_expect(test_max_window > (long)(2 * payload), "decay limit %s: max_window %ld grew past %zu",
 		peer->name, test_max_window, 2 * payload);
 
-	uint16 second;
+	uint16_t second;
 	(void)test_conn_fill(&c, &second);
 	lose_by_dupacks(&c, second, RTT_MS, 1000, "decay limit, second loss");
 	expect_cuts(&c, 0, 0, "decay limit");
@@ -338,23 +338,23 @@ static void check_three_sack_near_floor(const struct test_peer *peer, size_t pac
 	size_t const payload = full_payload(peer);
 	size_t const window = packets * payload + EXTRA_BYTES;
 	size_t const cut = packets == 2 ? EXTRA_BYTES : 0;
-	uint16 p0;
+	uint16_t p0;
 	struct test_conn c = conn_clamped(peer, window, 4, &p0, what);
 
 	// SACK p2, p3, p4 so selective_ack() marks p1 lost.
-	uint32 const sack = test_sack_bit(p0, (uint16)(p0 + 2))
-		| test_sack_bit(p0, (uint16)(p0 + 3))
-		| test_sack_bit(p0, (uint16)(p0 + 4));
+	uint32_t const sack = test_sack_bit(p0, (uint16_t)(p0 + 2))
+		| test_sack_bit(p0, (uint16_t)(p0 + 3))
+		| test_sack_bit(p0, (uint16_t)(p0 + 4));
 	test_now_ms += HIGH_RTT_MS;
 	size_t const sent_before = test_sent_count;
 	test_conn_state(&c, p0, sack, HIGH_DELAY_US);
 	test_expect(test_sent_count >= sent_before + 1
-		&& test_seq_of(test_sent_nth(sent_before)->head) == (uint16)(p0 + 1),
+		&& test_seq_of(test_sent_nth(sent_before)->head) == (uint16_t)(p0 + 1),
 		"%s %s: resends the lost packet", what, peer->name);
 	expect_window(&c, window - cut, what);
 	expect_cuts(&c, cut != 0, cut, what);
 
-	ack_high_delay(&c, (uint16)(p0 + 4));
+	ack_high_delay(&c, (uint16_t)(p0 + 4));
 	(void)expect_full_packets(&c, packets, what);
 
 	utp_destroy(c.ctx);
@@ -372,27 +372,27 @@ static void check_tiny_mtu_min_window_floor(void)
 
 	test_expect(utp_write(c.s, test_data, 4 * TINY_PAYLOAD) == 4 * TINY_PAYLOAD,
 		"tiny mtu: send 4 packets of 4 bytes");
-	uint16 const p3 = test_seq_of(test_sent);
-	uint16 const p0 = (uint16)(p3 - 3);
+	uint16_t const p3 = test_seq_of(test_sent);
+	uint16_t const p0 = (uint16_t)(p3 - 3);
 
 	// Clamp max_window to 16 (> MIN_WIN), restore UTP_SNDBUF, then lose p1 via 3 dupacks:
 	// half the window and 2 packets are both 8 < MIN_WIN, so maybe_decay_win() must stop at MIN_WIN (10).
 	// A high delay would take the window to 2 packets.
 	clamp_window(&c, 16, p0, LOW_DELAY_US, "tiny mtu clamped");
 	set_sndbuf(&c, 1000);
-	lose_by_dupacks(&c, (uint16)(p0 + 1), HIGH_RTT_MS, HIGH_DELAY_US, "tiny mtu 16->10");
+	lose_by_dupacks(&c, (uint16_t)(p0 + 1), HIGH_RTT_MS, HIGH_DELAY_US, "tiny mtu 16->10");
 	expect_cuts(&c, 1, 6, "tiny mtu 16->10");
 
 	// Another loss at max_window == MIN_WIN (10) leaves max_window at 10 without cutting
 	// or adding phantom delay_cut_bytes.
-	uint64 const delay_before = utp_get_stats(c.s)->delay_cut_bytes;
+	uint64_t const delay_before = utp_get_stats(c.s)->delay_cut_bytes;
 	ack_high_delay(&c, p3);
 	expect_window(&c, MIN_WIN, "tiny mtu drained at MIN_WIN");
 	test_expect(utp_get_stats(c.s)->delay_cut_bytes == delay_before,
 		"tiny mtu at MIN_WIN: high-delay ACK adds no phantom delay_cut_bytes (%llu vs %llu)",
 		(unsigned long long)utp_get_stats(c.s)->delay_cut_bytes, (unsigned long long)delay_before);
 	test_expect(utp_write(c.s, test_data, TINY_PAYLOAD) == TINY_PAYLOAD, "tiny mtu: send packet at MIN_WIN");
-	uint16 const p4 = test_seq_of(test_sent);
+	uint16_t const p4 = test_seq_of(test_sent);
 	lose_by_dupacks(&c, p4, HIGH_RTT_MS, HIGH_DELAY_US, "tiny mtu at MIN_WIN");
 	expect_cuts(&c, 1, 6, "tiny mtu at MIN_WIN");
 
@@ -402,7 +402,7 @@ static void check_tiny_mtu_min_window_floor(void)
 	test_expect(utp_get_stats(c.s)->delay_cut_bytes == delay_before,
 		"tiny mtu at MIN_WIN: second high-delay ACK adds no phantom delay_cut_bytes");
 	test_expect(utp_write(c.s, test_data, TINY_PAYLOAD) == TINY_PAYLOAD, "tiny mtu: send packet for RTO");
-	uint16 const p5 = test_seq_of(test_sent);
+	uint16_t const p5 = test_seq_of(test_sent);
 	test_now_ms += 2000;
 	utp_check_timeouts(c.ctx);
 	test_now_ms += 2000;
@@ -413,7 +413,7 @@ static void check_tiny_mtu_min_window_floor(void)
 
 	test_expect(utp_write(c.s, test_data, 2 * TINY_PAYLOAD) == TINY_PAYLOAD,
 		"tiny mtu: RTO window holds 1 tiny packet (4 bytes)");
-	uint16 const p6 = test_seq_of(test_sent);
+	uint16_t const p6 = test_seq_of(test_sent);
 	lose_by_dupacks(&c, p6, 150, 0, "tiny mtu at 4 bytes");
 	expect_cuts(&c, 2, 12, "tiny mtu at 4 bytes");
 	test_now_ms += RTT_MS;

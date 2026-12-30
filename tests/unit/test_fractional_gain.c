@@ -11,7 +11,7 @@ enum {
 	DELAY_TARGET_US = 20000
 };
 
-static uint32 test_reply_us;
+static uint32_t test_reply_us;
 static size_t logged_window;
 static double logged_scaled_gain;
 static int logged_count;
@@ -28,7 +28,7 @@ static void on_cc_log(utp_callback_arguments *a)
 	}
 }
 
-static void receive_ack(utp_context *ctx, const byte *syn, uint16 ack_nr)
+static void receive_ack(utp_context *ctx, const uint8_t *syn, uint16_t ack_nr)
 {
 	struct test_pkt p = test_pkt(TEST_ST_STATE, test_conn_id_of(syn), 100, ack_nr);
 	p.reply_micro = test_reply_us;
@@ -55,14 +55,14 @@ static size_t send_full_flight(utp_socket *s)
 	return flight;
 }
 
-static void send_and_ack_full(utp_context *ctx, utp_socket *s, const byte *syn)
+static void send_and_ack_full(utp_context *ctx, utp_socket *s, const uint8_t *syn)
 {
 	(void)send_full_flight(s);
 	test_now_ms += 60;
 	receive_ack(ctx, syn, test_seq_of(test_sent));
 }
 
-static void set_delay_us(utp_context *ctx, const byte *syn, uint16 ack, uint32 delay_us)
+static void set_delay_us(utp_context *ctx, const uint8_t *syn, uint16_t ack, uint32_t delay_us)
 {
 	test_reply_us = 1000 + delay_us;
 	// Refill CUR_DELAY_SIZE (3) samples without removing packets from flight.
@@ -74,17 +74,17 @@ static void set_delay_us(utp_context *ctx, const byte *syn, uint16 ack, uint32 d
 	}
 }
 
-static void ack_flight(utp_context *ctx, const byte *syn, uint16 previous_ack, size_t flight, int split)
+static void ack_flight(utp_context *ctx, const uint8_t *syn, uint16_t previous_ack, size_t flight, int split)
 {
 	test_now_ms += 60;
 	if (split) {
 		for (size_t i = 1; i < flight; ++i)
-			receive_ack(ctx, syn, (uint16)(previous_ack + i));
+			receive_ack(ctx, syn, (uint16_t)(previous_ack + i));
 	}
-	receive_ack(ctx, syn, (uint16)(previous_ack + flight));
+	receive_ack(ctx, syn, (uint16_t)(previous_ack + flight));
 }
 
-static utp_socket *open_logged_connection(utp_context **ctx, byte *syn, uint64 udp_mtu, int sndbuf_bytes)
+static utp_socket *open_logged_connection(utp_context **ctx, uint8_t *syn, uint64_t udp_mtu, int sndbuf_bytes)
 {
 	*ctx = test_context(udp_mtu);
 	test_reply_us = 1000;
@@ -93,8 +93,8 @@ static utp_socket *open_logged_connection(utp_context **ctx, byte *syn, uint64 u
 	if (sndbuf_bytes > 0) {
 		test_expect(utp_context_set_option(*ctx, UTP_SNDBUF, sndbuf_bytes) == 0,
 			"configure UTP_SNDBUF");
-		if ((uint32)sndbuf_bytes + 2u > test_peer_window)
-			test_peer_window = (uint32)sndbuf_bytes + 2u;
+		if ((uint32_t)sndbuf_bytes + 2u > test_peer_window)
+			test_peer_window = (uint32_t)sndbuf_bytes + 2u;
 	}
 	test_log_hook = on_cc_log;
 	test_set_random(*ctx, 1);
@@ -108,7 +108,7 @@ static utp_socket *open_logged_connection(utp_context **ctx, byte *syn, uint64 u
 	return s;
 }
 
-static void send_and_ack_pkt(utp_context *ctx, utp_socket *s, const byte *syn)
+static void send_and_ack_pkt(utp_context *ctx, utp_socket *s, const uint8_t *syn)
 {
 	ssize_t const written = utp_write(s, test_data, DATA_SIZE);
 	test_expect(written == DATA_SIZE, "send one packet");
@@ -121,10 +121,10 @@ static void send_and_ack_pkt(utp_context *ctx, utp_socket *s, const byte *syn)
 // Grow in slow start until logged_window >= min_window, step down to UDP_MTU if
 // a jumbo MTU was used to reach a multi-MiB window quickly, and exit slow start
 // below target.
-static utp_socket *warm_in_congestion_avoidance(utp_context **ctx, byte *syn,
+static utp_socket *warm_in_congestion_avoidance(utp_context **ctx, uint8_t *syn,
 	int sndbuf_bytes, size_t min_window)
 {
-	uint64 const warm_mtu = min_window > 2 * 1024 * 1024 ? JUMBO_MTU : UDP_MTU;
+	uint64_t const warm_mtu = min_window > 2 * 1024 * 1024 ? JUMBO_MTU : UDP_MTU;
 	utp_socket *s = open_logged_connection(ctx, syn, warm_mtu, sndbuf_bytes);
 	for (unsigned i = 0; i < 30 && logged_window < min_window; ++i)
 		send_and_ack_full(*ctx, s, syn);
@@ -144,15 +144,15 @@ static utp_socket *warm_in_congestion_avoidance(utp_context **ctx, byte *syn,
 	return s;
 }
 
-static size_t flight_growth(int sndbuf_bytes, size_t min_window, uint32 delay_us, int split, size_t *start_win)
+static size_t flight_growth(int sndbuf_bytes, size_t min_window, uint32_t delay_us, int split, size_t *start_win)
 {
 	utp_context *ctx;
-	byte syn[TEST_HEADER];
+	uint8_t syn[TEST_HEADER];
 	utp_socket *s = warm_in_congestion_avoidance(&ctx, syn, sndbuf_bytes, min_window);
 	set_delay_us(ctx, syn, test_seq_of(test_sent), delay_us);
 
 	size_t const initial_window = logged_window;
-	uint16 const previous_ack = test_seq_of(test_sent);
+	uint16_t const previous_ack = test_seq_of(test_sent);
 	size_t const flight = send_full_flight(s);
 
 	logged_count = 0;
@@ -176,7 +176,7 @@ static void test_small_positive_off_target(void)
 {
 	// With a ~360 KiB window and 200 us off_target (delay_factor = 0.01),
 	// single-packet scaled_gain is ~0.12 (< 1.0).
-	uint32 const delay_us = DELAY_TARGET_US - 200;
+	uint32_t const delay_us = DELAY_TARGET_US - 200;
 	size_t win_cum = 0, win_split = 0;
 	size_t const cum = flight_growth(0, 200 * 1024, delay_us, 0, &win_cum);
 	size_t const split = flight_growth(0, 200 * 1024, delay_us, 1, &win_split);
@@ -206,7 +206,7 @@ static void test_large_window_low_delay(void)
 static void test_idle_suppression(void)
 {
 	utp_context *ctx;
-	byte syn[TEST_HEADER];
+	uint8_t syn[TEST_HEADER];
 	utp_socket *s = warm_in_congestion_avoidance(&ctx, syn, 0, 200 * 1024);
 
 	// 1 ms under the target, each ACK of one packet would earn ~0.58 bytes. More than a second
@@ -222,10 +222,10 @@ static void test_idle_suppression(void)
 	}
 
 	// Nor do they save it up: the first ACK after the window is full again adds its own gain only.
-	uint16 const previous_ack = test_seq_of(test_sent);
+	uint16_t const previous_ack = test_seq_of(test_sent);
 	(void)send_full_flight(s);
 	test_now_ms += 60;
-	receive_ack(ctx, syn, (uint16)(previous_ack + 1));
+	receive_ack(ctx, syn, (uint16_t)(previous_ack + 1));
 	test_expect(logged_scaled_gain > 0.0 && logged_window <= initial_window + 1,
 		"idle ACKs save up no growth (%zu -> %zu, gain %f)",
 		initial_window, logged_window, logged_scaled_gain);

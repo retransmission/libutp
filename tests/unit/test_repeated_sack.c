@@ -15,8 +15,8 @@ enum { MAX_RESENDS_PER_SACK = 4 }; // selective_ack() in utp_ack.cpp
 // A flight of packets, and which of them the peer holds.
 struct flight {
 	struct test_conn c;
-	uint16 first; // seq_nr of the oldest
-	uint64 sent_ms;
+	uint16_t first; // seq_nr of the oldest
+	uint64_t sent_ms;
 	int held[FLIGHT];
 };
 
@@ -44,16 +44,16 @@ static int first_missing(const struct flight *f)
 
 // The peer acks what it holds, and echoes a packet sent at `echo_ms`. Returns how many packets the
 // ACK sends.
-static size_t receive_ack(struct flight *f, uint64 echo_ms)
+static size_t receive_ack(struct flight *f, uint64_t echo_ms)
 {
 	int const missing = first_missing(f);
 	struct test_pkt p = test_conn_pkt(&f->c, TEST_ST_STATE, f->c.peer_seq);
-	p.ack_nr = (uint16)(f->first + missing - 1);
+	p.ack_nr = (uint16_t)(f->first + missing - 1);
 	for (int i = missing + 1; i < FLIGHT; i++)
-		if (f->held[i]) p.sack |= test_sack_bit(p.ack_nr, (uint16)(f->first + i));
+		if (f->held[i]) p.sack |= test_sack_bit(p.ack_nr, (uint16_t)(f->first + i));
 	p.sack_len = p.sack != 0 ? 4 : 0;
 	// test_pkt() sets the peer's clock 1 ms ahead
-	p.reply_micro = (uint32)((test_now_ms + 1 - echo_ms) * 1000);
+	p.reply_micro = (uint32_t)((test_now_ms + 1 - echo_ms) * 1000);
 	size_t const before = test_sent_count;
 	test_receive_pkt(f->c.ctx, f->c.peer, &p);
 	return test_sent_count - before;
@@ -93,7 +93,7 @@ static size_t check_recovery(struct flight *f, size_t next)
 		test_now_ms += RTT_MS;
 		utp_check_timeouts(f->c.ctx);
 		for (size_t const end = test_sent_count; next < end; next++) {
-			uint16 const i = (uint16)(test_seq_of(test_sent_nth(next)->head) - f->first);
+			uint16_t const i = (uint16_t)(test_seq_of(test_sent_nth(next)->head) - f->first);
 			if (i < FLIGHT) f->held[i] = 1;
 			size_t const sent = receive_ack(f, test_now_ms - RTT_MS);
 			if (sent > most) most = sent;
@@ -176,7 +176,7 @@ static void check_small_peer_window(int fin)
 	struct flight f = send_flight();
 	if (fin) {
 		struct test_pkt p = test_conn_pkt(&f.c, TEST_ST_FIN, f.c.peer_seq++);
-		p.ack_nr = (uint16)(f.first - 1);
+		p.ack_nr = (uint16_t)(f.first - 1);
 		test_receive_pkt(f.c.ctx, f.c.peer, &p);
 	}
 	test_peer_window = DATA_SIZE - 1;
@@ -216,7 +216,7 @@ static void check_undo(void)
 	test_expect(test_max_window >= window, "the undo restores the window: %ld, %ld before",
 		test_max_window, window);
 	test_expect(sent == MAX_RESENDS_PER_SACK
-		&& test_seq_of(test_sent_nth(before)->head) == (uint16)(f.first + MAX_RESENDS_PER_SACK),
+		&& test_seq_of(test_sent_nth(before)->head) == (uint16_t)(f.first + MAX_RESENDS_PER_SACK),
 		"after the undo, a selective ACK resends the next lost packets (%zu)", sent);
 	utp_destroy(f.c.ctx);
 }

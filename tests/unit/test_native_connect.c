@@ -4,7 +4,7 @@
 
 static unsigned syns;
 
-static uint64 on_send(utp_callback_arguments *a)
+static uint64_t on_send(utp_callback_arguments *a)
 {
 	enum { ST_SYN = 4, HEADER = 20 };
 	const struct test_peer *peer = utp_context_get_userdata(a->context);
@@ -35,7 +35,7 @@ int main(void)
 	// output and before making native contexts.
 	utp_destroy(test_context(0));
 
-#ifdef WIN32
+#ifdef _WIN32
 	WSADATA winsock;
 	int const startup = WSAStartup(MAKEWORD(2, 2), &winsock);
 	test_expect(startup == 0, "initialize Winsock (%d)", startup);
@@ -46,7 +46,7 @@ int main(void)
 	check_native_connect(&test_ipv4);
 	check_native_connect(&test_ipv6);
 
-#ifdef WIN32
+#ifdef _WIN32
 	test_expect(WSACleanup() == 0, "release Winsock");
 #endif
 	return test_result();

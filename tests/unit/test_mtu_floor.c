@@ -6,7 +6,7 @@
  */
 #include "utp_test.h"
 
-static void check(const struct test_peer *peer, uint64 udp_mtu, int floor)
+static void check(const struct test_peer *peer, uint64_t udp_mtu, int floor)
 {
 	utp_context *ctx = test_context(udp_mtu);
 	test_connect(ctx, peer);

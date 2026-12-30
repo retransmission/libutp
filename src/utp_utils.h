@@ -23,6 +23,8 @@
 #ifndef __UTP_UTILS_H__
 #define __UTP_UTILS_H__
 
+#include "utp.h"
+
 #define IPV4_HEADER_SIZE 20
 #define IPV6_HEADER_SIZE 40
 #define UDP_HEADER_SIZE 8
@@ -41,10 +43,10 @@
 
 // The IP and UDP headers of a datagram, IPv6 or IPv4: an IP MTU less this is a
 // UDP payload size
-static inline uint32 udp_ip_overhead(bool ipv6) { return ipv6 ? UDP_IPV6_OVERHEAD : UDP_IPV4_OVERHEAD; }
+static inline uint32_t udp_ip_overhead(bool ipv6) { return ipv6 ? UDP_IPV6_OVERHEAD : UDP_IPV4_OVERHEAD; }
 
-uint64 utp_default_get_udp_mtu(utp_callback_arguments *args);
-uint64 utp_default_get_udp_overhead(utp_callback_arguments *args);
-uint64 utp_default_get_random(utp_callback_arguments *args);
+uint64_t utp_default_get_udp_mtu(utp_callback_arguments *args);
+uint64_t utp_default_get_udp_overhead(utp_callback_arguments *args);
+uint64_t utp_default_get_random(utp_callback_arguments *args);
 
 #endif //__UTP_UTILS_H__

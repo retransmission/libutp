@@ -16,13 +16,13 @@ static void check_stats(const struct test_peer *peer, int floor)
 	}
 	test_expect(st->nxmit >= 1 && st->nrecv >= 1, "stats %s: the SYN sent and the SYN-ACK received (%u, %u)",
 		peer->name, st->nxmit, st->nrecv);
-	test_expect(st->mtu_guess == (uint32)floor && st->mtu_ceiling == 1452 && st->mtu_probes == 0,
+	test_expect(st->mtu_guess == (uint32_t)floor && st->mtu_ceiling == 1452 && st->mtu_probes == 0,
 		"stats %s: floor %u, ceiling %u, %u probes at connect (want %d, 1452, 0)", peer->name, st->mtu_guess,
 		st->mtu_ceiling, st->mtu_probes, floor);
 
 	// the first probe, then three packets after it selectively acked: its
 	// resend counts it lost
-	uint16 const probe = test_write_until_probe(&c, sizeof test_data, 1);
+	uint16_t const probe = test_write_until_probe(&c, sizeof test_data, 1);
 	st = utp_get_stats(c.s);
 	test_expect(st->mtu_probes == 1 && st->mtu_probes_lost == 0, "stats %s: 1 probe out, none lost (%u, %u)",
 		peer->name, st->mtu_probes, st->mtu_probes_lost);
@@ -35,7 +35,7 @@ static void check_stats(const struct test_peer *peer, int floor)
 	test_now_ms += 10;
 	test_conn_ack(&c, test_seq_of(test_sent));
 	(void)test_write_until_probe(&c, sizeof test_data, 1);
-	uint16 const next_hop = (uint16)test_dontfrag_len;
+	uint16_t const next_hop = (uint16_t)test_dontfrag_len;
 	test_expect(utp_process_icmp_fragmentation(c.ctx, test_dontfrag, test_dontfrag_len,
 		(const struct sockaddr *)&peer->ss, peer->len, next_hop) == 1, "stats %s: the ICMP report is taken", peer->name);
 	st = utp_get_stats(c.s);
@@ -48,7 +48,7 @@ static void check_stats(const struct test_peer *peer, int floor)
 
 // An ICMP report quoting the probe counts it lost once, also with an invalid
 // next hop, or with one the probe fits.
-static void check_reported_once(const struct test_peer *peer, uint16 next_hop)
+static void check_reported_once(const struct test_peer *peer, uint16_t next_hop)
 {
 	struct test_conn c = test_connected(peer, 1452, 0, 1000);
 	(void)test_write_until_probe(&c, sizeof test_data, 1);

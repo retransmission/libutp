@@ -9,13 +9,13 @@ enum { ID = 0x2000, SEQ = 1000, LEN = 100, BIG = 60000, FIT = 1023 * 1452 / BIG 
 static size_t overhead; // of the last packet received
 static int reads;
 
-static uint64 on_overhead(utp_callback_arguments *a)
+static uint64_t on_overhead(utp_callback_arguments *a)
 {
 	if (!a->send) overhead = a->len;
 	return 0;
 }
 
-static uint64 on_read(utp_callback_arguments *a)
+static uint64_t on_read(utp_callback_arguments *a)
 {
 	(void)a;
 	reads++;
@@ -75,7 +75,7 @@ static void check_refused_overhead(const struct test_peer *peer)
 	struct test_conn c = accept_counted(peer);
 	test_send_seq(&c, SEQ + 2, BIG);
 	size_t const held = overhead;
-	for (int seq = SEQ + 3; seq <= SEQ + 2 + FIT; seq++) test_send_seq(&c, (uint16)seq, BIG);
+	for (int seq = SEQ + 3; seq <= SEQ + 2 + FIT; seq++) test_send_seq(&c, (uint16_t)seq, BIG);
 	test_expect(overhead == held + BIG, "hold %s: overhead %zu held, %zu past the cap", peer->name,
 		held, overhead);
 	utp_destroy(c.ctx);

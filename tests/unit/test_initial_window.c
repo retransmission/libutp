@@ -9,7 +9,7 @@ enum { SYN_SEQ = 0x2001, PEER_SEQ = 200, CONN_ID = 0x3000, RTT_MS = 20 };
 // Offer the connection more than its window holds: `want` packets of `udp_len` bytes go out.
 static void expect_flight(struct test_conn *c, size_t want, size_t udp_len, const char *what)
 {
-	uint16 first;
+	uint16_t first;
 	size_t const n = test_conn_fill(c, &first);
 	test_expect(n == want && test_type_of(test_sent) == TEST_ST_DATA && test_sent_len == udp_len,
 		"%s %s: first flight of %zu packets, the last of %zu bytes (want %zu of %zu)",

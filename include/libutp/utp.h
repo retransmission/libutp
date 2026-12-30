@@ -23,12 +23,29 @@
 #ifndef __UTP_H__
 #define __UTP_H__
 
+#include <stddef.h>
+#include <stdint.h>
+
+#ifdef _WIN32
+	#ifndef WIN32_LEAN_AND_MEAN
+		#define WIN32_LEAN_AND_MEAN
+	#endif
+	#include <winsock2.h>
+	#include <ws2tcpip.h>
+#else
+	#include <sys/socket.h>
+#endif
+
+#ifdef _MSC_VER
+	#include <basetsd.h>
+	typedef SSIZE_T ssize_t;
+#else
+	#include <sys/types.h>
+#endif
+
 #ifdef __cplusplus
 extern "C" {
 #endif
-
-#include <stdarg.h>
-#include "utp_types.h"
 
 // Marks the public API, which is all that a Windows DLL of libutp exports. CMake defines
 // libutp_EXPORTS while it builds the DLL, and UTP_DLL for the code that links to it.
@@ -164,6 +181,9 @@ enum {
 	UTP_RCVBUF,	// the receive window to advertise, less the bytes the application has not read;
 			// a window smaller than the peer's packets can stop the peer from sending for good
 	UTP_TARGET_DELAY,	// the queueing delay LEDBAT aims at, in us, at least 1; setting less returns -1
+				// Limit: a route change that adds more than this to outbound one-way delay
+				// holds the window to at most two packets for about 13 minutes of traffic
+				// (longer while idle, since base delay ages only on incoming samples).
 	UTP_ICMP_SOFT,		// socket only: while connecting, utp_process_icmp() takes no ICMP error as the end of the connection
 	UTP_WRITE_REF,	// socket only: 1 before the first stream byte makes the socket write by reference; see utp_write_ref()
 	UTP_NODELAY,	// socket only: 1 sends the end of a write, and utp_close()'s FIN, at once;
@@ -180,9 +200,9 @@ typedef struct {
 	// UTP_SENDTO: NULL, except on a UTP_UDP_BY_REFERENCE send
 	utp_socket *socket;
 	size_t len;
-	uint32 flags;
+	uint32_t flags;
 	int callback_type;
-	const byte *buf;
+	const uint8_t *buf;
 
 	union {
 		const struct sockaddr *address;
@@ -198,48 +218,48 @@ typedef struct {
 	};
 
 	// UTP_SENDTO with UTP_UDP_BY_REFERENCE: the payload's stream offset and length; 0 for other sends
-	uint64 ref_offset;
+	uint64_t ref_offset;
 	size_t ref_len;
 } utp_callback_arguments;
 
-typedef uint64 utp_callback_t(utp_callback_arguments *);
+typedef uint64_t utp_callback_t(utp_callback_arguments *);
 
 // Returned by utp_get_context_stats()
 typedef struct {
-	uint32 _nraw_recv[5];	// total packets recieved less than 300/600/1200/MTU bytes fpr all connections (context-wide)
-	uint32 _nraw_send[5];	// total packets sent     less than 300/600/1200/MTU bytes for all connections (context-wide)
+	uint32_t _nraw_recv[5];	// total packets recieved less than 300/600/1200/MTU bytes fpr all connections (context-wide)
+	uint32_t _nraw_send[5];	// total packets sent     less than 300/600/1200/MTU bytes for all connections (context-wide)
 } utp_context_stats;
 
 // Returned by utp_get_stats(). New fields are added at the end only.
 typedef struct {
-	uint64 nbytes_recv;	// total bytes received
-	uint64 nbytes_xmit;	// total bytes transmitted
-	uint32 rexmit;		// packets resent, for any reason
-	uint32 fastrexmit;	// always 0: rexmit counts every resend
-	uint32 nxmit;		// transmit counter
-	uint32 nrecv;		// receive counter (total)
-	uint32 nduprecv;	// copies of a packet already received
-	uint32 mtu_guess;	// the MTU search's floor: the largest UDP payload known to get through,
+	uint64_t nbytes_recv;	// total bytes received
+	uint64_t nbytes_xmit;	// total bytes transmitted
+	uint32_t rexmit;		// packets resent, for any reason
+	uint32_t fastrexmit;	// always 0: rexmit counts every resend
+	uint32_t nxmit;		// transmit counter
+	uint32_t nrecv;		// receive counter (total)
+	uint32_t nduprecv;	// copies of a packet already received
+	uint32_t mtu_guess;	// the MTU search's floor: the largest UDP payload known to get through,
 				// and the size of every packet but a probe
-	uint32 mtu_ceiling;	// the MTU search's ceiling: the largest UDP payload it may probe
-	uint32 mtu_probes;	// MTU probes sent
-	uint32 mtu_probes_lost;	// MTU probes lost: a timeout, duplicate ACKs or a resend found them missing,
+	uint32_t mtu_ceiling;	// the MTU search's ceiling: the largest UDP payload it may probe
+	uint32_t mtu_probes;	// MTU probes sent
+	uint32_t mtu_probes_lost;	// MTU probes lost: a timeout, duplicate ACKs or a resend found them missing,
 				// or an ICMP report quoted them
-	uint32 icmp_too_big;	// ICMP "fragmentation needed" or "packet too big" reports for this
+	uint32_t icmp_too_big;	// ICMP "fragmentation needed" or "packet too big" reports for this
 				// connection: each one passed to utp_process_icmp_fragmentation(), and each
 				// one about a packet in flight passed to utp_process_icmp()
 	// Where the time went since the first utp_write(), in ms, up to the
 	// clock libutp read last:
-	uint32 cwnd_limited_ms;	// data waited for the send window: the congestion window,
+	uint32_t cwnd_limited_ms;	// data waited for the send window: the congestion window,
 				// UTP_SNDBUF or the most packets libutp keeps in flight
-	uint32 rwnd_limited_ms;	// data waited for the receive window the peer advertised
-	uint32 app_limited_ms;	// the window had room: the app had nothing more to send, or nothing
-	uint32 loss_cuts;	// congestion window cuts for a loss, one per window of lost packets. A cut
+	uint32_t rwnd_limited_ms;	// data waited for the receive window the peer advertised
+	uint32_t app_limited_ms;	// the window had room: the app had nothing more to send, or nothing
+	uint32_t loss_cuts;	// congestion window cuts for a loss, one per window of lost packets. A cut
 				// halves the window, but does not take it below half of the window that
 				// the lost packet went out under, nor below two packets. A timeout cuts
 				// to one.
-	uint64 loss_cut_bytes;	// bytes those cuts took off the congestion window
-	uint64 delay_cut_bytes;	// bytes the delay control (LEDBAT) took off it, with the queuing delay
+	uint64_t loss_cut_bytes;	// bytes those cuts took off the congestion window
+	uint64_t delay_cut_bytes;	// bytes the delay control (LEDBAT) took off it, with the queuing delay
 				// over UTP_TARGET_DELAY
 } utp_socket_stats;
 
@@ -259,16 +279,16 @@ enum {
 // An ICMP or ICMPv6 error report on the UDP socket, as the host reads it
 // (on Linux, from the socket's error queue), for utp_process_icmp()
 typedef struct {
-	const byte *buffer;			// our packet's UDP payload, as the report quotes it
+	const uint8_t *buffer;		// our packet's UDP payload, as the report quotes it
 	size_t len;
 	const struct sockaddr *to;	// our packet's destination; link-local IPv6 with its scope ID
 	socklen_t tolen;
 	const struct sockaddr *offender;	// the report's sender (Linux: SO_EE_OFFENDER); NULL or
 									// an address not AF_INET or AF_INET6 if unknown
 	socklen_t offenderlen;
-	uint32 flags;				// UTP_ICMP_*
-	uint8 type, code;
-	uint32 next_hop_mtu;		// "too big": the next-hop MTU, an IP size; 32 bits, as ICMPv6 has it
+	uint32_t flags;				// UTP_ICMP_*
+	uint8_t type, code;
+	uint32_t next_hop_mtu;		// "too big": the next-hop MTU, an IP size; 32 bits, as ICMPv6 has it
 } utp_icmp_report;
 
 // Public Functions
@@ -289,14 +309,14 @@ UTP_API	void			utp_set_callback				(utp_context *ctx, int callback_name, utp_cal
 // own (FreeBSD SO_SETFIB, OpenBSD SO_RTABLE), and waits for the routing
 // reply on the caller's thread. A pledged OpenBSD process cannot use it:
 // pledge() allows neither socket(AF_ROUTE) nor SIOCGIFMTU.
-UTP_API	uint64			utp_route_udp_mtu				(utp_callback_arguments *args);
+UTP_API	uint64_t		utp_route_udp_mtu				(utp_callback_arguments *args);
 UTP_API	void*			utp_context_set_userdata		(utp_context *ctx, void *userdata);
 UTP_API	void*			utp_context_get_userdata		(utp_context *ctx);
 UTP_API	int				utp_context_set_option			(utp_context *ctx, int opt, int val);
 UTP_API	int				utp_context_get_option			(utp_context *ctx, int opt);
 // libutp can read buf and the address at to after a callback returns.
 // A callback must not change or reuse either buffer until the call returns.
-UTP_API	int				utp_process_udp					(utp_context *ctx, const byte *buf, size_t len, const struct sockaddr *to, socklen_t tolen);
+UTP_API	int				utp_process_udp					(utp_context *ctx, const uint8_t *buf, size_t len, const struct sockaddr *to, socklen_t tolen);
 // Like utp_process_udp(), for a packet that arrived at received_us, such as from a kernel receive
 // timestamp, in the clock of the UTP_GET_MICROSECONDS callback. The default is C++'s
 // std::chrono::steady_clock in microseconds since its epoch: in C, clock_gettime() with
@@ -305,13 +325,13 @@ UTP_API	int				utp_process_udp					(utp_context *ctx, const byte *buf, size_t le
 // meanwhile, uses the current time. A clock behind received_us, such as a time held from before
 // the packet arrived, is raised to it, so no ACK is stamped before the packet it answers arrived.
 // received_us 0 means the arrival time is unknown, as with utp_process_udp().
-UTP_API	int				utp_process_udp_received		(utp_context *ctx, const byte *buf, size_t len, const struct sockaddr *to, socklen_t tolen, uint64 received_us);
+UTP_API	int				utp_process_udp_received		(utp_context *ctx, const uint8_t *buf, size_t len, const struct sockaddr *to, socklen_t tolen, uint64_t received_us);
 // Deprecated: utp_process_icmp() takes every ICMP and ICMPv6 report, and
 // decides itself what each one means
-UTP_API	int				utp_process_icmp_error			(utp_context *ctx, const byte *buffer, size_t len, const struct sockaddr *to, socklen_t tolen);
+UTP_API	int				utp_process_icmp_error			(utp_context *ctx, const uint8_t *buffer, size_t len, const struct sockaddr *to, socklen_t tolen);
 // Deprecated, as utp_process_icmp_error().
 // next_hop_mtu: the MTU an ICMP "fragmentation needed" or ICMPv6 "packet too big" reports, an IP size
-UTP_API	int				utp_process_icmp_fragmentation	(utp_context *ctx, const byte *buffer, size_t len, const struct sockaddr *to, socklen_t tolen, uint16 next_hop_mtu);
+UTP_API	int				utp_process_icmp_fragmentation	(utp_context *ctx, const uint8_t *buffer, size_t len, const struct sockaddr *to, socklen_t tolen, uint16_t next_hop_mtu);
 UTP_API	int				utp_process_icmp				(utp_context *ctx, const utp_icmp_report *report);
 // Not from a callback: it frees closed sockets, which libutp may still use after the callback
 // returns.
@@ -323,7 +343,7 @@ UTP_API	void			utp_issue_deferred_acks			(utp_context *ctx);
 // UTP_GET_MICROSECONDS callbacks; utp_process_udp_received() names the default. A time earlier than
 // one libutp already used is raised to it. Returns 1, or 0 and changes nothing if a time is
 // already held, so only the caller that got 1 calls utp_context_clear_time().
-UTP_API	int				utp_context_set_time			(utp_context *ctx, uint64 now_ms, uint64 now_us);
+UTP_API	int				utp_context_set_time			(utp_context *ctx, uint64_t now_ms, uint64_t now_us);
 // Reads the context's clocks and holds them like utp_context_set_time(). A custom clock must accept
 // a NULL socket here.
 UTP_API	int				utp_context_hold_time			(utp_context *ctx);
@@ -380,7 +400,7 @@ UTP_API	ssize_t			utp_writev						(utp_socket *s, struct utp_iovec *iovec, size_
 UTP_API	ssize_t			utp_write_ref					(utp_socket *s, size_t count);
 // The stream offset below which the peer has ACKed every byte. It moves only while libutp
 // processes incoming packets (utp_process_udp()), and no callback reports it.
-UTP_API	uint64			utp_write_ref_acked				(utp_socket *s);
+UTP_API	uint64_t		utp_write_ref_acked				(utp_socket *s);
 // Hands libutp a copy of the stream from utp_write_ref_acked() to its end, as the iovecs in order,
 // so that no packet refers to the caller's bytes any more. libutp may move packet buffers, so a
 // caller that queues UTP_SENDTO pointers sends that queue first. Returns 0, or -1 if the iovecs do
@@ -392,10 +412,10 @@ UTP_API	int				utp_write_ref_copy				(utp_socket *s, const struct utp_iovec *iov
 // value than the one given means that the address was cut.
 UTP_API	int				utp_getpeername					(utp_socket *s, struct sockaddr *addr, socklen_t *addrlen);
 UTP_API	void			utp_read_drained				(utp_socket *s);
-UTP_API	int				utp_get_delays					(utp_socket *s, uint32 *ours, uint32 *theirs, uint32 *age);
+UTP_API	int				utp_get_delays					(utp_socket *s, uint32_t *ours, uint32_t *theirs, uint32_t *age);
 // The smoothed round trip time in microseconds, from ACKs of packets sent
 // once, in *rtt_us. Returns -1 before the first such ACK.
-UTP_API	int				utp_get_rtt						(utp_socket *s, uint32 *rtt_us);
+UTP_API	int				utp_get_rtt						(utp_socket *s, uint32_t *rtt_us);
 UTP_API	utp_socket_stats* utp_get_stats					(utp_socket *s);
 UTP_API	utp_context*	utp_get_context					(utp_socket *s);
 // A socket from utp_create_socket() that was not given to utp_connect() is freed at once:

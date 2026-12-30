@@ -9,19 +9,19 @@
 
 enum { HEADER = 20, STREAM = 1 << 20 };
 
-static byte stream[STREAM]; // the caller's bytes, by stream offset
-static byte received[STREAM]; // the payload of each first transmission, by stream offset
+static uint8_t stream[STREAM]; // the caller's bytes, by stream offset
+static uint8_t received[STREAM]; // the payload of each first transmission, by stream offset
 
 static struct sent_packet {
 	unsigned transmissions;
-	uint64 offset;
+	uint64_t offset;
 	size_t len;
 	int by_ref;
 } sent[65536];
 
-static uint16 last_seq;
-static uint64 next_offset; // the stream offset after the newest data packet
-static uint64 written; // stream bytes written: libutp may hold some unsent
+static uint16_t last_seq;
+static uint64_t next_offset; // the stream offset after the newest data packet
+static uint64_t written; // stream bytes written: libutp may hold some unsent
 static int tiled; // first transmissions cover the stream with no gap or overlap
 static int resend_same; // resends repeat the first transmission's range
 static int flags_ok; // by-reference packets carry both flags and a header-only buf
@@ -31,18 +31,18 @@ static int copied_after; // data packets sent by copy after utp_write_ref_copy()
 static int ref_after; // data packets sent by reference after utp_write_ref_copy()
 static int after_copy;
 
-static byte pattern(uint64 offset) { return (byte)(offset * 131 + (offset >> 13)); }
+static uint8_t pattern(uint64_t offset) { return (uint8_t)(offset * 131 + (offset >> 13)); }
 
 static void on_send(utp_callback_arguments *a)
 {
 	int const data_seq = test_data_seq(a);
 	if (data_seq < 0) return;
-	uint16 const seq = (uint16)data_seq;
+	uint16_t const seq = (uint16_t)data_seq;
 	struct sent_packet *p = &sent[seq];
 	int const by_ref = (a->flags & UTP_UDP_BY_REFERENCE) != 0;
-	uint64 offset;
+	uint64_t offset;
 	size_t len;
-	const byte *payload;
+	const uint8_t *payload;
 	// an MTU probe carries padding in an extension, in a copy that is not kept
 	size_t const header = a->buf[1] != 0 ? test_data_offset(a->buf, a->len) : HEADER;
 	int const probe = (a->flags & UTP_UDP_DONTFRAG) != 0;
@@ -86,7 +86,7 @@ static utp_socket *sock;
 static struct test_conn conn;
 
 // A connected socket that writes by reference, or by copying. `udp_mtu`: as test_context()'s.
-static void open_socket(int by_ref, uint64 udp_mtu)
+static void open_socket(int by_ref, uint64_t udp_mtu)
 {
 	conn = test_connected(&test_ipv4, udp_mtu, 0, 1000);
 	ctx = conn.ctx;
@@ -131,12 +131,12 @@ static void drain(void)
 }
 
 // utp_write_ref_acked() read from UTP_LOG, also while libutp handles an ACK.
-static uint64 acked_in_log;
+static uint64_t acked_in_log;
 static int acked_in_log_ok;
 static void on_log(utp_callback_arguments *a)
 {
 	(void)a;
-	uint64 const acked = utp_write_ref_acked(sock);
+	uint64_t const acked = utp_write_ref_acked(sock);
 	if (acked < acked_in_log) acked_in_log_ok = 0;
 	acked_in_log = acked;
 }
@@ -167,8 +167,8 @@ static void check_acked_moves_on_ack_only(void)
 	open_connection();
 	(void)write_ref(64 * 1024); // grow the window a little
 	drain();
-	uint64 const before = utp_write_ref_acked(sock);
-	uint16 const first = (uint16)(last_seq + 1);
+	uint64_t const before = utp_write_ref_acked(sock);
+	uint16_t const first = (uint16_t)(last_seq + 1);
 	ssize_t const w = utp_write_ref(sock, 16 * 1024);
 	test_expect(w > 0, "acked: write accepted (%zd)", w);
 	test_expect(utp_write_ref_acked(sock) == before, "acked: unchanged by sending (%llu)",
@@ -188,20 +188,21 @@ static void check_resends(void)
 	drain();
 
 	// selective ACK of everything after `lost`: libutp resends `lost`
-	uint16 const lost = (uint16)(last_seq + 1);
+	uint16_t const lost = (uint16_t)(last_seq + 1);
 	(void)utp_write_ref(sock, 16 * 1024);
 	unsigned const before = sent[lost].transmissions;
-	uint32 sack = 0;
-	for (uint16 seq = (uint16)(lost + 1); seq != (uint16)(last_seq + 1) && seq - lost < 24; seq++) {
-		sack |= test_sack_bit((uint16)(lost - 1), seq);
+	uint32_t sack = 0;
+	for (uint16_t seq = (uint16_t)(lost + 1);
+		seq != (uint16_t)(last_seq + 1) && seq - lost < 24; seq++) {
+		sack |= test_sack_bit((uint16_t)(lost - 1), seq);
 	}
 	test_now_ms += 10;
-	test_conn_sack(&conn, (uint16)(lost - 1), sack);
+	test_conn_sack(&conn, (uint16_t)(lost - 1), sack);
 	test_expect(sent[lost].transmissions > before, "resend: the lost packet is sent again (%u)", sent[lost].transmissions);
 
 	// a timeout resends the oldest unacked packet: the first one written after a drain
 	drain();
-	uint16 const timed_out = (uint16)(last_seq + 1);
+	uint16_t const timed_out = (uint16_t)(last_seq + 1);
 	(void)utp_write_ref(sock, 4 * 1024);
 	unsigned const before_timeout = sent[timed_out].transmissions;
 	test_now_ms += 5000;
@@ -249,7 +250,7 @@ static void check_write_modes(void)
 	test_expect(utp_setsockopt(sock, UTP_WRITE_REF, 0) == -1, "modes: the mode stays once written");
 
 	// after utp_write_ref_copy(), libutp holds every unacked byte and the socket copies
-	uint64 const acked = utp_write_ref_acked(sock);
+	uint64_t const acked = utp_write_ref_acked(sock);
 	struct utp_iovec rest = { stream + acked, (size_t)(N - acked) };
 	test_expect(utp_write_ref_copy(sock, &rest, 1) == 0, "modes: utp_write_ref_copy() takes the rest");
 	test_expect(utp_getsockopt(sock, UTP_WRITE_REF) == 0, "modes: the socket copies after utp_write_ref_copy()");
@@ -268,14 +269,14 @@ static void check_copy_before_close(void)
 	drain();
 	ssize_t const w = utp_write_ref(sock, 32 * 1024);
 	if (w > 0) written += (size_t)w;
-	uint64 const acked = utp_write_ref_acked(sock);
+	uint64_t const acked = utp_write_ref_acked(sock);
 	size_t const unacked = (size_t)(written - acked);
 	test_expect(unacked > 0, "copy: some bytes unacked (%zu)", unacked);
 
 	// the stream after the ACK point, in two pieces
 	struct utp_iovec bad = { stream + acked, unacked - 1 };
 	test_expect(utp_write_ref_copy(sock, &bad, 1) == -1, "copy: a wrong length is refused");
-	byte held[64 * 1024];
+	uint8_t held[64 * 1024];
 	memcpy(held, stream + acked, unacked);
 	struct utp_iovec iov[2] = { { held, 100 }, { held + 100, unacked - 100 } };
 	test_expect(utp_write_ref_copy(sock, iov, 2) == 0, "copy: the right length is taken");
@@ -329,7 +330,7 @@ static void check_copy_of_probe(void)
 	test_expect(test_dontfrag_count == probes + 1 && test_last_mtu("PROBE").current == 16384,
 		"copy of probe: the probe after the reset is in flight (%d)", test_last_mtu("PROBE").current);
 
-	uint64 const acked = utp_write_ref_acked(sock);
+	uint64_t const acked = utp_write_ref_acked(sock);
 	struct utp_iovec iov = { stream + acked, (size_t)(written - acked) };
 	test_expect(utp_write_ref_copy(sock, &iov, 1) == 0, "copy of probe: the unacked bytes are taken");
 	ack_all();

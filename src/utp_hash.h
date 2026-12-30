@@ -23,8 +23,9 @@
 #ifndef __UTP_HASH_H__
 #define __UTP_HASH_H__
 
-#include "utp_types.h"
+#include <stddef.h>
+#include <stdint.h>
 
-uint utp_hash_mem(const void *keyp, size_t keysize);
+uint32_t utp_hash_mem(const void *keyp, size_t keysize);
 
 #endif //__UTP_HASH_H__

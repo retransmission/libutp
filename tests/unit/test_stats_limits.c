@@ -8,7 +8,7 @@
 enum { MTU = 576, SYN_SEQ = 0x1001 };
 
 struct limits {
-	uint32 cwnd, rwnd, app;
+	uint32_t cwnd, rwnd, app;
 };
 
 // The *_limited_ms stats now, up to the clock at test_now_ms.
@@ -29,8 +29,8 @@ static struct limits after_100ms(struct test_conn *c, struct limits before)
 	return d;
 }
 
-static void expect(const struct test_peer *peer, const char *what, struct limits d, uint32 cwnd, uint32 rwnd,
-	uint32 app)
+static void expect(const struct test_peer *peer, const char *what, struct limits d, uint32_t cwnd, uint32_t rwnd,
+	uint32_t app)
 {
 	test_expect(d.cwnd == cwnd && d.rwnd == rwnd && d.app == app,
 		"%s %s: %u ms by cwnd, %u by peer window, %u by app (want %u, %u, %u)", what, peer->name, d.cwnd,
@@ -45,9 +45,9 @@ static void check_limits(const struct test_peer *peer)
 	expect(peer, "before a write", after_100ms(&c, zero), 0, 0, 0);
 
 	// Data waits for the congestion window.
-	uint16 first;
+	uint16_t first;
 	(void)test_conn_fill(&c, &first);
-	uint16 const last = test_seq_of(test_sent);
+	uint16_t const last = test_seq_of(test_sent);
 	expect(peer, "window full", after_100ms(&c, limits_now(&c)), 100, 0, 0);
 
 	// All acked, and the app has nothing more.
@@ -69,7 +69,27 @@ static void check_limits(const struct test_peer *peer)
 	utp_destroy(c.ctx);
 }
 
+// The peer's window has room for the write, but not for the packet that Nagle holds as well.
+static void check_held_packet(const struct test_peer *peer)
+{
+	struct test_conn c = test_connected(peer, MTU, 0, SYN_SEQ);
+	test_expect(utp_write(c.s, test_data, 300) == 300 && utp_write(c.s, test_data, 100) == 100,
+		"held packet %s: 300 bytes in flight, 100 held", peer->name);
+	test_peer_window = 500;
+	test_conn_ack(&c, c.peer_ack);
+	struct limits const before = limits_now(&c);
+	test_expect(utp_write(c.s, test_data, 150) == 0, "held packet %s: 150 more wait", peer->name);
+	expect(peer, "held packet", after_100ms(&c, before), 0, 100, 0);
+	utp_destroy(c.ctx);
+}
+
+static void check_family(const struct test_peer *peer)
+{
+	check_limits(peer);
+	check_held_packet(peer);
+}
+
 int main(void)
 {
-	return test_each_family(check_limits);
+	return test_each_family(check_family);
 }

@@ -54,9 +54,9 @@
 #include <netinet/in.h>
 
 enum { MAXQ = 8192, MAXPKT = 9216, START_MS = 1000 };
-static uint64 DELAY_MS = 5; // one way, -r
+static uint64_t DELAY_MS = 5; // one way, -r
 
-static uint64 now_ms;
+static uint64_t now_ms;
 static FILE *pcap;
 static utp_context *ctx_a, *ctx_b;
 static struct sockaddr_storage addr_a, addr_b;
@@ -64,29 +64,29 @@ static socklen_t addr_len;
 static int ipv6;
 // utp_connect() draws the receive id, then seq_nr: A starts at seq 100, close enough
 // to fast_resend_seq_nr = 1 that SACK resends work without PR #15
-static uint32 random_a = 99, random_b = 20000;
+static uint32_t random_a = 99, random_b = 20000;
 static int data_a, drop_at, icmp, frag_drop, all_df, quiet;
 static size_t floor_pkts, data_pkts; // A's DATA packets, and those no bigger than 576 + 20
 static long udp_mtu = -1, udp_mtu2 = -1, path_mtu = 65535, path_mtu2 = -1;
-static uint64 udp_mtu_at, path_mtu_at, write2_at, end_ms = 5000;
+static uint64_t udp_mtu_at, path_mtu_at, write2_at, end_ms = 5000;
 static size_t total = 100000, total2, written;
-static byte payload[1 << 22];
+static uint8_t payload[1 << 22];
 static utp_socket *sock_a;
 static double loss_rate;
 static int loss_burst = 1, burst_left;
-static uint64 burst_ms; // a burst drops only packets sent within 1 ms of its first
+static uint64_t burst_ms; // a burst drops only packets sent within 1 ms of its first
 static long seed = 1;
-static uint64 write_every; // -W: repeat the -w write every this many ms
+static uint64_t write_every; // -W: repeat the -w write every this many ms
 static double ack_loss, icmp_loss; // -A, -I
-static uint64 jitter_ms; // -J
+static uint64_t jitter_ms; // -J
 static unsigned short ack_rng[3], icmp_rng[3], jitter_rng[3];
 static size_t writes2; // -w writes so far
 // DF DATA packets that reached B, MTU [ACK] lines, the first [DONE]
 static size_t probes_delivered, probe_acks;
 static long done_floor = -1, last_floor = -1;
-static uint64 done_ms;
+static uint64_t done_ms;
 
-struct pkt { uint64 due; int to_b; int icmp_mtu; size_t len; byte buf[MAXPKT]; };
+struct pkt { uint64_t due; int to_b; int icmp_mtu; size_t len; uint8_t buf[MAXPKT]; };
 static struct pkt queue[MAXQ];
 static int nq;
 
@@ -94,10 +94,10 @@ static double t(void) { return (double)(now_ms - START_MS) / 1000.0; }
 static int ip_overhead(void) { return ipv6 ? 48 : 28; }
 static long cur_path_mtu(void) { return path_mtu2 >= 0 && now_ms - START_MS >= path_mtu_at ? path_mtu2 : path_mtu; }
 
-static const byte *in_addr(const struct sockaddr_storage *s)
+static const uint8_t *in_addr(const struct sockaddr_storage *s)
 {
-	return ipv6 ? (const byte *)&((const struct sockaddr_in6 *)s)->sin6_addr
-		    : (const byte *)&((const struct sockaddr_in *)s)->sin_addr;
+	return ipv6 ? (const uint8_t *)&((const struct sockaddr_in6 *)s)->sin6_addr
+		    : (const uint8_t *)&((const struct sockaddr_in *)s)->sin_addr;
 }
 
 static void pcap_put(const void *buf, size_t len)
@@ -105,31 +105,31 @@ static void pcap_put(const void *buf, size_t len)
 	if (fwrite(buf, len, 1, pcap) != 1) { perror("pcap"); exit(1); }
 }
 
-static void pcap_write(int from_a, const byte *buf, size_t len)
+static void pcap_write(int from_a, const uint8_t *buf, size_t len)
 {
-	byte ip[48] = { 0 };
+	uint8_t ip[48] = { 0 };
 	size_t const iph = ipv6 ? 40 : 20, tot = iph + 8 + len;
-	byte *udp = ip + iph;
+	uint8_t *udp = ip + iph;
 	if (ipv6) {
 		ip[0] = 0x60;
-		ip[4] = (byte)((8 + len) >> 8); ip[5] = (byte)(8 + len);
+		ip[4] = (uint8_t)((8 + len) >> 8); ip[5] = (uint8_t)(8 + len);
 		ip[6] = 17; ip[7] = 64;
 		memcpy(ip + 8, in_addr(from_a ? &addr_a : &addr_b), 16);
 		memcpy(ip + 24, in_addr(from_a ? &addr_b : &addr_a), 16);
 	} else {
 		ip[0] = 0x45;
-		ip[2] = (byte)(tot >> 8); ip[3] = (byte)tot;
+		ip[2] = (uint8_t)(tot >> 8); ip[3] = (uint8_t)tot;
 		ip[8] = 64; ip[9] = 17;
 		memcpy(ip + 12, in_addr(from_a ? &addr_a : &addr_b), 4);
 		memcpy(ip + 16, in_addr(from_a ? &addr_b : &addr_a), 4);
-		uint32 sum = 0;
-		for (int i = 0; i < 20; i += 2) sum += (uint32)(ip[i] << 8 | ip[i + 1]);
+		uint32_t sum = 0;
+		for (int i = 0; i < 20; i += 2) sum += (uint32_t)(ip[i] << 8 | ip[i + 1]);
 		while (sum >> 16) sum = (sum & 0xffff) + (sum >> 16);
-		ip[10] = (byte)(~sum >> 8); ip[11] = (byte)~sum;
+		ip[10] = (uint8_t)(~sum >> 8); ip[11] = (uint8_t)~sum;
 	}
 	udp[0] = 0x1a; udp[1] = 0xe1; udp[2] = 0x1a; udp[3] = 0xe1; // 6881 -> 6881
-	udp[4] = (byte)((8 + len) >> 8); udp[5] = (byte)(8 + len);
-	uint32 rec[4] = { (uint32)(now_ms / 1000), (uint32)(now_ms % 1000 * 1000), (uint32)tot, (uint32)tot };
+	udp[4] = (uint8_t)((8 + len) >> 8); udp[5] = (uint8_t)(8 + len);
+	uint32_t rec[4] = { (uint32_t)(now_ms / 1000), (uint32_t)(now_ms % 1000 * 1000), (uint32_t)tot, (uint32_t)tot };
 	pcap_put(rec, sizeof rec);
 	pcap_put(ip, iph + 8);
 	pcap_put(buf, len);
@@ -141,7 +141,7 @@ static const char *type_name(int t)
 	return t < 5 ? names[t] : "?";
 }
 
-static void enqueue(int to_b, const byte *buf, size_t len, int icmp_mtu, uint64 delay)
+static void enqueue(int to_b, const uint8_t *buf, size_t len, int icmp_mtu, uint64_t delay)
 {
 	if (nq == MAXQ || len > MAXPKT) { (void)fprintf(stderr, "queue full or packet too big\n"); exit(1); }
 	struct pkt *p = &queue[nq++];
@@ -152,7 +152,7 @@ static void enqueue(int to_b, const byte *buf, size_t len, int icmp_mtu, uint64 
 	memcpy(p->buf, buf, len);
 }
 
-static uint64 on_sendto(utp_callback_arguments *a)
+static uint64_t on_sendto(utp_callback_arguments *a)
 {
 	int const from_a = a->context == ctx_a;
 	int const type = a->buf[0] >> 4;
@@ -203,7 +203,7 @@ static uint64 on_sendto(utp_callback_arguments *a)
 		from_a ? "A -> B" : "B -> A", type_name(type), (unsigned)(a->buf[16] << 8 | a->buf[17]),
 		ack_nr, a->len, ip_len, df ? " DF" : "   ", a->len - hdr, pad, sack, note);
 	if (!drop && from_a && type == 0 && df) probes_delivered++;
-	uint64 const delay = DELAY_MS + (jitter_ms ? (uint64)(erand48(jitter_rng) * (double)(jitter_ms + 1)) : 0);
+	uint64_t const delay = DELAY_MS + (jitter_ms ? (uint64_t)(erand48(jitter_rng) * (double)(jitter_ms + 1)) : 0);
 	if (!drop)
 		enqueue(from_a, a->buf, a->len, 0, delay);
 	else if (big && df && icmp && !(icmp_loss > 0 && erand48(icmp_rng) < icmp_loss))
@@ -211,7 +211,7 @@ static uint64 on_sendto(utp_callback_arguments *a)
 	return 0;
 }
 
-static uint64 on_log(utp_callback_arguments *a)
+static uint64_t on_log(utp_callback_arguments *a)
 {
 	if (a->context != ctx_a) return 0;
 	const char *m = strstr((const char *)a->buf, "MTU");
@@ -225,16 +225,16 @@ static uint64 on_log(utp_callback_arguments *a)
 	return 0;
 }
 
-static uint64 on_udp_mtu(utp_callback_arguments *a)
+static uint64_t on_udp_mtu(utp_callback_arguments *a)
 {
 	(void)a;
-	return (uint64)(udp_mtu2 >= 0 && now_ms - START_MS >= udp_mtu_at ? udp_mtu2 : udp_mtu);
+	return (uint64_t)(udp_mtu2 >= 0 && now_ms - START_MS >= udp_mtu_at ? udp_mtu2 : udp_mtu);
 }
 
-static uint64 on_ms(utp_callback_arguments *a) { (void)a; return now_ms; }
-static uint64 on_us(utp_callback_arguments *a) { (void)a; return now_ms * 1000; }
-static uint64 on_random(utp_callback_arguments *a) { return a->context == ctx_a ? random_a++ : random_b++; }
-static uint64 on_accept(utp_callback_arguments *a) { (void)a; return 0; }
+static uint64_t on_ms(utp_callback_arguments *a) { (void)a; return now_ms; }
+static uint64_t on_us(utp_callback_arguments *a) { (void)a; return now_ms * 1000; }
+static uint64_t on_random(utp_callback_arguments *a) { return a->context == ctx_a ? random_a++ : random_b++; }
+static uint64_t on_accept(utp_callback_arguments *a) { (void)a; return 0; }
 static void write_more(utp_socket *s)
 {
 	size_t const want = total + total2 * writes2;
@@ -244,20 +244,20 @@ static void write_more(utp_socket *s)
 		written += (size_t)n;
 	}
 }
-static uint64 on_connect(utp_callback_arguments *a) { write_more(a->socket); return 0; }
-static uint64 on_state(utp_callback_arguments *a)
+static uint64_t on_connect(utp_callback_arguments *a) { write_more(a->socket); return 0; }
+static uint64_t on_state(utp_callback_arguments *a)
 {
 	if (a->state == UTP_STATE_WRITABLE) write_more(a->socket);
 	return 0;
 }
-static uint64 on_error(utp_callback_arguments *a)
+static uint64_t on_error(utp_callback_arguments *a)
 {
 	printf("%8.3f  UTP_ON_ERROR %s  %s\n", t(), a->context == ctx_a ? "A" : "B",
 		a->error_code == UTP_ETIMEDOUT ? "UTP_ETIMEDOUT" : a->error_code == UTP_ECONNRESET ? "UTP_ECONNRESET" : "other");
 	return 0;
 }
 static size_t received;
-static uint64 on_read(utp_callback_arguments *a)
+static uint64_t on_read(utp_callback_arguments *a)
 {
 	if (a->context == ctx_b) {
 		received += a->len;
@@ -330,7 +330,7 @@ int main(int argc, char **argv)
 		}
 	}
 	if (optind + 1 != argc || total > sizeof payload || total2 > sizeof payload) return 2;
-	if (total2 == 0) write2_at = (uint64)-1;
+	if (total2 == 0) write2_at = (uint64_t)-1;
 	memset(payload, 0x5a, sizeof payload);
 	srand48(seed);
 	for (int i = 0; i < 3; i++) {
@@ -341,7 +341,7 @@ int main(int argc, char **argv)
 	}
 	pcap = fopen(argv[optind], "wb");
 	if (pcap == NULL) return 1;
-	uint32 const hdr[6] = { 0xa1b2c3d4, 0x00040002, 0, 0, 65535, 101 };
+	uint32_t const hdr[6] = { 0xa1b2c3d4, 0x00040002, 0, 0, 65535, 101 };
 	pcap_put(hdr, sizeof hdr);
 
 	set_addr(&addr_a, ipv6 ? (loopback ? "::1" : "fd00::1") : (loopback ? "127.0.0.1" : "10.0.0.1"));
@@ -372,7 +372,7 @@ int main(int argc, char **argv)
 			if (p.icmp_mtu) {
 				printf("%8.3f  ICMP    frag needed, next-hop MTU %d\n", t(), p.icmp_mtu);
 				utp_process_icmp_fragmentation(ctx_a, p.buf, p.len, (const struct sockaddr *)&addr_b, addr_len,
-					(uint16)p.icmp_mtu);
+					(uint16_t)p.icmp_mtu);
 				continue;
 			}
 			utp_context *to = p.to_b ? ctx_b : ctx_a;

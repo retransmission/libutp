@@ -11,7 +11,7 @@ static void check_rexmit(const struct test_peer *peer)
 {
 	struct test_conn c = test_connected(peer, MTU, 0, SYN_SEQ);
 	test_conn_grow(&c, 8);
-	uint16 first;
+	uint16_t first;
 	(void)test_conn_fill(&c, &first);
 	test_conn_sack_lost(&c, first);
 	utp_socket_stats const *st = utp_get_stats(c.s);
@@ -24,7 +24,7 @@ static void check_rexmit(const struct test_peer *peer)
 	utp_destroy(c.ctx);
 }
 
-static void receive_data(struct test_conn *c, uint16 seq)
+static void receive_data(struct test_conn *c, uint16_t seq)
 {
 	struct test_pkt p = test_conn_pkt(c, TEST_ST_DATA, seq);
 	p.data = test_data;

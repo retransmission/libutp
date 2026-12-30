@@ -66,14 +66,15 @@ endif()
 
 add_library(libutp ${LIBUTP_LIBRARY_TYPE}
     include/libutp/utp.h
-    include/libutp/utp_types.h
     src/utp_ack.cpp
+    src/utp_ack.h
     src/utp_api.cpp
     src/utp_callbacks.cpp
     src/utp_callbacks.h
     src/utp_ccontrol.cpp
     src/utp_clock.cpp
     src/utp_clock.h
+    src/utp_delay_hist.h
     src/utp_hash.cpp
     src/utp_hash.h
     src/utp_icmp.cpp
@@ -95,9 +96,7 @@ add_library(libutp ${LIBUTP_LIBRARY_TYPE}
     src/utp_write.cpp
     ${LIBUTP_ADD_SOURCES})
 
-if(NOT LIBUTP_STANDALONE_BUILD)
-    add_library(${PROJECT_NAME}::libutp ALIAS libutp)
-endif()
+add_library(${PROJECT_NAME}::libutp ALIAS libutp)
 
 set_target_properties(libutp
     PROPERTIES
@@ -112,9 +111,7 @@ target_compile_definitions(libutp
         $<$<BOOL:${WIN32}>:_CRT_RAND_S>
         $<$<BOOL:${WIN32}>:_WINSOCK_DEPRECATED_NO_WARNINGS>
     PUBLIC
-        $<$<BOOL:${LIBUTP_SHARED}>:UTP_DLL>
-        $<$<BOOL:${WIN32}>:WIN32>
-        $<$<NOT:$<BOOL:${WIN32}>>:POSIX>)
+        $<$<BOOL:${LIBUTP_SHARED}>:UTP_DLL>)
 
 target_include_directories(libutp
     PRIVATE
@@ -140,9 +137,7 @@ if(LIBUTP_BUILD_PROGRAMS AND NOT MSVC)
     add_executable(ucat
         ucat.c)
 
-    if(NOT LIBB64_STANDALONE_BUILD)
-        add_executable(${PROJECT_NAME}::ucat ALIAS ucat)
-    endif()
+    add_executable(${PROJECT_NAME}::ucat ALIAS ucat)
 
     target_compile_definitions(ucat
         PRIVATE

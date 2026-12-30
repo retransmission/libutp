@@ -33,6 +33,9 @@ char addrbuf[65];
 
 UTPSocket::~UTPSocket()
 {
+	if (state != CS_UNINITIALIZED)
+		state = CS_DESTROY;
+
 	if (ctx->last_utp_socket == this) {
 		ctx->last_utp_socket = NULL;
 	}
@@ -41,12 +44,10 @@ UTPSocket::~UTPSocket()
 	removeSocketFromAckList(this);
 
 	UTP_DEBUG_LOG(log, "Killing socket");
-	// UTP_LOG may have called utp_read_drained(this)
-	removeSocketFromAckList(this);
 
 	utp_call_on_state_change(ctx, this, UTP_STATE_DESTROYING);
-	// UTP_STATE_DESTROYING may have called utp_read_drained(this)
-	removeSocketFromAckList(this);
+	// state is CS_DESTROY or CS_UNINITIALIZED and this is detached, so no callback can enqueue it.
+	assert(!ack_scheduled());
 
 	// Free all memory occupied by the socket object.
 	drop_reorder_payload();
@@ -61,10 +62,10 @@ void utp_socket_delete(UTPSocket* sock) {
 
 void utp_initialize_socket(	utp_socket *conn,
 							PackedSockAddr const& psaddr,
-							uint16 conn_seed,
-							uint16 conn_id_recv,
-							uint16 conn_id_send,
-							uint16 seq_nr)
+							uint16_t conn_seed,
+							uint16_t conn_id_recv,
+							uint16_t conn_id_send,
+							uint16_t seq_nr)
 {
 	conn->conn_seed				= conn_seed;
 	conn->conn_id_recv			= conn_id_recv;
@@ -82,7 +83,7 @@ void utp_initialize_socket(	utp_socket *conn,
 	// Offset ahead of current_ms until update_delays() runs so utp_get_delays() wraps to a
 	// huge age (0x90000000) and utp_process_udp_received() can detect whether update_delays()
 	// ran during UTP_ON_ACCEPT.
-	static constexpr uint64 UNMEASURED_DELAY_OFFSET = 0x70000000;
+	static constexpr uint64_t UNMEASURED_DELAY_OFFSET = 0x70000000;
 	conn->last_measured_delay	= conn->ctx->current_ms + UNMEASURED_DELAY_OFFSET;
 	conn->average_sample_time	= conn->ctx->current_ms + 5000;
 
@@ -117,8 +118,7 @@ utp_socket*	utp_create_socket(utp_context *ctx)
 	conn->reorder_count			= 0;
 	conn->reorder_bytes			= 0;
 	conn->duplicate_ack			= 0;
-	// Not 0: utp_read_drained() takes that for a closed window, and sends an ACK at once.
-	conn->last_rcv_win			= ctx->opt_rcvbuf;
+	conn->last_rcv_win			= UTPSocket::RCV_WIN_UNADVERTISED;
 	conn->got_fin				= false;
 	conn->icmp_soft				= false;
 	conn->nodelay				= false;
@@ -132,6 +132,7 @@ utp_socket*	utp_create_socket(utp_context *ctx)
 	conn->loss_halving_us		= 0;
 	conn->last_acked			= 0;
 	conn->latest_acked_send_time	= 0;
+	conn->reordering_seen		= false;
 	conn->next_send_nr			= 0;
 	conn->loss_cut_send_nr		= 0;
 	conn->loss_halving_send_nr	= 0;
@@ -183,8 +184,7 @@ utp_socket*	utp_create_socket(utp_context *ctx)
 	conn->inflight_peak_ms		= 0;
 	conn->clock_drift			= 0;
 	conn->clock_drift_raw		= 0;
-	conn->ida					= -1;	// set the index of every new socket in ack_sockets to
-										// -1, which also means it is not in ack_sockets yet
+	conn->ida					= UTPSocket::ACK_NOT_SCHEDULED;
 
 	memset(conn->extensions, 0, sizeof(conn->extensions));
 
@@ -264,24 +264,24 @@ int utp_connect(utp_socket *conn, const struct sockaddr *to, socklen_t tolen)
 		return -1;
 	}
 
-	const auto psaddr = PackedSockAddr((const SOCKADDR_STORAGE*)to, tolen);
-	uint16 conn_seed = uint16(utp_call_get_random(conn->ctx, conn));
+	const auto psaddr = PackedSockAddr((const sockaddr_storage*)to, tolen);
+	uint16_t conn_seed = uint16_t(utp_call_get_random(conn->ctx, conn));
 	// BEP 29 starts an outgoing connection at seq_nr 1. if you need compatibility with 1.8.1,
 	// draw 1 here when connecting, so the two cursors in utp_initialize_socket() start there
 	// too. it increases attackability though.
-	const uint16 init_seq_nr = uint16(utp_call_get_random(conn->ctx, conn));
+	const uint16_t init_seq_nr = uint16_t(utp_call_get_random(conn->ctx, conn));
 	utp_update_clock(conn->ctx);
 	// Bound random retries so a dense peer or low-entropy UTP_GET_RANDOM cannot hang;
 	// if random draws keep colliding, scan the 16-bit space once without callbacks.
-	constexpr uint MAX_RANDOM_TRIES = 64;
-	for (uint tries = 0; conn_ids_in_use(conn->ctx, psaddr, conn_seed); ) {
+	constexpr unsigned MAX_RANDOM_TRIES = 64;
+	for (unsigned tries = 0; conn_ids_in_use(conn->ctx, psaddr, conn_seed); ) {
 		if (++tries < MAX_RANDOM_TRIES) {
-			conn_seed = uint16(utp_call_get_random(conn->ctx, conn));
+			conn_seed = uint16_t(utp_call_get_random(conn->ctx, conn));
 			continue;
 		}
 		bool found = false;
-		for (uint32 i = 1; i < 65536; ++i) {
-			const uint16 candidate = uint16(conn_seed + i);
+		for (uint32_t i = 1; i < 65536; ++i) {
+			const uint16_t candidate = uint16_t(conn_seed + i);
 			if (!conn_ids_in_use(conn->ctx, psaddr, candidate)) {
 				conn_seed = candidate;
 				found = true;
@@ -294,7 +294,7 @@ int utp_connect(utp_socket *conn, const struct sockaddr *to, socklen_t tolen)
 		}
 		break;
 	}
-	utp_initialize_socket(conn, psaddr, conn_seed, conn_seed, uint16(conn_seed + 1), init_seq_nr);
+	utp_initialize_socket(conn, psaddr, conn_seed, conn_seed, uint16_t(conn_seed + 1), init_seq_nr);
 
 	assert(conn->cur_window_packets == 0);
 	assert(conn->outbuf.get(conn->seq_nr) == NULL);
@@ -310,13 +310,12 @@ int utp_connect(utp_socket *conn, const struct sockaddr *to, socklen_t tolen)
 	conn->log(UTP_LOG_NORMAL, "UTP_Connect conn_seed:%u packet_size:%u (B) "
 			"target_delay:%u (ms) delay_history:%u "
 			"delay_base_history:%u (minutes)",
-			conn->conn_seed, (uint)conn->get_packet_size(), (uint)(conn->target_delay / 1000),
+			conn->conn_seed, (unsigned)conn->get_packet_size(), (unsigned)(conn->target_delay / 1000),
 			CUR_DELAY_SIZE, DELAY_BASE_HISTORY);
 
 	// Setup initial timeout timer.
 	conn->retransmit_timeout = 3000;
 	conn->rto_timeout = conn->ctx->current_ms + conn->retransmit_timeout;
-	conn->last_rcv_win = conn->get_rcv_window();
 
 	// Create the connect packet.
 	const size_t header_size = sizeof(PacketFormatV1);
@@ -330,7 +329,6 @@ int utp_connect(utp_socket *conn, const struct sockaddr *to, socklen_t tolen)
 	p1->set_version_and_type(1, ST_SYN);
 	p1->ext = 0;
 	p1->connid = conn->conn_id_recv;
-	p1->windowsize = (uint32)conn->last_rcv_win;
 	p1->seq_nr = conn->seq_nr;
 	pkt->length = header_size;
 
@@ -365,7 +363,7 @@ int utp_getpeername(utp_socket *conn, struct sockaddr *addr, socklen_t *addrlen)
 	return 0;
 }
 
-int utp_get_delays(UTPSocket *conn, uint32 *ours, uint32 *theirs, uint32 *age)
+int utp_get_delays(UTPSocket *conn, uint32_t *ours, uint32_t *theirs, uint32_t *age)
 {
 	assert(conn);
 	if (!conn) return -1;
@@ -380,15 +378,16 @@ int utp_get_delays(UTPSocket *conn, uint32 *ours, uint32 *theirs, uint32 *age)
 
 	if (ours)   *ours   = conn->our_hist.get_value();
 	if (theirs) *theirs = conn->their_hist.get_value();
-	if (age)    *age    = (uint32)(conn->ctx->current_ms - conn->last_measured_delay);
+	if (age)    *age    = (uint32_t)(conn->ctx->current_ms - conn->last_measured_delay);
 	return 0;
 }
 
-int utp_get_rtt(UTPSocket *conn, uint32 *rtt_us)
+int utp_get_rtt(UTPSocket *conn, uint32_t *rtt_us)
 {
 	assert(conn);
 	if (!conn || !conn->got_rtt) return -1;
-	if (rtt_us) *rtt_us = (uint32)std::min<uint64>(conn->rtt_us, std::numeric_limits<uint32>::max());
+	if (rtt_us)
+		*rtt_us = (uint32_t)std::min<uint64_t>(conn->rtt_us, std::numeric_limits<uint32_t>::max());
 	return 0;
 }
 

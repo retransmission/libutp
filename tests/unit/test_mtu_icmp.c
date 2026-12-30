@@ -5,7 +5,7 @@
  */
 #include "utp_test.h"
 
-static void check(const struct test_peer *peer, uint16 next_hop_mtu, int payload)
+static void check(const struct test_peer *peer, uint16_t next_hop_mtu, int payload)
 {
 	utp_context *ctx = test_context(1452);
 	test_connect(ctx, peer);
@@ -17,7 +17,7 @@ static void check(const struct test_peer *peer, uint16 next_hop_mtu, int payload
 
 // A connection past its lost try at the ceiling, then a report of
 // `next_hop_mtu`
-static struct test_conn report_after_ceiling(const struct test_peer *peer, uint16 next_hop_mtu)
+static struct test_conn report_after_ceiling(const struct test_peer *peer, uint16_t next_hop_mtu)
 {
 	struct test_conn c = test_probe_out(peer, 1452, 1000);
 	utp_process_icmp_fragmentation(c.ctx, test_sent, test_sent_len,
@@ -28,7 +28,7 @@ static struct test_conn report_after_ceiling(const struct test_peer *peer, uint1
 // A report after the search probed its ceiling once, with no common link
 // MTU between the floor and the reported size: the search must probe that
 // size before it ends.
-static void check_after_ceiling(const struct test_peer *peer, uint16 next_hop_mtu, int payload)
+static void check_after_ceiling(const struct test_peer *peer, uint16_t next_hop_mtu, int payload)
 {
 	struct test_conn c = report_after_ceiling(peer, next_hop_mtu);
 	test_expect_mtu("icmp after the ceiling try", peer, "ICMP", -1, payload, payload);
@@ -37,7 +37,7 @@ static void check_after_ceiling(const struct test_peer *peer, uint16 next_hop_mt
 
 // A report one byte above a common link MTU, and its size lost twice: the
 // common size below is the next probe, not the end of the search.
-static void check_one_above_common(const struct test_peer *peer, uint16 next_hop_mtu, int payload)
+static void check_one_above_common(const struct test_peer *peer, uint16_t next_hop_mtu, int payload)
 {
 	struct test_conn c = report_after_ceiling(peer, next_hop_mtu);
 	for (int i = 0; i < TEST_MTU_PROBE_TRIES; i++) {
@@ -56,13 +56,13 @@ static void check_one_above_common(const struct test_peer *peer, uint16 next_hop
 // below it (1420 and 1412 bytes IP), on a path of that MTU: once the report's
 // size is lost twice, the search probes the common size before the one below
 // it, which would leave no room to pad a full packet to it, and ends there.
-static void check_one_above_close_common(const struct test_peer *peer, uint16 next_hop_mtu, int path)
+static void check_one_above_close_common(const struct test_peer *peer, uint16_t next_hop_mtu, int path)
 {
 	struct test_conn c = report_after_ceiling(peer, next_hop_mtu);
 	for (int round = 0; round < 10; round++) {
-		uint16 const probe = test_write_until_probe(&c, sizeof test_data, 1);
+		uint16_t const probe = test_write_until_probe(&c, sizeof test_data, 1);
 		if (test_last_mtu("DONE").seen) break;
-		uint16 const last = test_seq_of(test_sent);
+		uint16_t const last = test_seq_of(test_sent);
 		if ((int)test_dontfrag_len > path) test_conn_sack_lost(&c, probe);
 		test_now_ms += 10;
 		test_conn_ack(&c, last);

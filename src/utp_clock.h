@@ -26,8 +26,8 @@
 #include <optional>
 #include "utp_internal.h"
 
-uint64 utp_default_get_milliseconds(utp_callback_arguments *args);
-uint64 utp_default_get_microseconds(utp_callback_arguments *args);
+uint64_t utp_default_get_milliseconds(utp_callback_arguments *args);
+uint64_t utp_default_get_microseconds(utp_callback_arguments *args);
 
 static inline bool utp_uses_default_microseconds(const utp_context *ctx) noexcept
 {
@@ -35,10 +35,10 @@ static inline bool utp_uses_default_microseconds(const utp_context *ctx) noexcep
 }
 
 // Cached or held microsecond time when available without calling a custom clock callback.
-static inline std::optional<uint64> utp_cached_microseconds(const utp_context *ctx) noexcept
+static inline std::optional<uint64_t> utp_cached_microseconds(const utp_context *ctx) noexcept
 {
-	if (utp_uses_default_microseconds(ctx)) return ctx->current_us;
 	if (ctx->time_held) return ctx->last_time_us;
+	if (utp_uses_default_microseconds(ctx)) return ctx->current_us;
 	return std::nullopt;
 }
 
@@ -47,20 +47,22 @@ static inline std::optional<uint64> utp_cached_microseconds(const utp_context *c
 // Only the default microsecond clock is cached; a custom one is read where it is used.
 static inline void utp_update_clock(utp_context *ctx)
 {
+	// A held time is in current_ms and last_time_us already.
+	if (ctx->time_held) return;
 	if (utp_uses_default_microseconds(ctx)) {
 		ctx->current_us = utp_call_get_microseconds(ctx, NULL);
 		// The default millisecond clock is the microsecond clock / 1000.
 		if (ctx->callbacks[UTP_GET_MILLISECONDS] == &utp_default_get_milliseconds) {
 			// utp_context_set_time() may have set a millisecond time ahead of it.
-			ctx->current_ms = ctx->time_held ? ctx->last_time_ms
-				: utp_clock_floor(ctx->current_us / 1000, &ctx->last_time_ms, &ctx->floor_ms);
+			ctx->current_ms = utp_clock_floor(ctx->current_us / 1000, &ctx->last_time_ms,
+				&ctx->floor_ms);
 			return;
 		}
 	}
 	ctx->current_ms = utp_call_get_milliseconds(ctx, NULL);
 }
 
-static inline uint64 utp_socket_microseconds(utp_context *ctx, utp_socket *socket)
+static inline uint64_t utp_socket_microseconds(utp_context *ctx, utp_socket *socket)
 {
 	if (const auto cached = utp_cached_microseconds(ctx)) return *cached;
 	return utp_call_get_microseconds(ctx, socket);

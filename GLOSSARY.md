@@ -52,8 +52,9 @@ _Avoid_: EACK (old name in the code)
 The packets a receiver holds past a hole, until the hole fills.
 
 **Deferred ACK**:
-An ACK held until the application has given all datagrams of one read of the
-UDP socket, so one ACK covers them all.
+An ACK held until the application flushes it with `utp_issue_deferred_acks()`,
+an outgoing packet carries it, or `utp_check_timeouts()` sends it, so one ACK
+covers all datagrams of a read or window updates between timer runs.
 
 **Keepalive**:
 An empty packet that keeps a NAT mapping open on an idle connection.
@@ -61,7 +62,8 @@ An empty packet that keeps a NAT mapping open on an idle connection.
 ## Windows and congestion control
 
 **Bytes in flight (cur_window)**:
-The payload bytes sent and not yet acknowledged.
+The payload bytes sent and not yet acknowledged, plus the padding of an MTU
+probe. A packet marked lost (need_resend) does not count.
 _Avoid_: outstanding bytes
 
 **Congestion window (max_window)**:

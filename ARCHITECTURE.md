@@ -27,8 +27,9 @@ libutp/
 ```
 
 An **area** is one job of the protocol, for example ICMP or the MTU search.
-Each area has one source file in `src/`, named for the area. Two internal
-headers hold what more than one area needs: the wire format, and the socket
+Each area has one source file in `src/`, named for the area, and may have a
+private header when only one or two callers need its declarations. Two shared
+internal headers hold what many areas need: the wire format, and the socket
 state. Support is the exception: each of its helpers has its own files.
 
 ## Layers
@@ -57,7 +58,7 @@ application
 | Congestion control | LEDBAT: delay sampling, clock drift, growth and decrease of the congestion window, slow start, loss cuts |
 | Send | Building and sending packets: data, ACK, keepalive, window probe, reset; the send window; the deferred-ACK list |
 | Write | The application's writes, by copy and by reference, into packets |
-| Timers | The RTO, the tail loss probe, keepalives, window probes, close delays, and the deletion of dead sockets |
+| Timers | The RTO, the tail loss probe, deferred ACKs, keepalives, window probes, close delays, and the deletion of dead sockets |
 | MTU search | The floor, the ceiling, probes, black-hole detection |
 | ICMP | ICMP reports: packet too big, hard and soft errors |
 | Lifecycle | Creating, connecting, closing and resetting a socket; socket options; statistics |
@@ -65,7 +66,7 @@ application
 | Callbacks | The calls from libutp to the application, and their defaults |
 | Clock | The default clock, and the one clock reading per API call |
 | Platform | The route-MTU lookup and default random numbers of each OS |
-| Support | Peer addresses and their text form, hashing, big-endian integers, small templates |
+| Support | Peer addresses and their text form, hashing, big-endian integers, the delay history, small templates |
 
 An area does the job it owns, and asks the owner for every other job. For
 example, Incoming gives each ACK to the ACK area and each delay sample to

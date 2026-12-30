@@ -51,7 +51,7 @@ int main(void)
 	// Keep the pointers as a caller batching sends would. Later sends do
 	// not overwrite a datagram still in the batch.
 	size_t const before = test_sent_count;
-	uint16 first;
+	uint16_t first;
 	size_t const n = test_conn_fill(&c, &first);
 	int intact = n >= 2;
 	for (size_t i = before; i < test_sent_count; i++) {

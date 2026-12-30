@@ -43,46 +43,46 @@ struct check {
 
 struct packet {
 	int sender; // 0: libutp; a rival: its index + 1
-	uint32 number; // libutp's: the seq_nr
-	uint32 stamp_us, queued_us;
-	uint64 acked_us; // when its ACK is back at the sender
+	uint32_t number; // libutp's: the seq_nr
+	uint32_t stamp_us, queued_us;
+	uint64_t acked_us; // when its ACK is back at the sender
 };
 
 struct rival {
 	enum rival_kind kind;
 	int slow_start;
 	double window; // in bytes
-	uint32 next, expected, cut_end; // numbers: to send next, to be acked next, first after a cut
-	uint64 last_ack_us;
+	uint32_t next, expected, cut_end; // numbers: to send next, to be acked next, first after a cut
+	uint64_t last_ack_us;
 };
 
-static uint64 now_us, joined_us;
+static uint64_t now_us, joined_us;
 
 static struct {
 	unsigned mbit;
-	uint64 queue_us, rtt_us;
-	uint64 free_us; // when the queue is empty again
+	uint64_t queue_us, rtt_us;
+	uint64_t free_us; // when the queue is empty again
 	struct packet packets[ON_PATH]; // a ring, in the order of their ACKs
 	size_t head, count;
 } path;
 
 static struct rival rivals[MAX_RIVALS];
 static struct test_conn ours;
-static byte held[HELD]; // by seq_nr: whether the peer has it, but not all before it
-static uint16 newest; // the last seq_nr that the peer has
+static uint8_t held[HELD]; // by seq_nr: whether the peer has it, but not all before it
+static uint16_t newest; // the last seq_nr that the peer has
 
-static void set_time(uint64 us)
+static void set_time(uint64_t us)
 {
 	now_us = us;
-	uint64 const clock_us = 1000000 + now_us - joined_us; // test_context() starts at 1000 ms
+	uint64_t const clock_us = 1000000 + now_us - joined_us; // test_context() starts at 1000 ms
 	test_now_ms = clock_us / 1000;
 	test_now_extra_us = clock_us % 1000;
 }
 
-static void send_packet(int sender, uint32 number, uint32 stamp_us)
+static void send_packet(int sender, uint32_t number, uint32_t stamp_us)
 {
-	uint64 const start_us = path.free_us > now_us ? path.free_us : now_us;
-	uint32 const queued_us = (uint32)(start_us - now_us);
+	uint64_t const start_us = path.free_us > now_us ? path.free_us : now_us;
+	uint32_t const queued_us = (uint32_t)(start_us - now_us);
 	if (queued_us > path.queue_us || path.count == ON_PATH) return; // lost
 	path.free_us = start_us + MTU * 8 / path.mbit;
 	struct packet const p = { sender, number, stamp_us, queued_us, path.free_us + path.rtt_us };
@@ -106,7 +106,7 @@ static void rival_joins(int i, enum rival_kind kind)
 static void rival_gets_ack(int i, const struct packet *p)
 {
 	struct rival *const r = &rivals[i];
-	uint32 const lost = p->number - r->expected;
+	uint32_t const lost = p->number - r->expected;
 	r->expected = p->number + 1;
 	r->last_ack_us = now_us;
 	if (lost != 0 && p->number > r->cut_end) { // one cut for all the losses of a flight
@@ -125,7 +125,7 @@ static void rival_gets_ack(int i, const struct packet *p)
 static void on_sent(utp_callback_arguments *a)
 {
 	int const seq = test_data_seq(a);
-	if (seq >= 0) send_packet(0, (uint32)seq, test_be32(a->buf + 4));
+	if (seq >= 0) send_packet(0, (uint32_t)seq, test_be32(a->buf + 4));
 }
 
 static void we_join(void)
@@ -147,19 +147,19 @@ static void we_send(void)
 // The peer acks what it holds: up to the first packet it lacks, and those after it selectively.
 static void we_get_ack(const struct packet *p)
 {
-	uint16 const seq = (uint16)p->number;
-	if ((int16)(seq - ours.peer_ack) > 0) held[seq % HELD] = 1;
-	if ((int16)(seq - newest) > 0) newest = seq;
-	for (uint16 next; held[(next = (uint16)(ours.peer_ack + 1)) % HELD]; ours.peer_ack = next)
+	uint16_t const seq = (uint16_t)p->number;
+	if ((int16_t)(seq - ours.peer_ack) > 0) held[seq % HELD] = 1;
+	if ((int16_t)(seq - newest) > 0) newest = seq;
+	for (uint16_t next; held[(next = (uint16_t)(ours.peer_ack + 1)) % HELD]; ours.peer_ack = next)
 		held[next % HELD] = 0;
 
 	struct test_pkt ack = test_conn_pkt(&ours, TEST_ST_STATE, ours.peer_seq);
 	ack.reply_micro = p->queued_us + ONE_WAY_US;
 	ack.tv_usec = p->stamp_us + ack.reply_micro;
-	byte mask[MASK] = { 0 };
-	for (uint16 i = 0; i < MASK * 8 && (int16)(newest - ours.peer_ack - 2 - i) >= 0; ++i) {
-		if (!held[(uint16)(ours.peer_ack + 2 + i) % HELD]) continue;
-		mask[i / 8] |= (byte)(1u << (i % 8));
+	uint8_t mask[MASK] = { 0 };
+	for (uint16_t i = 0; i < MASK * 8 && (int16_t)(newest - ours.peer_ack - 2 - i) >= 0; ++i) {
+		if (!held[(uint16_t)(ours.peer_ack + 2 + i) % HELD]) continue;
+		mask[i / 8] |= (uint8_t)(1u << (i % 8));
 		ack.sack_len = (i / 32 + 1) * 4;
 	}
 	ack.mask = mask;
@@ -168,7 +168,7 @@ static void we_get_ack(const struct packet *p)
 }
 
 // A draw between range[0] and range[1], from a linear congruential generator.
-static double draw(const unsigned range[2], uint32 *seed)
+static double draw(const unsigned range[2], uint32_t *seed)
 {
 	*seed = *seed * 1664525u + 1013904223u;
 	return range[0] + (range[1] - range[0]) * ((*seed >> 16) / 65536.0);
@@ -179,21 +179,21 @@ struct sent {
 };
 
 // Each sender joins up to a round trip late.
-static struct sent run(const struct check *c, uint32 seed)
+static struct sent run(const struct check *c, uint32_t seed)
 {
 	path.mbit = c->mbit;
-	path.queue_us = (uint64)(draw(c->queue_ms, &seed) * 1000);
-	path.rtt_us = (uint64)(draw(c->rtt_ms, &seed) * 1000);
+	path.queue_us = (uint64_t)(draw(c->queue_ms, &seed) * 1000);
+	path.rtt_us = (uint64_t)(draw(c->rtt_ms, &seed) * 1000);
 	path.free_us = path.head = path.count = 0;
-	uint64 joins_us[1 + MAX_RIVALS];
+	uint64_t joins_us[1 + MAX_RIVALS];
 	for (int i = 0; i <= c->rivals; ++i) {
 		unsigned const late_us[2] = { 0, (unsigned)path.rtt_us };
-		joins_us[i] = (uint64)draw(late_us, &seed) + (i != 0 ? c->rivals_join_ms * 1000ULL : 0);
+		joins_us[i] = (uint64_t)draw(late_us, &seed) + (i != 0 ? c->rivals_join_ms * 1000ULL : 0);
 	}
 	struct sent sent = { { 0, 0 } };
 	int joined[1 + MAX_RIVALS] = { 0 };
-	for (uint64 tick_us = TICK_US;;) {
-		uint64 when_us = tick_us;
+	for (uint64_t tick_us = TICK_US;;) {
+		uint64_t when_us = tick_us;
 		int joining = -1;
 		for (int i = 0; i <= c->rivals; ++i) {
 			if (joined[i] || joins_us[i] >= when_us) continue;
@@ -234,7 +234,7 @@ static void check_share(const struct check *c)
 {
 	double share = 0, used = 0;
 	for (int i = 0; i < c->runs; ++i) {
-		struct sent const s = run(c, (uint32)i * 2654435769u); // seeds far apart
+		struct sent const s = run(c, (uint32_t)i * 2654435769u); // seeds far apart
 		double const all = s.bytes[0] + s.bytes[1];
 		share += s.bytes[1] / all * (c->rivals + 1) / c->runs;
 		used += all * 8 / ((c->to_ms - c->from_ms) * 1000.0 * c->mbit) / c->runs;

@@ -31,7 +31,7 @@ static void duplicate_acks(int closed)
 	what = closed ? "duplicate ACKs, socket closed" : "duplicate ACKs";
 	conn = test_connected(&test_ipv4, 576, 10, 1000);
 	(void)utp_write(conn.s, test_data, 2000);
-	byte pkt[TEST_HEADER];
+	uint8_t pkt[TEST_HEADER];
 	memcpy(pkt, test_sent, sizeof pkt);
 	if (closed) utp_close(conn.s);
 	test_conn_icmp(&conn, pkt);
@@ -110,8 +110,8 @@ static void late_ack_after_timeout(void)
 	test_conn_icmp(&conn, test_sent);
 	test_expect(test_error == UTP_ECONNRESET, "%s: error %d, want UTP_ECONNRESET", what, test_error);
 	size_t const before = test_sent_count;
-	uint32 const resends = utp_get_stats(conn.s)->rexmit;
-	test_conn_ack(&conn, (uint16)(test_seq_of(conn.syn) + 1));
+	uint32_t const resends = utp_get_stats(conn.s)->rexmit;
+	test_conn_ack(&conn, (uint16_t)(test_seq_of(conn.syn) + 1));
 	test_expect(utp_get_stats(conn.s)->rexmit == resends, "%s: %u resends counted, want 0", what,
 		utp_get_stats(conn.s)->rexmit - resends);
 	test_expect(data_sent_since(before) == 0, "%s: %zu DATA sent after the error", what,
@@ -126,7 +126,7 @@ static void late_ack_releases_held(int closed)
 	what = closed ? "held FIN" : "held DATA";
 	conn = test_connected(&test_ipv4, 576, 10, 1000);
 	(void)utp_write(conn.s, test_data, 100);
-	byte pkt[TEST_HEADER];
+	uint8_t pkt[TEST_HEADER];
 	memcpy(pkt, test_sent, sizeof pkt);
 	if (closed)
 		utp_close(conn.s);
@@ -149,16 +149,16 @@ static void late_selective_ack(void)
 	conn = test_connected(&test_ipv4, 576, 10, 1000);
 	int const payload = test_family_floor(&test_ipv4) - TEST_HEADER; // of a full packet
 	(void)utp_write(conn.s, test_data, (size_t)payload);
-	byte pkt[TEST_HEADER];
+	uint8_t pkt[TEST_HEADER];
 	memcpy(pkt, test_sent, sizeof pkt);
 	test_now_ms += 100;
 	(void)utp_write(conn.s, test_data, (size_t)payload);
 	test_conn_icmp(&conn, pkt);
 	test_expect(test_error == UTP_ECONNRESET, "%s: error %d, want UTP_ECONNRESET", what, test_error);
-	uint16 const acked = test_seq_of(conn.syn);
+	uint16_t const acked = test_seq_of(conn.syn);
 	resends_logged = 0;
 	test_log_hook = count_resend_logs;
-	test_conn_sack(&conn, acked, test_sack_bit(acked, (uint16)(acked + 2)));
+	test_conn_sack(&conn, acked, test_sack_bit(acked, (uint16_t)(acked + 2)));
 	test_log_hook = NULL;
 	test_expect(resends_logged == 0, "%s: %zu resends logged, want 0", what, resends_logged);
 	utp_destroy(conn.ctx);
@@ -186,7 +186,7 @@ static void error_before_window_probe(void)
 	conn = test_connected(&test_ipv4, 576, 10, 1000);
 	(void)utp_write(conn.s, test_data, 100);
 	test_peer_window = 0;
-	test_conn_ack(&conn, (uint16)(test_seq_of(conn.syn) + 1));
+	test_conn_ack(&conn, (uint16_t)(test_seq_of(conn.syn) + 1));
 	(void)utp_write(conn.s, test_data, 100);
 	size_t const before = test_sent_count;
 	test_sendto_hook = error_on_ack;

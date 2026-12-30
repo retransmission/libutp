@@ -10,10 +10,10 @@
 enum { ID = 0x2000 };
 
 // Whether test_read holds 10 bytes of each seq_nr from `first` to `last`.
-static int read_in_order(uint16 first, uint16 last)
+static int read_in_order(uint16_t first, uint16_t last)
 {
 	size_t at = 0;
-	for (uint16 seq = first;; seq++) {
+	for (uint16_t seq = first;; seq++) {
 		for (int i = 0; i < 10; i++, at++)
 			if (at >= test_read_len || test_read[at] != 'a' + seq % 26) return 0;
 		if (seq == last) break;
@@ -26,7 +26,7 @@ static int read_in_order(uint16 first, uint16 last)
 static int sack_has(size_t len, size_t bit, size_t count)
 {
 	size_t n;
-	const byte *m = test_sent_sack(&n);
+	const uint8_t *m = test_sent_sack(&n);
 	return m != NULL && n == len && test_sent_len == TEST_HEADER + 2 + len && bit < len * 8
 		&& test_sack_bit_count(NULL) == count && (m[bit / 8] >> (bit % 8) & 1);
 }
@@ -58,7 +58,7 @@ static void check_out_of_order(const struct test_peer *peer)
 	size_t len;
 	test_expect(test_flush_ack(&c) && test_ack_of(test_sent) == 1000,
 		"out of order %s: ack_nr still 1000", peer->name);
-	uint32 const bits = test_sack_of_sent(&len);
+	uint32_t const bits = test_sack_of_sent(&len);
 	test_expect(len == 4 && bits == 0x6, "out of order %s: selective ACK of 1003, 1004: len %zu bits 0x%x",
 		peer->name, len, (unsigned)bits);
 
@@ -86,7 +86,7 @@ static void check_sack_length(const struct test_peer *peer)
 	};
 	for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
 		struct test_conn c = test_accept(peer, ID, 1000);
-		test_send_seq(&c, (uint16)(1002 + cases[i].bit), 10);
+		test_send_seq(&c, (uint16_t)(1002 + cases[i].bit), 10);
 		test_expect(test_flush_ack(&c) && test_ack_of(test_sent) == 1000
 			&& sack_has(cases[i].len, cases[i].bit, 1),
 			"sack length %s: a packet held at bit %zu makes a mask of %zu bytes, got %u", peer->name,
@@ -110,7 +110,7 @@ static void check_sack_length(const struct test_peer *peer)
 	test_expect(test_flush_ack(&c) && test_ack_of(test_sent) == 1003 && sack_has(64, 37, 2)
 		&& sack_has(64, 497, 2),
 		"sack length %s: the bits follow ack_nr %u", peer->name, test_ack_of(test_sent));
-	for (uint16 seq = 1004; seq < 1002 + 40; seq++) test_send_seq(&c, seq, 10);
+	for (uint16_t seq = 1004; seq < 1002 + 40; seq++) test_send_seq(&c, seq, 10);
 	// 1042 is read: only 1502 is held, 458 past ack_nr 1042 + 2
 	test_expect(test_flush_ack(&c) && test_ack_of(test_sent) == 1042 && sack_has(60, 458, 1),
 		"sack length %s: one packet left, a mask of 60 bytes, got %u", peer->name,
@@ -130,7 +130,7 @@ static void check_keepalive_sack(const struct test_peer *peer)
 		size_t const past = cases[i].past, len = cases[i].len;
 		struct test_conn c = test_accept(peer, ID, 1000);
 		test_send_seq(&c, 1001, 10);
-		test_send_seq(&c, (uint16)(1002 + past), 10);
+		test_send_seq(&c, (uint16_t)(1002 + past), 10);
 		test_expect(test_flush_ack(&c) && test_ack_of(test_sent) == 1001
 			&& sack_has(len, past - 1, 1),
 			"keepalive %s: %zu is bit %zu past ack_nr 1001", peer->name, 1002 + past, past - 1);
@@ -211,7 +211,7 @@ static void check_sack_after_data(const struct test_peer *peer)
 
 	// The same when a STATE from the peer makes libutp send: it acks the DATA
 	// in flight, which lets out the one Nagle held behind it.
-	uint16 const in_flight = test_seq_of(test_sent_nth(before)->head);
+	uint16_t const in_flight = test_seq_of(test_sent_nth(before)->head);
 	test_expect(utp_write(c.s, test_data, 100) == 100 && test_sent_count == before + 2,
 		"sack after data %s: a second small DATA waits for the first's ACK", peer->name);
 	test_send_seq(&c, 1004, 10);
@@ -338,7 +338,7 @@ static void check_ack_range(const struct test_peer *peer)
 	};
 	for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
 		struct test_conn c = test_accept(peer, ID, 1000);
-		c.peer_ack = (uint16)(c.peer_ack + cases[i].offset);
+		c.peer_ack = (uint16_t)(c.peer_ack + cases[i].offset);
 		test_send_seq(&c, 1001, 10);
 		test_expect((test_read_len == 10) == cases[i].read, "ack range %s: ack_nr %s: %s", peer->name,
 			cases[i].what, cases[i].read ? "read" : "dropped");

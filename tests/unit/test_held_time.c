@@ -4,24 +4,24 @@
 #include <string.h>
 
 // The microsecond clock runs us_offset from the harness clock.
-static int64 us_offset;
+static int64_t us_offset;
 static int ms_reads;
 static long rtt = -1; // the last "rtt:" logged at UTP_LOG_NORMAL
 static int set_in_read; // UTP_ON_READ calls utp_context_set_time(), 500 ms ahead
 static int set_in_read_result;
-static uint32 age_in_read;
+static uint32_t age_in_read;
 
-static uint64 on_us(utp_callback_arguments *a) { (void)a; return (uint64)((int64)test_now_ms * 1000 + us_offset); }
-static uint64 on_ms(utp_callback_arguments *a) { (void)a; ms_reads++; return test_now_ms; }
+static uint64_t on_us(utp_callback_arguments *a) { (void)a; return (uint64_t)((int64_t)test_now_ms * 1000 + us_offset); }
+static uint64_t on_ms(utp_callback_arguments *a) { (void)a; ms_reads++; return test_now_ms; }
 
-static uint64 on_log(utp_callback_arguments *a)
+static uint64_t on_log(utp_callback_arguments *a)
 {
 	const char *field = strstr((const char *)a->buf, " rtt:");
 	if (field != NULL) rtt = strtol(field + strlen(" rtt:"), NULL, 10);
 	return 0;
 }
 
-static uint64 on_read(utp_callback_arguments *a)
+static uint64_t on_read(utp_callback_arguments *a)
 {
 	if (set_in_read) {
 		set_in_read_result = utp_context_set_time(a->context, test_now_ms + 500, test_now_ms * 1000 + 500000);
@@ -43,7 +43,7 @@ static struct test_conn connected(void)
 }
 
 // One byte of DATA the peer timestamped sent_us; returns libutp's ACK.
-static const byte *data_acked(struct test_conn *c, uint32 sent_us)
+static const uint8_t *data_acked(struct test_conn *c, uint32_t sent_us)
 {
 	struct test_pkt p = test_conn_pkt(c, TEST_ST_DATA, c->peer_seq++);
 	p.tv_usec = sent_us;
@@ -56,7 +56,7 @@ static const byte *data_acked(struct test_conn *c, uint32 sent_us)
 	return test_sent;
 }
 
-static void check_ack(const byte *ack, uint32 sent_us, uint32 delay_us, const char *what)
+static void check_ack(const uint8_t *ack, uint32_t sent_us, uint32_t delay_us, const char *what)
 {
 	test_expect(test_be32(ack + 4) == sent_us && test_be32(ack + 8) == delay_us,
 		"%s: ACK sent at %u us (%u), delay %u us (%u)", what, sent_us, test_be32(ack + 4),
@@ -117,7 +117,7 @@ static void check_set_in_callback(void)
 {
 	struct test_conn c = connected();
 	set_in_read = 1;
-	(void)data_acked(&c, (uint32)(test_now_ms * 1000));
+	(void)data_acked(&c, (uint32_t)(test_now_ms * 1000));
 	set_in_read = 0;
 	test_expect(set_in_read_result == 1 && age_in_read == 500,
 		"time set in UTP_ON_READ: delay age %u ms", age_in_read);
@@ -130,7 +130,7 @@ static void check_set_in_callback(void)
 static void check_floor(void)
 {
 	struct test_conn c = connected();
-	uint32 const now_us = (uint32)(test_now_ms * 1000);
+	uint32_t const now_us = (uint32_t)(test_now_ms * 1000);
 	(void)data_acked(&c, now_us);
 	us_offset = -500000;
 	check_ack(data_acked(&c, now_us - 600000), now_us - 500000, 100000, "clock 500 ms back, no set time");
@@ -150,8 +150,8 @@ static void check_rtt(void)
 {
 	struct test_conn c = connected();
 	test_expect(utp_write(c.s, test_data, 100) == 100, "write 100 bytes");
-	uint16 const seq = test_seq_of(test_sent);
-	uint64 const sent_ms = test_now_ms;
+	uint16_t const seq = test_seq_of(test_sent);
+	uint64_t const sent_ms = test_now_ms;
 	test_now_ms += 100;
 	test_received_us = (sent_ms + 20) * 1000;
 	test_conn_ack(&c, seq);
@@ -169,7 +169,7 @@ static void check_rtt(void)
 static void check_clock_replaced(void)
 {
 	struct test_conn c = connected();
-	uint32 const now_us = (uint32)(test_now_ms * 1000);
+	uint32_t const now_us = (uint32_t)(test_now_ms * 1000);
 	(void)utp_context_set_time(c.ctx, test_now_ms + 1500, now_us + 1500000);
 	utp_context_clear_time(c.ctx);
 	utp_set_callback(c.ctx, UTP_GET_MICROSECONDS, on_us);

@@ -32,7 +32,7 @@
 // @iovec: base address of iovec array, or NULL for bytes written with utp_write_ref()
 // @num_iovecs: number of iovecs in array
 // @flush: false leaves the packet queued for a later flush_packets()
-void UTPSocket::write_outgoing_packet(size_t payload, uint flags, struct utp_iovec *iovec, size_t num_iovecs, bool const flush)
+void UTPSocket::write_outgoing_packet(size_t payload, unsigned flags, struct utp_iovec *iovec, size_t num_iovecs, bool const flush)
 {
 	// Setup initial timeout timer
 	if (cur_window_packets == 0) {
@@ -93,7 +93,7 @@ void UTPSocket::write_outgoing_packet(size_t payload, uint flags, struct utp_iov
 
 			iovec[i].iov_len -= num;
 			// iovec[i].iov_base += num, without void* arithmetic
-			iovec[i].iov_base = (byte*)iovec[i].iov_base + num;
+			iovec[i].iov_base = (uint8_t*)iovec[i].iov_base + num;
 			needed -= num;
 		}
 
@@ -102,13 +102,12 @@ void UTPSocket::write_outgoing_packet(size_t payload, uint flags, struct utp_iov
 	pkt->payload += payload;
 	pkt->length = header_size + pkt->payload;
 	write_offset += payload;
-	last_rcv_win = get_rcv_window();
 
+	// send_packet() sets the window, so that last_rcv_win holds only what the peer was sent.
 	PacketFormatV1* p1 = (PacketFormatV1*)pkt->data;
 	p1->set_version_and_type(1, flags);
 	p1->ext = 0;
 	p1->connid = conn_id_send;
-	p1->windowsize = (uint32)last_rcv_win;
 	p1->ack_nr = ack_nr;
 
 	if (append) {
@@ -167,7 +166,7 @@ ssize_t utp_write_ref(utp_socket *conn, size_t count)
 	return write_bytes(conn, NULL, 0, count);
 }
 
-uint64 utp_write_ref_acked(utp_socket *conn)
+uint64_t utp_write_ref_acked(utp_socket *conn)
 {
 	assert(conn);
 	if (!conn) return 0;
@@ -175,7 +174,7 @@ uint64 utp_write_ref_acked(utp_socket *conn)
 	// The first packet in the window carries the first unacked byte, and the ones after it later
 	// bytes. While libutp handles an ACK (in a UTP_LOG callback, say), the window can still start
 	// with packets the ACK freed: their bytes are acked.
-	for (uint16 i = conn->cur_window_packets; i > 0; i--) {
+	for (uint16_t i = conn->cur_window_packets; i > 0; i--) {
 		const OutgoingPacket *pkt = conn->outbuf.get(conn->seq_nr - i);
 		if (pkt != NULL) return pkt->offset;
 	}
@@ -183,7 +182,7 @@ uint64 utp_write_ref_acked(utp_socket *conn)
 }
 
 // Copies n bytes, starting skip bytes into the iovecs, to dst.
-static void copy_from_iovecs(byte *dst, const struct utp_iovec *iovec, size_t num_iovecs, size_t skip, size_t n)
+static void copy_from_iovecs(uint8_t *dst, const struct utp_iovec *iovec, size_t num_iovecs, size_t skip, size_t n)
 {
 	for (size_t i = 0; i < num_iovecs && n > 0; i++) {
 		if (skip >= iovec[i].iov_len) {
@@ -191,7 +190,7 @@ static void copy_from_iovecs(byte *dst, const struct utp_iovec *iovec, size_t nu
 			continue;
 		}
 		const size_t len = std::min(iovec[i].iov_len - skip, n);
-		memcpy(dst, (const byte*)iovec[i].iov_base + skip, len);
+		memcpy(dst, (const uint8_t*)iovec[i].iov_base + skip, len);
 		dst += len;
 		n -= len;
 		skip = 0;
@@ -204,14 +203,14 @@ int utp_write_ref_copy(utp_socket *conn, const struct utp_iovec *iovec, size_t n
 	if (!conn) return -1;
 	if (!conn->write_ref) return -1;
 
-	const uint64 base = utp_write_ref_acked(conn);
+	const uint64_t base = utp_write_ref_acked(conn);
 	size_t total = 0;
 	for (size_t i = 0; i < num_iovecs; i++) total += iovec[i].iov_len;
 	if (total != conn->write_offset - base) return -1;
 
 	// Every packet from the oldest in the window to the newest written; ACKed ones are NULL.
-	for (uint16 i = 0; i < conn->cur_window_packets; i++) {
-		const uint16 seq = (conn->oldest_seq() + i) & ACK_NR_MASK;
+	for (uint16_t i = 0; i < conn->cur_window_packets; i++) {
+		const uint16_t seq = (conn->oldest_seq() + i) & ACK_NR_MASK;
 		OutgoingPacket *pkt = conn->outbuf.get(seq);
 		if (pkt == NULL || !pkt->by_ref) continue;
 
@@ -238,25 +237,26 @@ static ssize_t write_bytes(utp_socket *conn, struct utp_iovec *iovec, size_t num
 
 	size_t sent = 0;
 
-	#if UTP_DEBUG_LOGGING
-	size_t param = bytes;
-	#endif
-
 	if (conn->state != CS_CONNECTED) {
-		UTP_DEBUG_LOG(conn->log, "UTP_Write %u bytes = false (not CS_CONNECTED)", (uint)bytes);
+		UTP_DEBUG_LOG(conn->log, "UTP_Write %u bytes = false (not CS_CONNECTED)", (unsigned)bytes);
 		return 0;
 	}
 
 	utp_update_clock(conn->ctx);
 
-	// don't send unless it will all fit in the window
-	size_t packet_size = conn->new_packet_size();
-	size_t num_to_send = std::min(bytes, packet_size);
-	// Behind a peer window below a full packet, count the bytes that wait too: is_write_full() does
-	// not, and the packet they are in would outgrow the window.
-	while (!conn->is_write_full(num_to_send)
-		&& (conn->max_window_user >= packet_size
-			|| conn->cur_window + conn->unsent_payload() + num_to_send <= conn->max_window_user)) {
+	while (bytes > 0) {
+		// don't send unless it will all fit in the window;
+		// sending packets may have lowered the floor (mtu_reset())
+		const size_t packet_size = conn->new_packet_size();
+		const size_t num_to_send = std::min(bytes, packet_size);
+		if (conn->is_write_full(num_to_send)) {
+			// Bytes are left, so mark the socket as not being writable: UTP_STATE_WRITABLE has
+			// to follow.
+			conn->state = CS_CONNECTED_FULL;
+			UTP_DEBUG_LOG(conn->log, "UTP_Write %u bytes = false", (unsigned)bytes);
+			return sent;
+		}
+
 		// Send an outgoing packet.
 		// Also add it to the outgoing of packets that have been sent but not ACKed.
 
@@ -276,35 +276,30 @@ static ssize_t write_bytes(utp_socket *conn, struct utp_iovec *iovec, size_t num
 			sent  += chunk;
 
 			UTP_DEBUG_LOG(conn->log, "Writing packet %u of %u. seq_nr:%u ack_nr:%u wnd:%u/%u/%u rcv_win:%u size:%u cur_window_packets:%u",
-				(uint)i, (uint)packets, conn->seq_nr, conn->ack_nr,
-				(uint)conn->cur_window,
-				(uint)conn->max_window, (uint)conn->max_window_user,
-				(uint)conn->last_rcv_win, (uint)chunk,
+				(unsigned)i, (unsigned)packets, conn->seq_nr, conn->ack_nr,
+				(unsigned)conn->cur_window,
+				(unsigned)conn->max_window, (unsigned)conn->max_window_user,
+				(unsigned)conn->last_rcv_win, (unsigned)chunk,
 				conn->cur_window_packets);
 			conn->write_outgoing_packet(chunk, ST_DATA, iovec, num_iovecs, i == packets);
 		}
 		// The sendto callback may have closed or aborted the connection, or filled the window.
 		// After a close, the next packet written would take the place of the queued FIN.
 		if (conn->state != CS_CONNECTED) return sent;
-		// sending them may have lowered the floor (mtu_reset())
-		packet_size = conn->new_packet_size();
-		num_to_send = std::min(bytes, packet_size);
-
-		if (num_to_send == 0) {
-			UTP_DEBUG_LOG(conn->log, "UTP_Write %u bytes = true", (uint)param);
-			return sent;
-		}
 	}
 
-	bool full = conn->is_write_full(packet_size);
-	if (full) {
-		// mark the socket as not being writable.
-		conn->state = CS_CONNECTED_FULL;
-	}
-
-	UTP_DEBUG_LOG(conn->log, "UTP_Write %u bytes = %s", (uint)bytes, full ? "false" : "true");
-
+	UTP_DEBUG_LOG(conn->log, "UTP_Write %u bytes = true", (unsigned)sent);
 	return sent;
+}
+
+// States where the peer may still send data and wait for a receive window update.
+// Excluded during UTP_ON_READ (reading): deliver_in_order() has not advanced ack_nr yet and
+// schedules the ACK once delivery finishes.
+[[nodiscard]] static bool accepts_window_update(const UTPSocket *const conn) noexcept
+{
+	return !conn->reading && (conn->state == CS_SYN_RECV
+		|| conn->state == CS_CONNECTED
+		|| conn->state == CS_CONNECTED_FULL);
 }
 
 void utp_read_drained(utp_socket *conn)
@@ -313,16 +308,29 @@ void utp_read_drained(utp_socket *conn)
 	if (!conn) return;
 
 	assert(conn->state != CS_UNINITIALIZED);
-	if (conn->state == CS_UNINITIALIZED) return;
+	// get_rcv_window() never exceeds opt_rcvbuf; also skips RCV_WIN_UNADVERTISED before first send.
+	if (!accepts_window_update(conn) || conn->opt_rcvbuf <= conn->last_rcv_win) return;
+
+	// Not get_packet_size(): it stays at the MTU floor on a socket that only receives.
+	size_t const ethernet_payload = ETHERNET_MTU - conn->ip_overhead()
+		- conn->get_header_size();
+	// Avoid re-querying the read buffer when an ACK is already due and cannot send immediately.
+	if (conn->ack_scheduled() && conn->last_rcv_win >= ethernet_payload) return;
 
 	const size_t rcvwin = conn->get_rcv_window();
+	// UTP_GET_READ_BUFFER_SIZE may have closed, aborted, or re-entered delivery on this socket.
+	if (!accepts_window_update(conn)) return;
 
 	if (rcvwin > conn->last_rcv_win) {
-		// If the last window was 0, send the ACK now; else schedule it
-		if (conn->last_rcv_win == 0) {
+		size_t const full = std::min(ethernet_payload, conn->opt_rcvbuf);
+		// Send now when the peer may be holding data back behind the last window.
+		if (conn->last_rcv_win == 0 || (conn->last_rcv_win < full && rcvwin >= full)) {
 			utp_update_clock(conn->ctx);
+			if (!accepts_window_update(conn) || rcvwin <= conn->last_rcv_win) return;
 			conn->send_ack();
-		} else {
+		// Schedule once the window has doubled or the buffer is empty: libtorrent counts every
+		// ACK with the same ack_nr as a duplicate and resends at the third.
+		} else if (rcvwin >= std::min(2 * conn->last_rcv_win, conn->opt_rcvbuf)) {
 			conn->schedule_ack();
 		}
 	}

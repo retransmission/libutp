@@ -9,17 +9,15 @@
 // The RTT utp_get_rtt() gives, or -1 if it gives none.
 static long rtt_of(utp_socket *s)
 {
-	uint32 rtt = 0;
+	uint32_t rtt = 0;
 	return utp_get_rtt(s, &rtt) == 0 ? (long)rtt : -1;
 }
 
 // One packet, ACKed `us` microseconds after it was sent.
-static void round_trip(struct test_conn *c, uint64 us)
+static void round_trip(struct test_conn *c, uint64_t us)
 {
 	(void)utp_write(c->s, test_data, 1000);
-	test_now_extra_us += us;
-	test_now_ms += test_now_extra_us / 1000;
-	test_now_extra_us %= 1000;
+	test_advance_us(us);
 	test_conn_ack(c, test_seq_of(test_sent));
 }
 
@@ -66,10 +64,11 @@ static void check_sub_ms_rtt(void)
 }
 
 // Without ACK timestamps, the shortest round trip decides which copy it answers.
-static void check_resend_rtt(struct test_conn *c, uint64 ack_us, size_t repairs)
+static void check_resend_rtt(struct test_conn *c, uint64_t ack_us, size_t repairs)
 {
+	size_t const before = test_tlp_repairs;
 	(void)utp_write(c->s, test_data, 1000);
-	uint16 const seq = test_seq_of(test_sent);
+	uint16_t const seq = test_seq_of(test_sent);
 	// the tail loss probe resends it
 	size_t const sent = test_sent_count;
 	for (int ms = 0; ms < 1000 && test_sent_count == sent; ms++) {
@@ -78,20 +77,20 @@ static void check_resend_rtt(struct test_conn *c, uint64 ack_us, size_t repairs)
 	}
 	test_expect(test_sent_count == sent + 1 && test_seq_of(test_sent) == seq,
 		"rtt: %u is resent by the tail loss probe", seq);
-	test_now_extra_us += ack_us;
+	test_advance_us(ack_us);
 	struct test_pkt p = test_conn_pkt(c, TEST_ST_STATE, c->peer_seq);
 	p.ack_nr = seq;
 	p.tv_usec = p.reply_micro = 0;
 	test_receive_pkt(c->ctx, c->peer, &p);
-	test_expect(test_tlp_repairs == repairs, "rtt: an ACK %llu us after the resend %s it",
+	test_expect(test_tlp_repairs - before == repairs, "rtt: an ACK %llu us after the resend %s it",
 		(unsigned long long)ack_us, repairs ? "answers" : "does not answer");
 }
 
 static void check_shortest_rtt(void)
 {
 	struct {
-		uint64 sample_us;
-		uint64 ack_us;
+		uint64_t sample_us;
+		uint64_t ack_us;
 		size_t repairs;
 	} const cases[] = {
 		// An ACK before a 1.9 ms round trip ends answers the earlier copy.
@@ -107,12 +106,13 @@ static void check_shortest_rtt(void)
 		check_resend_rtt(&c, cases[i].ack_us, cases[i].repairs);
 		utp_destroy(c.ctx);
 	}
-	// A round trip past 2^32 us does not wrap to a short one in the history.
+	// A round trip past 2^32 us neither wraps to a short one in the history nor pins it high.
 	struct test_conn c = test_connected(&test_ipv4, 1452, 2, 0x1001);
 	for (int i = 0; i < 20; i++) round_trip(&c, 1900);
 	round_trip(&c, 4294967296ULL + 500);
 	for (int i = 0; i < 200; i++) round_trip(&c, 1900);
 	check_resend_rtt(&c, 1000, 0);
+	check_resend_rtt(&c, 2500, 1);
 	utp_destroy(c.ctx);
 }
 
@@ -151,24 +151,24 @@ static void check_clock_back(void)
 static void check_round_trip_rises(void)
 {
 	struct test_conn c = test_connected(&test_ipv4, 1452, 10, 0x1001);
-	static uint64 first_sent_us[65536];
+	static uint64_t first_sent_us[65536];
 	memset(first_sent_us, 0, sizeof first_sent_us);
 	size_t seen = test_sent_count;
-	uint16 arrived = c.peer_ack;
-	uint64 const step_us = (test_now_ms + 1000) * 1000;
+	uint16_t arrived = c.peer_ack;
+	uint64_t const step_us = (test_now_ms + 1000) * 1000;
 	for (int ms = 0; ms < 60000; ms++) {
 		(void)utp_write(c.s, test_data, sizeof test_data);
 		for (; seen < test_sent_count; seen++) {
-			const byte *h = test_sent_nth(seen)->head;
-			uint16 const seq = test_seq_of(h);
+			const uint8_t *h = test_sent_nth(seen)->head;
+			uint16_t const seq = test_seq_of(h);
 			if (test_type_of(h) == TEST_ST_DATA && first_sent_us[seq] == 0)
 				first_sent_us[seq] = test_now_ms * 1000 + 1;
 		}
-		uint64 const now_us = test_now_ms * 1000;
-		uint16 last = arrived;
+		uint64_t const now_us = test_now_ms * 1000;
+		uint16_t last = arrived;
 		for (;;) {
-			uint64 const sent = first_sent_us[(uint16)(last + 1)];
-			uint64 const rtt_us = sent - 1 < step_us ? 10000 : 1500000;
+			uint64_t const sent = first_sent_us[(uint16_t)(last + 1)];
+			uint64_t const rtt_us = sent - 1 < step_us ? 10000 : 1500000;
 			if (sent == 0 || sent - 1 + rtt_us > now_us) break;
 			last++;
 		}
@@ -176,9 +176,9 @@ static void check_round_trip_rises(void)
 			arrived = last;
 			c.peer_ack = arrived;
 			struct test_pkt ack = test_conn_pkt(&c, TEST_ST_STATE, c.peer_seq);
-			uint32 const stamp = (uint32)(first_sent_us[arrived] - 1);
-			ack.tv_usec = (uint32)now_us;
-			ack.reply_micro = (uint32)now_us - stamp;
+			uint32_t const stamp = (uint32_t)(first_sent_us[arrived] - 1);
+			ack.tv_usec = (uint32_t)now_us;
+			ack.reply_micro = (uint32_t)now_us - stamp;
 			test_receive_pkt(c.ctx, c.peer, &ack);
 		}
 		test_now_ms++;
@@ -190,7 +190,7 @@ static void check_round_trip_rises(void)
 }
 
 static int max_delay_sample;
-static uint64 on_delay_sample(utp_callback_arguments *a)
+static uint64_t on_delay_sample(utp_callback_arguments *a)
 {
 	if (a->sample_ms > max_delay_sample) max_delay_sample = a->sample_ms;
 	return 0;
@@ -208,8 +208,8 @@ static void check_delay_sample_drift(void)
 	struct test_conn c = test_connected(&test_ipv4, 1452, 0, 0x1001);
 	utp_set_callback(c.ctx, UTP_ON_DELAY_SAMPLE, on_delay_sample);
 	utp_socket_stats const *st = utp_get_stats(c.s);
-	uint64 cut_bytes[2] = { 0 }; // when each target is set
-	uint32 reply_micro = 100000000;
+	uint64_t cut_bytes[2] = { 0 }; // when each target is set
+	uint32_t reply_micro = 100000000;
 	for (int i = 0; i < 3000; i++) {
 		if (i == 1000) max_delay_sample = 0;
 		if (i == 2000 || i == 2500) {

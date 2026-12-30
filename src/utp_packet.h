@@ -81,18 +81,18 @@ static inline int size_bucket(size_t len)
 	return PACKET_SIZE_HUGE_BUCKET;
 }
 
-struct PACKED_ATTRIBUTE PacketFormatV1 {
+struct PacketFormatV1 {
 	// packet_type (4 high bits)
 	// protocol version (4 low bits)
-	byte ver_type;
-	byte version() const { return ver_type & 0xf; }
-	byte type() const { return ver_type >> 4; }
-	void set_version_and_type(byte v, byte t) { ver_type = (v & 0xf) | (t << 4); }
-	void set_version(byte v) { ver_type = (ver_type & 0xf0) | (v & 0xf); }
-	void set_type(byte t) { ver_type = (ver_type & 0xf) | (t << 4); }
+	uint8_t ver_type;
+	uint8_t version() const { return ver_type & 0xf; }
+	uint8_t type() const { return ver_type >> 4; }
+	void set_version_and_type(uint8_t v, uint8_t t) { ver_type = (v & 0xf) | (t << 4); }
+	void set_version(uint8_t v) { ver_type = (ver_type & 0xf0) | (v & 0xf); }
+	void set_type(uint8_t t) { ver_type = (ver_type & 0xf) | (t << 4); }
 
 	// Type of the first extension header
-	byte ext;
+	uint8_t ext;
 	// connection ID
 	uint16_big connid;
 	uint32_big tv_usec;
@@ -110,8 +110,8 @@ struct PACKED_ATTRIBUTE PacketFormatV1 {
 // it does not know. It takes the highest type, far from the ones in use: BEP 29
 // defines 1 (selective ACK), libtorrent uses 3 (close reason), and libutp still
 // parses 2 (extension bits), which BEP 29 dropped in 2012.
-static const byte UTP_EXT_BITS = 2;
-static const byte UTP_EXT_PADDING = 255;
+static const uint8_t UTP_EXT_BITS = 2;
+static const uint8_t UTP_EXT_PADDING = 255;
 
 // A selective ACK has one bit per packet, the first for ack_nr + 2. Its mask is as long as the
 // packets held need, in multiples of 4 bytes (BEP 29), up to 252, the longest that fits the
@@ -122,11 +122,11 @@ static const byte UTP_EXT_PADDING = 255;
 static constexpr size_t SACK_MAX_BYTES = 252;
 static_assert(SACK_MAX_BYTES % 4 == 0 && SACK_MAX_BYTES <= 255, "a multiple of 4 that fits the length byte");
 
-struct PACKED_ATTRIBUTE PacketFormatAckV1 {
+struct PacketFormatAckV1 {
 	PacketFormatV1 pf;
-	byte ext_next;
-	byte ext_len;
-	byte acks[SACK_MAX_BYTES];
+	uint8_t ext_next;
+	uint8_t ext_len;
+	uint8_t acks[SACK_MAX_BYTES];
 };
 
 #if (defined(__SVR4) && defined(__sun))
@@ -145,36 +145,39 @@ enum {
 };
 
 #if UTP_DEBUG_LOGGING
-static const cstr flagnames[] = {
+static const char *const flagnames[] = {
 	"ST_DATA","ST_FIN","ST_STATE","ST_RESET","ST_SYN"
 };
 #endif
 
 // The payload of a packet held in the reorder buffer.
 struct HeldPacket {
-	uint len;
-	byte data[1];
+	unsigned len;
+	uint8_t data[1];
 };
 
 struct OutgoingPacket {
 	size_t length;
 	size_t payload;
 	size_t padding; // an MTU probe's, while cur_window counts it
-	uint64 time_sent; // microseconds
-	uint64 send_nr; // per-socket transmission ordinal, updated in send_packet()
+	uint64_t time_sent; // microseconds
+	uint64_t send_nr; // per-socket transmission ordinal, updated in send_packet()
 	// max_window when this copy went out, less any loss cut for the same ACK, and scaled if
 	// send_buffer() has clamped max_window since. The copy's loss halves the window, but does not
 	// take it below half of this.
-	uint32 sent_window;
-	uint transmissions:23;
+	uint32_t sent_window;
+	unsigned transmissions:22;
 	// How many packets sent after this one's last send selective ACKs have newly acked since,
-	// capped at DUPLICATE_ACKS_BEFORE_RESEND. For a resend, sacked_send_nr() says which count.
-	uint sacked_after:2;
+	// capped at DUPLICATE_ACKS_BEFORE_RESEND. For a resend, sacked_send_nr() says which count;
+	// on a duplicate SACK, an echoed unreported resend also counts at most once for oldest.
+	unsigned sacked_after:2;
 	// An ACK or selective ACK covered this packet and reported it missing since its last send.
 	bool missing_reported:1;
 	// missing_reported held when send_packet() last transmitted this packet.
 	bool last_send_reported_missing:1;
 	bool need_resend:1;
+	// The last send was a resend for three packets acked past it, or three duplicate ACKs.
+	bool fast_resent:1;
 	// sent as an MTU probe and counted lost for its size: resending it is
 	// not a response to congestion
 	bool lost_for_size:1;
@@ -185,16 +188,16 @@ struct OutgoingPacket {
 	// resent within a round trip after a loss halving began: its loss is part of that overload
 	bool resent_after_halving:1;
 	// with by_ref: stream offset of the payload's first byte
-	uint64 offset;
+	uint64_t offset;
 	// the padded size it went out at as an MTU probe, or 0
-	uint32 probe_size;
+	uint32_t probe_size;
 	// Bytes that data can hold.
 	size_t capacity;
-	byte data[1];
+	uint8_t data[1];
 
 	// How many sends come before the first resend for congestion. An MTU probe lost for its size
 	// goes out once more, unpadded.
-	[[nodiscard]] uint first_sends() const noexcept { return lost_for_size ? 2U : 1U; }
+	[[nodiscard]] unsigned first_sends() const noexcept { return lost_for_size ? 2U : 1U; }
 	// Whether this copy is a resend for congestion (past first_sends()).
 	[[nodiscard]] bool is_congestion_resend() const noexcept
 	{
@@ -260,12 +263,12 @@ static inline OutgoingPacket *grow_packet(utp_context *ctx, OutgoingPacket *pkt,
 // into account. if lhs is close to UINT_MAX and rhs
 // is close to 0, lhs is assumed to have wrapped and
 // considered smaller
-static inline bool wrapping_compare_less(uint32 lhs, uint32 rhs, uint32 mask)
+static inline bool wrapping_compare_less(uint32_t lhs, uint32_t rhs, uint32_t mask)
 {
 	// distance walking from lhs to rhs, downwards
-	const uint32 dist_down = (lhs - rhs) & mask;
+	const uint32_t dist_down = (lhs - rhs) & mask;
 	// distance walking from lhs to rhs, upwards
-	const uint32 dist_up = (rhs - lhs) & mask;
+	const uint32_t dist_up = (rhs - lhs) & mask;
 
 	// if the distance walking up is shorter, lhs
 	// is less than rhs. If the distance walking down
@@ -279,17 +282,18 @@ enum { MAX_EACK = 128 };
 // send 4 bytes and fill only 30 of the 32 bits, so the last two bits of a 4-byte mask say
 // nothing. They send no other length: a longer mask reports with every bit, and so does a
 // shorter one (BEP 29 asks for multiples of 4 bytes; libtorrent sends any length).
-[[nodiscard]] static constexpr int sack_reported_bits(const byte len) noexcept
+[[nodiscard]] static constexpr int sack_reported_bits(const uint8_t len) noexcept
 {
 	return len == 4 ? 30 : len * 8;
 }
 
-[[nodiscard]] static inline bool sack_is_empty(const byte *const mask, const byte len) noexcept
+[[nodiscard]] static inline bool sack_is_empty(const uint8_t *const mask,
+	const uint8_t len) noexcept
 {
-	return std::all_of(mask, mask + len, [](const byte b) noexcept { return b == 0; });
+	return std::all_of(mask, mask + len, [](const uint8_t b) noexcept { return b == 0; });
 }
 
-inline byte UTP_Version(PacketFormatV1 const* pf)
+inline uint8_t UTP_Version(PacketFormatV1 const* pf)
 {
 	// Any extension type is valid: BEP 29 lets receivers skip the ones they do not know.
 	return (pf->type() < ST_NUM_STATES ? pf->version() : 0);
@@ -299,12 +303,13 @@ inline byte UTP_Version(PacketFormatV1 const* pf)
 // payload starts, or nullptr if an extension runs past the end of the packet or extension bits
 // are not 8 bytes long. Points `*sack` and `*bits`, if given, at the selective ACK and the
 // extension bits the chain has.
-[[nodiscard]] static inline const byte *parse_extensions(const byte *const packet, size_t const len,
-	const byte **const sack = nullptr, const byte **const bits = nullptr) noexcept
+[[nodiscard]] static inline const uint8_t *parse_extensions(const uint8_t *const packet,
+	size_t const len, const uint8_t **const sack = nullptr,
+	const uint8_t **const bits = nullptr) noexcept
 {
-	const byte *const end = packet + len;
-	const byte *p = packet + sizeof(PacketFormatV1);
-	uint type = ((const PacketFormatV1*)packet)->ext;
+	const uint8_t *const end = packet + len;
+	const uint8_t *p = packet + sizeof(PacketFormatV1);
+	unsigned type = ((const PacketFormatV1*)packet)->ext;
 	while (type != 0) {
 		// an extension: the next one's type, its length, then its bytes
 		if (end - p < 2 || end - p - 2 < p[1]) return nullptr;

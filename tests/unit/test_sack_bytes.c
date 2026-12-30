@@ -9,10 +9,10 @@ enum { MTU = 1452, SYN_SEQ = 1000, FLIGHT = 40 };
 
 // The max_window libutp logs after a STATE packet that selectively acks
 // one packet of a full flight, followed by one byte `after` past its mask.
-static long window_after_sack(const struct test_peer *peer, byte after)
+static long window_after_sack(const struct test_peer *peer, uint8_t after)
 {
 	struct test_conn c = test_connected(peer, MTU, 10, SYN_SEQ);
-	uint16 first = 0;
+	uint16_t first = 0;
 	size_t sent = 0;
 	for (int round = 0; round < 50 && sent < FLIGHT; round++) {
 		test_conn_grow(&c, 1);
@@ -21,10 +21,10 @@ static long window_after_sack(const struct test_peer *peer, byte after)
 	// bit 32 of the mask would be seq_nr ack_nr + 34: in flight
 	test_expect(sent >= FLIGHT, "sack bytes %s: a flight of %d packets (got %zu)", peer->name, FLIGHT, sent);
 
-	uint16 const ack_nr = (uint16)(first - 1);
+	uint16_t const ack_nr = (uint16_t)(first - 1);
 	struct test_pkt p = test_conn_pkt(&c, TEST_ST_STATE, c.peer_seq);
 	p.ack_nr = ack_nr;
-	p.sack = test_sack_bit(ack_nr, (uint16)(first + 1));
+	p.sack = test_sack_bit(ack_nr, (uint16_t)(first + 1));
 	p.sack_len = 4;
 	p.data = &after;
 	p.len = 1;

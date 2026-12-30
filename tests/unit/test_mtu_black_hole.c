@@ -144,10 +144,10 @@ static void check_lone_probe(const struct test_peer *peer)
 	test_conn_ack(&c, test_seq_of(test_sent));
 	int const floor = test_last_mtu("ACK").floor;
 	// at most two packets after the probe: more would raise duplicate ACKs
-	uint16 const probe = test_write_until_probe(&c, 3 * (size_t)(floor - TEST_HEADER), 1);
-	uint16 const before = (uint16)(probe - 1);
-	uint32 sack = 0;
-	for (uint16 seq = (uint16)(probe + 1); seq != (uint16)(test_seq_of(test_sent) + 1); seq++)
+	uint16_t const probe = test_write_until_probe(&c, 3 * (size_t)(floor - TEST_HEADER), 1);
+	uint16_t const before = (uint16_t)(probe - 1);
+	uint32_t sack = 0;
+	for (uint16_t seq = (uint16_t)(probe + 1); seq != (uint16_t)(test_seq_of(test_sent) + 1); seq++)
 		sack |= test_sack_bit(before, seq);
 	test_conn_sack(&c, before, sack);
 	lose_all(&c, 0, 3);

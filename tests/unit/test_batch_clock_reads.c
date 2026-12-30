@@ -8,18 +8,18 @@ enum { HEADER = 20, UDP_MTU = 576, DATA_SIZE = UDP_MTU - HEADER, SEND_PAUSE_MS =
 static unsigned us_reads;
 static int pause_next_send;
 
-static uint32 packet_timestamp(const byte *p)
+static uint32_t packet_timestamp(const uint8_t *p)
 {
 	return test_be32(p + 4);
 }
 
-static uint64 on_ms(utp_callback_arguments *a)
+static uint64_t on_ms(utp_callback_arguments *a)
 {
 	(void)a;
 	return test_now_ms;
 }
 
-static uint64 on_mtu(utp_callback_arguments *a)
+static uint64_t on_mtu(utp_callback_arguments *a)
 {
 	(void)a;
 	return UDP_MTU;
@@ -39,21 +39,21 @@ static void pause_send(void)
 	test_expect(now != (clock_t)-1, "read the CPU clock while sending");
 }
 
-static uint64 on_slow_callback(utp_callback_arguments *a)
+static uint64_t on_slow_callback(utp_callback_arguments *a)
 {
 	(void)a;
 	pause_send();
 	return 0;
 }
 
-static uint64 on_slow_eof(utp_callback_arguments *a)
+static uint64_t on_slow_eof(utp_callback_arguments *a)
 {
 	if (a->state == UTP_STATE_EOF)
 		pause_send();
 	return 0;
 }
 
-static uint64 on_send(utp_callback_arguments *a)
+static uint64_t on_send(utp_callback_arguments *a)
 {
 	test_on_sendto(a);
 	if (pause_next_send) {
@@ -120,8 +120,8 @@ static void check_deferred_ack_clock(void)
 	data.len = 1;
 	test_receive_pkt(c.ctx, c.peer, &data);
 	utp_issue_deferred_acks(c.ctx);
-	uint32 const first = packet_timestamp(test_sent);
-	data.seq_nr = (uint16)(c.peer_seq + 1);
+	uint32_t const first = packet_timestamp(test_sent);
+	data.seq_nr = (uint16_t)(c.peer_seq + 1);
 	test_receive_pkt(c.ctx, c.peer, &data);
 	struct test_pkt data2 = test_conn_pkt(&c2, TEST_ST_DATA, c2.peer_seq);
 	data2.data = test_data;
@@ -131,7 +131,7 @@ static void check_deferred_ack_clock(void)
 	pause_send();
 	pause_next_send = 1;
 	utp_issue_deferred_acks(c.ctx);
-	uint32 const second = packet_timestamp(test_sent);
+	uint32_t const second = packet_timestamp(test_sent);
 	test_expect(test_sent_count == before + 2 && second - first >= SEND_PAUSE_MS * 1000,
 		"a deferred ACK is stamped when it is sent (%u us after the one before)", (unsigned)(second - first));
 	test_expect(packet_timestamp(test_sent_nth(before)->head) == second,
@@ -139,7 +139,7 @@ static void check_deferred_ack_clock(void)
 	utp_destroy(c.ctx);
 }
 
-static uint64 on_slow_connect(utp_callback_arguments *a)
+static uint64_t on_slow_connect(utp_callback_arguments *a)
 {
 	pause_send();
 	test_expect(utp_write(a->socket, test_data, 10) == 10, "write from the connect callback");
@@ -151,8 +151,8 @@ static uint64 on_slow_connect(utp_callback_arguments *a)
 static void check_connect_then_send(void)
 {
 	struct test_conn c = default_clock_conn(on_slow_connect);
-	uint32 const syn_at = packet_timestamp(c.syn);
-	uint32 const flushed_at = packet_timestamp(test_sent);
+	uint32_t const syn_at = packet_timestamp(c.syn);
+	uint32_t const flushed_at = packet_timestamp(test_sent);
 	test_expect(test_type_of(test_sent) == TEST_ST_DATA && flushed_at - syn_at >= SEND_PAUSE_MS * 1000,
 		"the write from a slow connect callback is stamped after it (%u us later)", (unsigned)(flushed_at - syn_at));
 	utp_destroy(c.ctx);
@@ -164,16 +164,16 @@ static void check_connect_then_send(void)
 // SYN-ACK after a slow UTP_ON_ACCEPT.
 static void check_callback_then_send(void)
 {
-	uint32 const pause_us = SEND_PAUSE_MS * 1000;
+	uint32_t const pause_us = SEND_PAUSE_MS * 1000;
 
 	struct test_conn c = default_clock_conn(NULL);
 	utp_set_callback(c.ctx, UTP_ON_DELAY_SAMPLE, on_slow_callback);
 	test_expect(utp_write(c.s, test_data, 10) == 10, "send a packet before the FIN");
-	uint32 const sent_at = packet_timestamp(test_sent);
+	uint32_t const sent_at = packet_timestamp(test_sent);
 	c.peer_ack = test_seq_of(test_sent);
 	struct test_pkt const fin_ack = test_conn_pkt(&c, TEST_ST_FIN, c.peer_seq);
 	test_receive_pkt(c.ctx, c.peer, &fin_ack);
-	uint32 const acked_after_delay = packet_timestamp(test_sent);
+	uint32_t const acked_after_delay = packet_timestamp(test_sent);
 	test_expect(test_type_of(test_sent) == TEST_ST_STATE && acked_after_delay - sent_at >= pause_us,
 		"the FIN's ACK after a slow delay sample is stamped after it (%u us later)",
 		(unsigned)(acked_after_delay - sent_at));
@@ -182,10 +182,10 @@ static void check_callback_then_send(void)
 	c = default_clock_conn(NULL);
 	utp_set_callback(c.ctx, UTP_ON_STATE_CHANGE, on_slow_eof);
 	test_expect(utp_write(c.s, test_data, 10) == 10, "send a packet just before the FIN");
-	uint32 const last_at = packet_timestamp(test_sent);
+	uint32_t const last_at = packet_timestamp(test_sent);
 	struct test_pkt const fin = test_conn_pkt(&c, TEST_ST_FIN, c.peer_seq);
 	test_receive_pkt(c.ctx, c.peer, &fin);
-	uint32 const acked_at = packet_timestamp(test_sent);
+	uint32_t const acked_at = packet_timestamp(test_sent);
 	test_expect(test_type_of(test_sent) == TEST_ST_STATE && acked_at - last_at >= pause_us,
 		"the FIN's ACK after a slow EOF is stamped after it (%u us later)", (unsigned)(acked_at - last_at));
 
@@ -193,27 +193,27 @@ static void check_callback_then_send(void)
 	struct test_peer const other = test_other_port(c.peer);
 	struct test_pkt syn = test_pkt(TEST_ST_SYN, 0x2000, 300, 0);
 	// Non-zero timestamp before acked_at so the SYN-ACK reports a real arrival delay.
-	uint32 const syn_offset = acked_at == 7000 ? 7001 : 7000;
+	uint32_t const syn_offset = acked_at == 7000 ? 7001 : 7000;
 	syn.tv_usec = acked_at - syn_offset;
 	test_receive_pkt(c.ctx, &other, &syn);
-	uint32 const accepted_at = packet_timestamp(test_sent);
-	uint32 const syn_delay = test_be32(test_sent + 8);
-	uint32 const arrived_at = syn.tv_usec + syn_delay;
+	uint32_t const accepted_at = packet_timestamp(test_sent);
+	uint32_t const syn_delay = test_be32(test_sent + 8);
+	uint32_t const arrived_at = syn.tv_usec + syn_delay;
 	test_expect(test_ack_of(test_sent) == 300 && accepted_at - acked_at >= pause_us,
 		"the SYN-ACK after a slow accept is stamped after it (%u us later)",
 		(unsigned)(accepted_at - acked_at));
 	test_expect(syn_delay >= syn_offset
-		&& (uint32)(arrived_at - acked_at) < accepted_at - acked_at
-		&& (uint32)(accepted_at - arrived_at) >= pause_us,
+		&& (uint32_t)(arrived_at - acked_at) < accepted_at - acked_at
+		&& (uint32_t)(accepted_at - arrived_at) >= pause_us,
 		"the SYN-ACK's delay skips the slow accept (delay %u us, hold %u us)",
 		(unsigned)syn_delay, (unsigned)(accepted_at - arrived_at));
 	utp_destroy(c.ctx);
 }
 
-static uint64 on_socket_us(utp_callback_arguments *a)
+static uint64_t on_socket_us(utp_callback_arguments *a)
 {
 	++us_reads;
-	const uint64 *now = a->socket ? utp_get_userdata(a->socket) : NULL;
+	const uint64_t *now = a->socket ? utp_get_userdata(a->socket) : NULL;
 	test_expect(now != NULL, "custom microsecond clock receives the socket");
 	return now ? *now : 0;
 }
@@ -222,7 +222,7 @@ static void check_socket_clock(void)
 {
 	struct test_conn c = test_connected(&test_ipv4, UDP_MTU, 20, 1000);
 	utp_context *ctx = c.ctx;
-	uint64 socket_time = 1030000;
+	uint64_t socket_time = 1030000;
 	utp_set_userdata(c.s, &socket_time);
 	utp_set_callback(ctx, UTP_GET_MICROSECONDS, on_socket_us);
 	struct test_pkt data = test_conn_pkt(&c, TEST_ST_DATA, c.peer_seq);
@@ -242,16 +242,16 @@ static void check_socket_clock(void)
 }
 
 static unsigned ms_reads, clock_us_reads;
-static uint64 socket_ahead_ms;
+static uint64_t socket_ahead_ms;
 
 // A socket-specific clock: sockets read socket_ahead_ms ahead of the context.
-static uint64 on_count_ms(utp_callback_arguments *a)
+static uint64_t on_count_ms(utp_callback_arguments *a)
 {
 	++ms_reads;
 	return test_now_ms + (a->socket != NULL ? socket_ahead_ms : 0);
 }
 
-static uint64 on_count_us(utp_callback_arguments *a)
+static uint64_t on_count_us(utp_callback_arguments *a)
 {
 	(void)a;
 	++clock_us_reads;
@@ -295,20 +295,30 @@ static void check_custom_clock_reads(void)
 	utp_destroy(ctx);
 
 	struct test_conn c = test_connected(&test_ipv4, UDP_MTU, 20, 1000);
+	struct test_conn c2 = connect_on(c.ctx, &other);
 	count_clock_reads(c.ctx);
-	struct test_pkt data = test_conn_pkt(&c, TEST_ST_DATA, c.peer_seq);
-	data.data = test_data;
-	data.len = 1;
-	test_receive_pkt(c.ctx, c.peer, &data);
-	ms_reads = 0;
+	test_send_seq(&c, c.peer_seq, 1);
+	test_send_seq(&c2, c2.peer_seq, 1);
+	size_t const acks = test_sent_count;
+	ms_reads = clock_us_reads = 0;
 	utp_issue_deferred_acks(c.ctx);
-	test_expect(ms_reads == 0, "a deferred ACK does not read the millisecond clock (%u reads)", ms_reads);
+	test_expect(test_sent_count == acks + 2 && ms_reads == 1 && clock_us_reads == 2,
+		"deferred ACK batch reads ms once and us per send (%zu ACKs, %u ms, %u us)",
+		test_sent_count - acks, ms_reads, clock_us_reads);
+
+	ms_reads = clock_us_reads = 0;
+	utp_issue_deferred_acks(c.ctx);
+	test_expect(ms_reads == 0 && clock_us_reads == 0,
+		"empty deferred ACK list reads no clock (%u ms, %u us)", ms_reads, clock_us_reads);
 
 	ms_reads = 0;
-	test_expect(utp_write(c.s, test_data, 10) == 10, "write one packet");
-	test_expect(ms_reads == 1, "a write reads the millisecond clock once, not per packet (%u reads)", ms_reads);
+	size_t const sent = test_sent_count;
+	test_expect(utp_write(c.s, test_data, 2 * DATA_SIZE) == 2 * DATA_SIZE
+		&& test_sent_count == sent + 2, "one write emits two packets");
+	test_expect(ms_reads == 1,
+		"a write reads the millisecond clock once, not per packet (%u reads)", ms_reads);
 
-	struct test_pkt const fin = test_conn_pkt(&c, TEST_ST_FIN, (uint16)(c.peer_seq + 1));
+	struct test_pkt const fin = test_conn_pkt(&c, TEST_ST_FIN, (uint16_t)(c.peer_seq + 1));
 	test_receive_pkt(c.ctx, c.peer, &fin);
 	ms_reads = clock_us_reads = 0;
 	utp_close(c.s);
@@ -317,15 +327,34 @@ static void check_custom_clock_reads(void)
 	utp_destroy(c.ctx);
 }
 
+// The keepalive counts its 29 s from a deferred ACK, not from the call that last read the clock.
+static void check_deferred_ack_keepalive(void)
+{
+	struct test_conn c = test_connected(&test_ipv4, UDP_MTU, 20, 1000);
+	test_send_seq(&c, c.peer_seq, 1);
+	test_now_ms += 10000;
+	test_expect(test_flush_ack(&c) && test_ack_of(test_sent) == c.peer_seq, "the DATA is acked");
+	size_t const before = test_sent_count;
+	test_now_ms += 28000;
+	utp_check_timeouts(c.ctx);
+	test_expect(test_sent_count == before, "no keepalive 28 s after a deferred ACK");
+	test_now_ms += 1000;
+	utp_check_timeouts(c.ctx);
+	test_expect(test_sent_count == before + 1 && test_type_of(test_sent) == TEST_ST_STATE
+		&& test_ack_of(test_sent) == (uint16_t)(c.peer_seq - 1),
+		"a keepalive 29 s after a deferred ACK");
+	utp_destroy(c.ctx);
+}
+
 static utp_socket *other_socket;
 
 // other_socket's clock is 5 s behind the context's.
-static uint64 on_behind_ms(utp_callback_arguments *a)
+static uint64_t on_behind_ms(utp_callback_arguments *a)
 {
 	return a->socket != NULL && a->socket == other_socket ? test_now_ms - 5000 : test_now_ms;
 }
 
-static uint64 on_read_write_other(utp_callback_arguments *a)
+static uint64_t on_read_write_other(utp_callback_arguments *a)
 {
 	(void)a;
 	test_expect(utp_write(other_socket, test_data, 10) == 10, "write on the other socket");
@@ -347,7 +376,7 @@ static void check_write_in_callback_keeps_time(void)
 	utp_set_callback(c.ctx, UTP_GET_MILLISECONDS, on_behind_ms);
 	utp_set_callback(c.ctx, UTP_ON_READ, on_read_write_other);
 	// the FIN arrives before the DATA that it follows
-	struct test_pkt const fin = test_conn_pkt(&c, TEST_ST_FIN, (uint16)(c.peer_seq + 1));
+	struct test_pkt const fin = test_conn_pkt(&c, TEST_ST_FIN, (uint16_t)(c.peer_seq + 1));
 	test_receive_pkt(c.ctx, c.peer, &fin);
 	test_send_seq(&c, c.peer_seq, 10);
 	test_now_ms += 10;
@@ -365,6 +394,7 @@ int main(void)
 	check_connect_then_send();
 	check_socket_clock();
 	check_custom_clock_reads();
+	check_deferred_ack_keepalive();
 	check_write_in_callback_keeps_time();
 	return test_result();
 }

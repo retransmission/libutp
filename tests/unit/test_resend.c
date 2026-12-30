@@ -4,13 +4,13 @@ enum { UDP_MTU = 576, FLIGHT = 5 }; // the IPv4 floor: no MTU probes
 
 struct flight {
 	struct test_conn c;
-	uint16 first, last;
+	uint16_t first, last;
 };
 
 // A connection whose SYN has seq_nr `seq`, with FLIGHT or more DATA packets
 // unacked. utp_write() sends only what the window allows, so ACK each
 // flight until one is that large.
-static struct flight send_flight(uint16 seq)
+static struct flight send_flight(uint16_t seq)
 {
 	struct flight f;
 	f.c = test_connected(&test_ipv4, UDP_MTU, 10, seq);
@@ -31,17 +31,17 @@ static struct flight send_flight(uint16 seq)
 // after its first: the first is lost (DUPLICATE_ACKS_BEFORE_RESEND).
 static void sack_three_after_first(struct flight *f)
 {
-	const uint16 ack_nr = (uint16)(f->first - 1);
-	const uint32 sack = test_sack_bit(ack_nr, (uint16)(f->first + 1)) |
-		test_sack_bit(ack_nr, (uint16)(f->first + 2)) |
-		test_sack_bit(ack_nr, (uint16)(f->first + 3));
+	const uint16_t ack_nr = (uint16_t)(f->first - 1);
+	const uint32_t sack = test_sack_bit(ack_nr, (uint16_t)(f->first + 1)) |
+		test_sack_bit(ack_nr, (uint16_t)(f->first + 2)) |
+		test_sack_bit(ack_nr, (uint16_t)(f->first + 3));
 	test_now_ms += 10;
 	test_conn_sack(&f->c, ack_nr, sack);
 }
 
 // Check timeouts each second until a packet goes out: it must be the
 // flight's first.
-static void next_resend(const struct flight *f, uint16 seq, const char *by)
+static void next_resend(const struct flight *f, uint16_t seq, const char *by)
 {
 	const size_t before = test_sent_count;
 	for (int i = 0; i < 10 && test_sent_count == before; i++) {
@@ -56,7 +56,7 @@ static void next_resend(const struct flight *f, uint16 seq, const char *by)
 
 // Let the flight time out: first the tail loss probe, then the RTO resends
 // its first packet.
-static void time_out(const struct flight *f, uint16 seq)
+static void time_out(const struct flight *f, uint16_t seq)
 {
 	next_resend(f, seq, "tail loss probe");
 	next_resend(f, seq, "timeout");
@@ -64,7 +64,7 @@ static void time_out(const struct flight *f, uint16 seq)
 
 // A selective ACK of three packets after a lost one resends the lost one
 // at once, with no timeout.
-static void check_sack_resend(uint16 seq)
+static void check_sack_resend(uint16_t seq)
 {
 	struct flight f = send_flight(seq);
 	const size_t before = test_sent_count;
@@ -78,7 +78,7 @@ static void check_sack_resend(uint16 seq)
 
 // After a timeout, each ACK inside the timed-out flight resends the next
 // packet of it. Slow start may send more after it.
-static void check_timeout_resend(uint16 seq)
+static void check_timeout_resend(uint16_t seq)
 {
 	struct flight f = send_flight(seq);
 	time_out(&f, seq);
@@ -87,16 +87,16 @@ static void check_timeout_resend(uint16 seq)
 	// the timeout already resent the oldest packet, so nothing goes out.
 	size_t before = test_sent_count;
 	test_now_ms += 10;
-	test_conn_ack(&f.c, (uint16)(f.first - 1));
+	test_conn_ack(&f.c, (uint16_t)(f.first - 1));
 	test_expect(test_sent_count == before, "SYN %u: duplicate ACK resends nothing, got %zu sends",
 		(unsigned)seq, test_sent_count - before);
 	before = test_sent_count;
 	test_now_ms += 10;
 	test_conn_ack(&f.c, f.first);
 	test_expect(test_sent_count > before &&
-		test_seq_of(test_sent_nth(before)->head) == (uint16)(f.first + 1),
+		test_seq_of(test_sent_nth(before)->head) == (uint16_t)(f.first + 1),
 		"SYN %u: ACK of %u resends packet %u first, got %zu sends, first %u",
-		(unsigned)seq, (unsigned)f.first, (unsigned)(uint16)(f.first + 1),
+		(unsigned)seq, (unsigned)f.first, (unsigned)(uint16_t)(f.first + 1),
 		test_sent_count - before, (unsigned)test_seq_of(test_sent_nth(before)->head));
 	utp_destroy(f.c.ctx);
 }
@@ -105,7 +105,7 @@ static void check_timeout_resend(uint16 seq)
 // (`timeout` 0) or the timeout reached it does not resend the oldest packet
 // a second time. After the timeout, the window it opens resends the rest of
 // the flight.
-static void check_timeout_sack(uint16 seq, int timeout)
+static void check_timeout_sack(uint16_t seq, int timeout)
 {
 	struct flight f = send_flight(seq);
 	if (timeout)

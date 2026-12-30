@@ -20,35 +20,27 @@
  * THE SOFTWARE.
  */
 
+#include <stdint.h>
+#include <string.h>
+
 #include "utp_hash.h"
-#include "utp_types.h"
 
-#ifdef STRICT_ALIGN
-inline uint32 Read32(const void *p)
+uint32_t utp_hash_mem(const void *keyp, size_t keysize)
 {
-	uint32 tmp;
-	memcpy(&tmp, p, sizeof tmp);
-	return tmp;
-}
-#else
-inline uint32 Read32(const void *p) { return *(uint32*)p; }
-#endif
-
-uint utp_hash_mem(const void *keyp, size_t keysize)
-{
-	uint hash = 0;
-	uint n = keysize;
-	while (n >= 4) {
-		hash ^= Read32(keyp);
-		keyp = (byte*)keyp + sizeof(uint32);
+	const uint8_t *p = static_cast<const uint8_t *>(keyp);
+	uint32_t hash = 0;
+	while (keysize >= sizeof(uint32_t)) {
+		uint32_t word;
+		memcpy(&word, p, sizeof word);
+		hash ^= word;
+		p += sizeof(uint32_t);
 		hash = (hash << 13) | (hash >> 19);
-		n -= 4;
+		keysize -= sizeof(uint32_t);
 	}
-	while (n != 0) {
-		hash ^= *(byte*)keyp;
-		keyp = (byte*)keyp + sizeof(byte);
+	while (keysize != 0) {
+		hash ^= *p++;
 		hash = (hash << 8) | (hash >> 24);
-		n--;
+		keysize--;
 	}
 	return hash;
 }
