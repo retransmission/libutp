@@ -57,11 +57,12 @@ bool UTPSocket::probe_closed_window()
 			// A half-open peer gives up after a while: one new byte goes past its window.
 			max_window_user = 1;
 		} else {
-			send_window_probe();
-			if (in_close_wait() || state >= CS_RESET) return false;
+			// Set before the send: UTP_SENDTO may process the answer, which sets zerowindow_time and window_probes.
 			const unsigned answer_timeout = rto << window_probes;
 			zerowindow_time = ctx->current_ms + answer_timeout;
 			++window_probes;
+			send_window_probe();
+			if (in_close_wait() || state >= CS_RESET) return false;
 		}
 	}
 

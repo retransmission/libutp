@@ -328,6 +328,62 @@ static void check_fin_in_window_probe(const struct test_peer *peer)
 	utp_destroy(c.ctx);
 }
 
+static struct test_conn *answered_conn;
+static int answer_inside, answer_due, probes_sent;
+
+static void answer_window_probe(utp_callback_arguments *a)
+{
+	if (test_type_of(a->buf) != TEST_ST_DATA || a->len != TEST_HEADER + 1) return;
+	probes_sent++;
+	if (answer_inside) test_conn_ack(answered_conn, answered_conn->peer_ack);
+	else answer_due = 1;
+}
+
+// A closed socket behind a window of 0 gives up after the same probes, at the
+// same time, if the peer's answer is processed inside the probe's UTP_SENDTO,
+// as over an in-memory link, or after it.
+static void check_answer_in_window_probe(const struct test_peer *peer)
+{
+	uint32_t const window = test_peer_window;
+	int probes[2];
+	uint64_t freed[2];
+	for (answer_inside = 0; answer_inside < 2; answer_inside++) {
+		struct test_conn c = test_connected(peer, MTU, 10, SYN_SEQ);
+		test_expect(utp_write(c.s, test_data, 1) == 1,
+			"answer in probe %s: write first", peer->name);
+		c.peer_ack = test_seq_of(test_sent);
+		test_expect(utp_write(c.s, test_data, 50) == 50,
+			"answer in probe %s: write held", peer->name);
+		test_now_ms += 10;
+		test_peer_window = 0;
+		test_conn_ack(&c, c.peer_ack);
+		answered_conn = &c;
+		answer_due = probes_sent = 0;
+		test_sendto_hook = answer_window_probe;
+		utp_close(c.s);
+		uint64_t const start = test_now_ms;
+		while (test_on_destroying == 0 && test_now_ms < start + 60000) {
+			test_now_ms += 100;
+			utp_check_timeouts(c.ctx);
+			if (answer_due) {
+				answer_due = 0;
+				test_conn_ack(&c, c.peer_ack);
+			}
+		}
+		test_expect(test_on_destroying == 1 && test_error == UTP_ETIMEDOUT,
+			"answer in probe %s, inside %d: gave up (err %d, gone %d)",
+			peer->name, answer_inside, test_error, test_on_destroying);
+		probes[answer_inside] = probes_sent;
+		freed[answer_inside] = test_now_ms - start;
+		test_sendto_hook = NULL;
+		test_peer_window = window;
+		utp_destroy(c.ctx);
+	}
+	test_expect(probes[1] == probes[0] && freed[1] == freed[0],
+		"answer in probe %s: %d probes, %u ms; answered after the send: %d, %u ms",
+		peer->name, probes[1], (unsigned)freed[1], probes[0], (unsigned)freed[0]);
+}
+
 // On the tick the close wait expires, check_timeouts() aborts without flushing
 // a newly eligible queued packet onto the wire.
 static void check_flush_not_on_expiry(const struct test_peer *peer)
@@ -676,6 +732,7 @@ static void check_all(const struct test_peer *peer)
 	check_close_wait_bounds(peer);
 	check_close_wait_fallback_rto(peer);
 	check_fin_in_window_probe(peer);
+	check_answer_in_window_probe(peer);
 	check_flush_not_on_expiry(peer);
 	check_window_opens_late(peer);
 	for (int closes = 0; closes < 2; closes++)
