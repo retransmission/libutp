@@ -20,27 +20,39 @@
  * THE SOFTWARE.
  */
 
-#include <stdint.h>
-#include <string.h>
+#include <initializer_list>
 
 #include "utp_hash.h"
 
-uint32_t utp_hash_mem(const void *keyp, size_t keysize)
+static inline uint64_t rotl(uint64_t x, int bits)
 {
-	const uint8_t *p = static_cast<const uint8_t *>(keyp);
-	uint32_t hash = 0;
-	while (keysize >= sizeof(uint32_t)) {
-		uint32_t word;
-		memcpy(&word, p, sizeof word);
-		hash ^= word;
-		p += sizeof(uint32_t);
-		hash = (hash << 13) | (hash >> 19);
-		keysize -= sizeof(uint32_t);
+	return (x << bits) | (x >> (64 - bits));
+}
+
+// https://www.aumasson.jp/siphash/siphash.pdf: one round for each word, three to finish.
+uint64_t utp_siphash(const HashSecret &secret, uint64_t w0, uint64_t w1, uint64_t w2)
+{
+	uint64_t v0 = secret.k0 ^ 0x736f6d6570736575ULL;
+	uint64_t v1 = secret.k1 ^ 0x646f72616e646f6dULL;
+	uint64_t v2 = secret.k0 ^ 0x6c7967656e657261ULL;
+	uint64_t v3 = secret.k1 ^ 0x7465646279746573ULL;
+
+	const auto round = [&]() {
+		v0 += v1; v1 = rotl(v1, 13); v1 ^= v0; v0 = rotl(v0, 32);
+		v2 += v3; v3 = rotl(v3, 16); v3 ^= v2;
+		v0 += v3; v3 = rotl(v3, 21); v3 ^= v0;
+		v2 += v1; v1 = rotl(v1, 17); v1 ^= v2; v2 = rotl(v2, 32);
+	};
+
+	// the last word holds the input length in its top byte
+	for (const uint64_t word : { w0, w1, w2, uint64_t(24) << 56 }) {
+		v3 ^= word;
+		round();
+		v0 ^= word;
 	}
-	while (keysize != 0) {
-		hash ^= *p++;
-		hash = (hash << 8) | (hash >> 24);
-		keysize--;
-	}
-	return hash;
+	v2 ^= 0xff;
+	round();
+	round();
+	round();
+	return v0 ^ v1 ^ v2 ^ v3;
 }

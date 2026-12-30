@@ -69,8 +69,6 @@ struct PackedSockAddr {
 	// Writes the address to *out; returns its length.
 	[[nodiscard]] socklen_t to_sockaddr(PeerSockAddr *out) const;
 	const char *fmt(char *s, size_t len) const;
-
-	uint32_t compute_hash() const;
 };
 
 #endif //__UTP_PACKEDSOCKADDR_H__

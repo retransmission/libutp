@@ -64,6 +64,17 @@ const char *utp_state_names[] = {
 	"UTP_STATE_DESTROYING",
 };
 
+// From the OS, not from UTP_GET_RANDOM: the application sets that callback later, and may make it
+// predictable.
+static HashSecret random_hash_secret()
+{
+	const auto random64 = [] {
+		const uint64_t high = utp_default_get_random(NULL);
+		return high << 32 | utp_default_get_random(NULL);
+	};
+	return HashSecret{ random64(), random64() };
+}
+
 struct_utp_context::struct_utp_context()
 	: userdata(NULL)
 	, current_ms(0)
@@ -75,6 +86,7 @@ struct_utp_context::struct_utp_context()
 	, floor_us(false)
 	, us_clock_gen(0)
 	, last_utp_socket(NULL)
+	, utp_sockets(random_hash_secret())
 	, log_normal(false)
 	, log_mtu(false)
 	, log_debug(false)

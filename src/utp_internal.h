@@ -34,6 +34,7 @@
 
 #include "utp.h"
 #include "utp_callbacks.h"
+#include "utp_hash.h"
 #include "utp_templates.h"
 #include "utp_packedsockaddr.h"
 
@@ -86,21 +87,16 @@ struct UTPSocketKey {
 	bool operator == (const UTPSocketKey &other) const {
 		return recv_id == other.recv_id && addr == other.addr;
 	}
-
-	uint32_t compute_hash() const {
-		return recv_id ^ addr.compute_hash();
-	}
 };
 
-template<>
-struct std::hash<UTPSocketKey>
-{
-	// It's really important that we don't have duplicate keys in the hash table.
-	// If we do, we'll eventually crash. if we try to remove the second instance
-	// of the key, we'll accidentally remove the first instead. then later,
-	// checkTimeouts will try to access the second one's already freed memory.
+struct UTPSocketKeyHash {
+	HashSecret secret;
+
 	std::size_t operator()(const UTPSocketKey& key) const {
-		return key.compute_hash();
+		uint64_t ip[2];
+		memcpy(ip, &key.addr._in, sizeof(ip));
+		return std::size_t(utp_siphash(secret, ip[0], ip[1],
+			uint64_t(key.addr._scope_id) << 32 | uint32_t(key.addr._port) << 16 | key.recv_id));
 	}
 };
 
@@ -120,9 +116,12 @@ class UTPSocketHT {
 		}
 	};
 	using V = std::unique_ptr<Value, SocketDeleter>;
-	using Map = std::unordered_map<Key, V>;
+	using Map = std::unordered_map<Key, V, UTPSocketKeyHash>;
 
 public:
+	explicit UTPSocketHT(const HashSecret& secret)
+		: map_(0, UTPSocketKeyHash{ secret }) {}
+
 	~UTPSocketHT() {
 		clear();
 	}

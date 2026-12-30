@@ -26,7 +26,6 @@
 #include <assert.h>
 #include <stdio.h>
 
-#include "utp_hash.h"
 #include "utp_packedsockaddr.h"
 
 #include "libutp_inet_ntop.h"
@@ -53,10 +52,6 @@ bool PackedSockAddr::operator==(const PackedSockAddr& rhs) const
 bool PackedSockAddr::operator!=(const PackedSockAddr& rhs) const
 {
 	return !(*this == rhs);
-}
-
-uint32_t PackedSockAddr::compute_hash() const {
-	return utp_hash_mem(&_in, sizeof(_in)) ^ _port;
 }
 
 void PackedSockAddr::set(const sockaddr_storage* sa, socklen_t len)

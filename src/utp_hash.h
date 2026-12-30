@@ -23,9 +23,15 @@
 #ifndef __UTP_HASH_H__
 #define __UTP_HASH_H__
 
-#include <stddef.h>
 #include <stdint.h>
 
-uint32_t utp_hash_mem(const void *keyp, size_t keysize);
+// A secret that keeps a peer from choosing inputs with equal hashes.
+struct HashSecret {
+	uint64_t k0;
+	uint64_t k1;
+};
+
+// SipHash-1-3 of the 24 bytes w0, w1, w2, each little-endian.
+uint64_t utp_siphash(const HashSecret &secret, uint64_t w0, uint64_t w1, uint64_t w2);
 
 #endif //__UTP_HASH_H__
