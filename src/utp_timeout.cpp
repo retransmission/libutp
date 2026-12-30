@@ -31,6 +31,10 @@
 // 29 seconds determined from measuring many home NAT devices
 #define KEEPALIVE_INTERVAL 29000
 
+// A SYN fails after 3 unanswered resends, 15 s after the connect. An application that falls back
+// to TCP on this error needs it within its own handshake timeout: 30 s in Transmission.
+#define MAX_SYN_RESENDS 3
+
 // No data fits a window of 0, and a queued packet may not fit a small one: while a write
 // or that packet waits for the window to open, ask the peer for it. Without an answer,
 // ask again, and give up, when the timeouts below would for a packet. A closed socket
@@ -129,9 +133,8 @@ bool UTPSocket::retransmit_on_timeout()
 	// Increase RTO
 	const unsigned new_timeout = ignore_loss ? retransmit_timeout : retransmit_timeout * 2;
 
-	// A SYN gets only 2 resends.
 	if (gives_up(retransmit_count, retransmit_timeout)
-		|| (state == CS_SYN_SENT && retransmit_count >= 2)) {
+		|| (state == CS_SYN_SENT && retransmit_count >= MAX_SYN_RESENDS)) {
 		abort_connection(icmp_error >= 0 ? icmp_error : (int)UTP_ETIMEDOUT);
 		return false;
 	}
@@ -147,14 +150,6 @@ bool UTPSocket::retransmit_on_timeout()
 		OutgoingPacket *pkt = outbuf.get(seq_nr - i - 1);
 		if (pkt == 0 || pkt->transmissions == 0 || pkt->need_resend) continue;
 		mark_lost(pkt);
-	}
-
-	// the RTO resends the oldest packet below: a later timeout of it is a repeat. Not when
-	// it sends it for the first time: no copy of it was in flight, so the RTO set no ssthresh.
-	if (!ignore_loss && cur_window_packets > 0) {
-		OutgoingPacket *const resent = oldest_packet();
-		if (resent->transmissions > 0)
-			resent->timed_out = true;
 	}
 
 	if (cur_window_packets > 0) {

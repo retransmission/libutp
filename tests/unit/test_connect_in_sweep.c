@@ -77,9 +77,9 @@ static void sweep_with_syns(utp_context *ctx, const char *what, int add_on_resen
 		ids[i] = test_conn_id_of(test_sent);
 	}
 
-	// past the SYN's timeout of 3 s
+	// past the SYN's timeout of 1 s
 	test_sendto_hook = on_resent_syn;
-	test_now_ms += 4000;
+	test_now_ms += 1500;
 	utp_check_timeouts(ctx);
 	test_sendto_hook = NULL;
 

@@ -38,15 +38,15 @@ struct AckCount {
 	uint64_t max_sacked_send_nr = 0;
 };
 
+void raise_fallback_rto(UTPSocket *conn, unsigned backed_off) noexcept;
 AckCount count_acked(UTPSocket *conn, const PacketFormatV1 *pf1, const uint16_t pk_ack_nr,
 	const uint8_t *selack_ptr, const uint64_t time);
-void ack_sent_packets(UTPSocket *conn, const PacketFormatV1 *pf1, const uint16_t pk_ack_nr,
-	const uint64_t time, const int acks);
+int ack_sent_packets(UTPSocket *conn, const PacketFormatV1 *pf1, uint16_t pk_ack_nr,
+	const uint8_t *selack_ptr, uint64_t time, int acks, uint16_t (&resends)[MAX_EACK]);
 void count_duplicate_ack(UTPSocket *conn, const PacketFormatV1 *pf1, const uint16_t pk_ack_nr,
 	const uint8_t pk_flags, const uint8_t *selack_ptr, const AckCount &count, const uint64_t time);
-void resend_losses(UTPSocket *conn, const PacketFormatV1 *pf1, const uint16_t pk_ack_nr,
-	const uint8_t pk_flags, const uint8_t *selack_ptr, const bool dup_ack, const uint64_t time,
-	const uint64_t cut_send_nr);
+void resend_losses(UTPSocket *conn, uint16_t pk_ack_nr, uint8_t pk_flags,
+	const uint8_t *selack_ptr, const uint16_t *resends, int nr, uint64_t cut_send_nr);
 void resend_deferred_losses(UTPSocket *conn);
 
 #endif //__UTP_ACK_H__

@@ -667,8 +667,8 @@ struct UTPSocket {
 	bool retransmit_on_timeout();
 	void check_timeouts();
 	int ack_packet(uint16_t seq, uint64_t now, uint32_t peer_time, uint32_t peer_reply_micro);
-	void selective_ack(unsigned base, const uint8_t *mask, uint8_t len, bool dup_ack, uint64_t now,
-		uint32_t peer_time, uint32_t peer_reply_micro, uint64_t cut_send_nr);
+	int selective_ack(unsigned base, const uint8_t *mask, uint8_t len, bool dup_ack, uint64_t now,
+		uint32_t peer_time, uint32_t peer_reply_micro, uint16_t (&resends)[MAX_EACK]);
 	void resend_lost(uint16_t v, OutgoingPacket *pkt, uint64_t cut_send_nr);
 	int apply_ccontrol(size_t bytes_acked, size_t prev_peer_window, uint32_t actual_delay,
 		int64_t min_rtt, uint64_t now_us);

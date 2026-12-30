@@ -99,7 +99,7 @@ static int on_time(uint64_t ms, uint64_t want) { return ms >= want && ms <= want
 // The RTO of these connections, and the longest wait between two window probes, in ms
 enum { RTO = 250, MAX_DELAY = 15000 };
 // The RTO before the first round trip sample, in ms
-enum { INITIAL_RTO = 3000 };
+enum { INITIAL_RTO = 1000 };
 
 // Behind a peer window too small for a full packet, nothing goes out for `delay` ms.
 // Then the socket is writable, and exactly one packet goes out, of `probe` bytes.
@@ -702,6 +702,232 @@ static void check_window_probe_close_long_rto(const struct test_peer *peer)
 	utp_destroy(c.ctx);
 }
 
+// An ACK that raises the RTO (fallback RTO after timeouts, or the first RTT sample) while
+// closing or shrinking the peer window must schedule the window probe using the updated RTO.
+static void check_window_probe_after_rto_update(const struct test_peer *peer)
+{
+	// Fallback RTO: 2 timeouts back retransmit_timeout to 4 s before the ACK arrives with window 0.
+	struct test_conn c = test_accept(peer, 77, 500);
+	test_send_str(&c, TEST_ST_DATA, c.peer_seq++, "hello");
+	utp_issue_deferred_acks(c.ctx);
+	test_expect(utp_write(c.s, test_data, 100) == 100, "rto update fallback %s: write", peer->name);
+	uint16_t const seq = test_seq_of(test_sent);
+	for (int t = 0; t < 3500; t += 100) {
+		test_now_ms += 100;
+		utp_check_timeouts(c.ctx);
+	}
+	ack_with_window(&c, 0);
+	(void)utp_write(c.s, test_data, sizeof test_data);
+	uint64_t const waited = wait_for_packet(&c);
+	test_expect(on_time(waited, 4000) && is_zero_window_probe(seq),
+		"rto update fallback %s: probe after %u ms (want 4000)", peer->name, (unsigned)waited);
+	utp_destroy(c.ctx);
+
+	// First RTT sample of 800 ms sets rto = 800 + 4 * 400 = 2400 ms on an ACK with a small window.
+	c = test_accept(peer, 78, 500);
+	test_send_str(&c, TEST_ST_DATA, c.peer_seq++, "hello");
+	utp_issue_deferred_acks(c.ctx);
+	test_expect(utp_write(c.s, test_data, 100) == 100, "rto update sample %s: write", peer->name);
+	test_now_ms += 800;
+	ack_with_window(&c, 100);
+	expect_window_probe(&c, peer->name, 2400, 100);
+	utp_destroy(c.ctx);
+}
+
+// An accepted connection behind a zero peer window with a blocked write and no RTT sample.
+static struct test_conn accepted_zero_window(const struct test_peer *peer, uint16_t id,
+	uint16_t *acked)
+{
+	struct test_conn c = test_accept(peer, id, 500);
+	*acked = (uint16_t)(test_seq_of(c.syn) - 1);
+	test_peer_window = 0;
+	test_send_str(&c, TEST_ST_DATA, c.peer_seq++, "hello");
+	utp_issue_deferred_acks(c.ctx);
+	(void)utp_write(c.s, test_data, sizeof test_data);
+	return c;
+}
+
+// Resent window probes answered before the first RTT sample raise the fallback RTO, so later
+// probes wait according to the backed-off timeout rather than restarting from 1 s.
+static void check_zero_window_probe_fallback_rto(const struct test_peer *peer)
+{
+	uint16_t acked;
+	struct test_conn c = accepted_zero_window(peer, 79, &acked);
+	// Probes 0, 1, 2 at +1 s, +2 s, +4 s (window_probes reaches 3 -> fallback RTO 4 s).
+	static uint64_t const gaps[] = { INITIAL_RTO, INITIAL_RTO, 2000 };
+	for (size_t i = 0; i < sizeof gaps / sizeof gaps[0]; i++) {
+		uint64_t const waited = wait_for_packet(&c);
+		test_expect(on_time(waited, gaps[i]) && is_zero_window_probe(acked),
+			"probe fallback %s: probe %zu after %u ms (want %u)", peer->name, i,
+			(unsigned)waited, (unsigned)gaps[i]);
+	}
+	test_now_ms += 500;
+	test_conn_ack(&c, acked);
+	// Fallback RTO 4 s doubled by window_probe_backoff 1 -> next probe at 8 s.
+	uint64_t const waited = wait_for_packet(&c);
+	test_expect(on_time(waited, 8000) && is_zero_window_probe(acked),
+		"probe fallback %s: next probe after %u ms (want 8000)", peer->name, (unsigned)waited);
+	utp_destroy(c.ctx);
+
+	// Same resent probes answered with a small nonzero window (< packet size): fallback RTO
+	// (4 s) and backoff 1 still hold the socket unwritable for 8 s before a small write goes.
+	c = accepted_zero_window(peer, 80, &acked);
+	for (size_t i = 0; i < sizeof gaps / sizeof gaps[0]; i++)
+		(void)wait_for_packet(&c);
+	test_now_ms += 500;
+	test_peer_window = 100;
+	test_conn_ack(&c, acked);
+	expect_window_probe(&c, peer->name, 8000, 100);
+	utp_destroy(c.ctx);
+
+	// Closing after resent window probes: a delayed probe answer raises rto to 3 s, but must
+	// not lower ST_FIN's backed-off retransmit_timeout (16 s) and defeat gives_up().
+	c = accepted_zero_window(peer, 81, &acked);
+	for (int i = 0; i < 2; i++) (void)wait_for_packet(&c); // window_probes == 2
+	utp_close(c.s);
+	// 4 ST_FIN timeouts (1 + 2 + 4 + 8 = 15 s) leave retransmit_count == 4, timeout == 16 s.
+	for (int i = 0; i < 4; i++) (void)wait_for_packet(&c);
+	test_now_ms += 1000;
+	test_conn_ack(&c, acked);
+	test_now_ms += 16000;
+	utp_check_timeouts(c.ctx);
+	test_expect(test_error == UTP_ETIMEDOUT,
+		"probe close backoff %s: ST_FIN still gives up (error %d)", peer->name, test_error);
+	utp_destroy(c.ctx);
+}
+
+static utp_context *tick_in_sendto_ctx;
+
+static void on_sendto_tick_clock(utp_callback_arguments *a)
+{
+	(void)a;
+	if (!tick_in_sendto_ctx) return;
+	utp_context *const ctx = tick_in_sendto_ctx;
+	tick_in_sendto_ctx = NULL;
+	test_now_ms += 200;
+	utp_context_hold_time(ctx);
+	utp_context_clear_time(ctx);
+}
+
+// A SACK that updates rto while shrinking the peer window and fast-resending oldest must arm the
+// probe deadline with the new RTO before UTP_SENDTO runs, even if UTP_SENDTO advances the clock.
+static void check_window_probe_sack_rto_update(const struct test_peer *peer)
+{
+	if (test_initial_packets(peer) < 4) return;
+	struct test_conn c = test_accept(peer, 82, 500);
+	test_udp_mtu = MTU;
+	test_send_str(&c, TEST_ST_DATA, c.peer_seq++, "hello");
+	utp_issue_deferred_acks(c.ctx);
+	// Send a small oldest packet (40 B), 3 full packets, and queue a 40 B tail held by Nagle.
+	test_expect(utp_write(c.s, test_data, 40) == 40, "sack rto update %s: small first", peer->name);
+	uint16_t const first = test_seq_of(test_sent);
+	for (int i = 0; i < 3; i++)
+		test_expect(utp_write(c.s, test_data, PAYLOAD) == PAYLOAD, "sack rto update %s: full %d",
+			peer->name, i);
+	size_t const before_tail = test_sent_count;
+	test_expect(utp_write(c.s, test_data, 40) == 40 && test_sent_count == before_tail,
+		"sack rto update %s: 40 B tail waits behind Nagle", peer->name);
+	uint16_t const tail = (uint16_t)(first + 4);
+
+	// Three 800 ms RTT samples (first+1..3) shrink rtt_var 400 -> 300 -> 225 ms, setting
+	// rto = 800 + 4 * 225 = 1700 ms while triggering fast resend and shrinking window to 100 B.
+	// Carry peer_seq + 1 so a reordered DATA at peer_seq below can ACK `first` (emptying
+	// cur_window so window_probe_due() can fire) without overriding this packet's window timer.
+	test_now_ms += 800;
+	uint64_t const sack_ms = test_now_ms;
+	test_peer_window = 100;
+	tick_in_sendto_ctx = c.ctx;
+	test_sendto_hook = on_sendto_tick_clock;
+	c.peer_seq++;
+	test_conn_sack(&c, (uint16_t)(first - 1), 0x7);
+	test_sendto_hook = NULL;
+	tick_in_sendto_ctx = NULL;
+	test_expect(test_seq_of(test_sent) == first, "sack rto update %s: SACK fast-resends oldest",
+		peer->name);
+
+	// utp_close() queues ST_FIN after tail so Nagle no longer holds tail; acking the resent
+	// `first` via reordered DATA empties cur_window without changing rto (1700 ms) or the
+	// SACK's probe deadline.
+	size_t const before_close = test_sent_count;
+	utp_close(c.s);
+	test_expect(test_sent_count == before_close, "sack rto update %s: tail stays held on close",
+		peer->name);
+	c.peer_ack = first;
+	test_send_str(&c, TEST_ST_DATA, (uint16_t)(c.peer_seq - 1), "x");
+	utp_issue_deferred_acks(c.ctx);
+	size_t const before_wait = test_sent_count;
+	(void)wait_for_packet(&c);
+	uint64_t const waited = test_now_ms - sack_ms;
+	test_expect(on_time(waited, 1700) && test_seq_of(test_sent_nth(before_wait)->head) == tail,
+		"sack rto update %s: tail %u sent after %u ms (want 1700)", peer->name,
+		test_seq_of(test_sent_nth(before_wait)->head), (unsigned)waited);
+	utp_destroy(c.ctx);
+}
+
+// Raising fallback RTO on a probe's answer after resent probes:
+// - a held 60 B packet (alone or with ST_FIN queued behind it) released by a 60 B window;
+// - an ST_FIN sent immediately on a closed zero-window socket extends its timeout to 3 s.
+static void check_window_probe_release_fallback_rto(const struct test_peer *peer)
+{
+	for (int close = 0; close <= 1; close++) {
+		enum { QUEUED = 60 };
+		struct test_conn c = test_accept(peer, (uint16_t)(83 + close), 500);
+		test_udp_mtu = MTU;
+		test_send_str(&c, TEST_ST_DATA, c.peer_seq++, "hello");
+		utp_issue_deferred_acks(c.ctx);
+		(void)utp_write(c.s, test_data, 100);
+		uint16_t const first_acked = test_seq_of(test_sent);
+		(void)utp_write(c.s, test_data, QUEUED);
+		test_peer_window = 0;
+		test_received_us = (test_now_ms - 1) * 1000; // keep got_rtt false so rto stays 1 s
+		test_conn_ack(&c, first_acked);
+		test_received_us = 0;
+		if (close) utp_close(c.s);
+		// Send 2 probes (window_probes == 2 -> fallback RTO 3 s when answered).
+		for (int i = 0; i < 2; i++) (void)wait_for_packet(&c);
+		test_now_ms += 900;
+		size_t const before_open = test_sent_count;
+		test_peer_window = QUEUED;
+		test_conn_ack(&c, first_acked);
+		test_expect(test_sent_count >= before_open + 1
+			&& test_seq_of(test_sent_nth(before_open)->head) == (uint16_t)(first_acked + 1),
+			"probe release %s close %d: held packet goes out immediately (%zu sent)",
+			peer->name, close, test_sent_count - before_open);
+		// Must get a full 3 s fallback RTO rather than timing out on the 1 s initial timer.
+		test_now_ms += 2000;
+		utp_check_timeouts(c.ctx);
+		test_expect(test_timeouts == 0, "probe release %s close %d: %zu premature timeouts",
+			peer->name, close, test_timeouts);
+		test_now_ms += 1000;
+		utp_check_timeouts(c.ctx);
+		test_expect(test_timeouts == 1, "probe release %s close %d: timeout at 3 s (%zu)",
+			peer->name, close, test_timeouts);
+		utp_destroy(c.ctx);
+	}
+
+	// ST_FIN sent immediately after 2 window probes on a zero-window CS_CONNECTED_FULL socket:
+	// the probe's answer raises fallback RTO to 3 s and extends ST_FIN's timeout to 3 s.
+	uint16_t acked;
+	struct test_conn c = accepted_zero_window(peer, 85, &acked);
+	for (int i = 0; i < 2; i++) (void)wait_for_packet(&c); // window_probes == 2
+	size_t const before_close = test_sent_count;
+	utp_close(c.s);
+	test_expect(test_sent_count == before_close + 1 && test_type_of(test_sent) == TEST_ST_FIN,
+		"probe fin release %s: ST_FIN goes out on close", peer->name);
+	test_now_ms += 900;
+	test_conn_ack(&c, acked);
+	// 900 ms already elapsed since ST_FIN went out; fallback RTO 3 s leaves 2100 ms.
+	test_now_ms += 2000;
+	utp_check_timeouts(c.ctx);
+	test_expect(test_timeouts == 0, "probe fin release %s: %zu premature timeouts", peer->name,
+		test_timeouts);
+	test_now_ms += 100;
+	utp_check_timeouts(c.ctx);
+	test_expect(test_timeouts == 1, "probe fin release %s: timeout at 3 s (%zu)", peer->name,
+		test_timeouts);
+	utp_destroy(c.ctx);
+}
+
 // A packet lost (three selectively acked past it) halves the window. The
 // ACK that shows the loss grows it after the cut, by at most 3000 bytes: slow
 // start ends at the loss and does not double it first.
@@ -746,6 +972,10 @@ static void check_all(const struct test_peer *peer)
 	check_window_probe_mtu_shrinks(peer);
 	check_window_probe_close_after_stall(peer);
 	check_window_probe_close_long_rto(peer);
+	check_window_probe_after_rto_update(peer);
+	check_zero_window_probe_fallback_rto(peer);
+	check_window_probe_sack_rto_update(peer);
+	check_window_probe_release_fallback_rto(peer);
 	check_loss(peer);
 }
 

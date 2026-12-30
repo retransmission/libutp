@@ -77,10 +77,11 @@ static void check_cleared_time_stays_ahead(void)
 	test_expect(utp_context_set_time(ctx, ms, us) == 1, "set a time 10 s ahead");
 	utp_context_clear_time(ctx);
 	test_connect(ctx, &test_ipv4);
-	test_expect(utp_context_set_time(ctx, ms + 1000, (ms + 1000) * 1000) == 1, "set a time 1 s later");
+	test_expect(utp_context_set_time(ctx, ms + 500, (ms + 500) * 1000) == 1,
+		"set a time 500 ms later");
 	size_t const syns = test_sent_count;
 	utp_check_timeouts(ctx);
-	test_expect(test_sent_count == syns, "no SYN resend 1 s after the connect");
+	test_expect(test_sent_count == syns, "no SYN resend 500 ms after the connect");
 	utp_destroy(ctx);
 }
 
@@ -103,11 +104,11 @@ static void check_earlier_set_time_is_raised(void)
 		"earlier microsecond time is raised to the default read (%u vs %u)",
 		(unsigned)second_stamp, (unsigned)first_stamp);
 	utp_context_clear_time(ctx);
-	// Advance past TIMEOUT_CHECK_INTERVAL even at low uptime, still before the 3 s SYN timeout.
-	test_expect(utp_context_set_time(ctx, ms + 1000, us + 1000000) == 1, "set a time 1 s later");
+	// Advance past TIMEOUT_CHECK_INTERVAL even at low uptime, still before the 1 s SYN timeout.
+	test_expect(utp_context_set_time(ctx, ms + 500, us + 500000) == 1, "set a time 500 ms later");
 	size_t const syns = test_sent_count;
 	utp_check_timeouts(ctx);
-	test_expect(test_sent_count == syns, "no SYN resend 1 s after the connects");
+	test_expect(test_sent_count == syns, "no SYN resend 500 ms after the connects");
 	utp_destroy(ctx);
 }
 #endif

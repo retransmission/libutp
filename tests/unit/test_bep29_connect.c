@@ -160,7 +160,14 @@ static void check_repeated_syn_limit(const struct test_peer *peer)
 	test_send_str(&c, TEST_ST_DATA, c.peer_seq, "hello");
 	(void)utp_write(c.s, test_data, 10);
 	uint16_t const seq = test_seq_of(test_sent);
-	test_now_ms += 5000;
+	// 4 repeated SYNs raised the fallback RTO to its 8 s cap
+	size_t const sent = test_sent_count;
+	test_now_ms += 7900;
+	utp_check_timeouts(c.ctx);
+	test_expect(test_sent_count == sent,
+		"repeated syn limit %s: no DATA timeout before 8 s (%zu sent)", peer->name,
+		test_sent_count - sent);
+	test_now_ms += 100;
 	utp_check_timeouts(c.ctx);
 	test_expect(test_error < 0 && test_type_of(test_sent) == TEST_ST_DATA && test_seq_of(test_sent) == seq,
 		"repeated syn limit %s: the first timeout resends the DATA (error %d)", peer->name, test_error);
@@ -214,7 +221,7 @@ static void check_before_synack(const struct test_peer *peer, int type)
 		"before SYN-ACK %s: type %d is ignored", peer->name, type);
 
 	size_t const sent = test_sent_count;
-	test_now_ms += 3000;
+	test_now_ms += 1000;
 	utp_check_timeouts(c.ctx);
 	test_expect(test_sent_count == sent + 1 && test_type_of(test_sent) == TEST_ST_SYN
 		&& test_seq_of(test_sent) == SYN_SEQ && test_be32(test_sent + 8) == 0,
@@ -276,10 +283,10 @@ static void check_syn_ack_wrap(const struct test_peer *peer)
 	}
 }
 
-// An unanswered SYN is resent after 3 s, again after twice that, and the
-// connection fails with UTP_ETIMEDOUT at the third timeout. `early` is the
-// type of a non-SYN-ACK packet the peer sends first, or NO_PACKET: it changes
-// nothing.
+// An unanswered SYN is resent 3 times: after 1 s (BEP 29's initial timeout),
+// then after twice the wait before. The connection fails with UTP_ETIMEDOUT at
+// the fourth timeout. `early` is the type of a non-SYN-ACK packet the peer sends
+// first, or NO_PACKET: it changes nothing.
 static void check_syn_timeout(const struct test_peer *peer, int early)
 {
 	struct test_conn c = test_syn_sent(peer, 1452, SYN_SEQ);
@@ -302,13 +309,188 @@ static void check_syn_timeout(const struct test_peer *peer, int early)
 		}
 		if (test_error >= 0) failed_at = t;
 	}
-	test_expect(resends == 2 && resent_at[0] == 4000 && resent_at[1] == 10000,
-		"syn timeout %s, early type %d: %zu resends, at %u and %u ms "
-		"(want 4000 and 10000)", peer->name, early, resends,
-		(unsigned)resent_at[0], (unsigned)resent_at[1]);
-	test_expect(failed_at == 22000 && test_error == UTP_ETIMEDOUT,
+	// the SYN goes out at 1000 ms
+	test_expect(resends == 3 && resent_at[0] == 2000 && resent_at[1] == 4000
+		&& resent_at[2] == 8000,
+		"syn timeout %s, early type %d: %zu resends, at %u, %u and %u ms "
+		"(want 2000, 4000 and 8000)",
+		peer->name, early, resends, (unsigned)resent_at[0], (unsigned)resent_at[1],
+		(unsigned)resent_at[2]);
+	test_expect(failed_at == 16000 && test_error == UTP_ETIMEDOUT,
 		"syn timeout %s, early type %d: UTP_ETIMEDOUT at %u ms",
 		peer->name, early, (unsigned)failed_at);
+	utp_destroy(c.ctx);
+}
+
+// `ms` pass, with utp_check_timeouts() every 100 ms.
+static void wait_ms(utp_context *ctx, int ms)
+{
+	for (int t = 0; t < ms; t += 100) {
+		test_now_ms += 100;
+		utp_check_timeouts(ctx);
+	}
+}
+
+// A round trip of `rtt` ms, past the 1 s initial timeout:
+// - mode 0 (connecting): SYN is resent `first_resends` times before its ACK; no DATA is resent.
+// - mode 1 (accepted, no repeated SYN): first DATA is resent `first_resends` times, not later ones.
+// - mode 2 (accepted, `first_resends` repeated SYNs): connect raises the RTO, so no DATA is resent.
+static void check_long_round_trip(const struct test_peer *peer, int mode, int rtt,
+	size_t first_resends)
+{
+	enum { WRITES = 4 };
+	struct test_conn c;
+	uint32_t measured_rtt = 0;
+	if (mode > 0) {
+		c = test_accept(peer, 0x2000, 300);
+		if (mode == 2) {
+			struct test_pkt const syn = test_pkt(TEST_ST_SYN, 0x2000, 300, 0);
+			for (size_t i = 0; i < first_resends; i++)
+				test_receive_pkt(c.ctx, peer, &syn);
+		}
+		test_send_str(&c, TEST_ST_DATA, c.peer_seq++, "hello");
+		utp_issue_deferred_acks(c.ctx);
+	} else {
+		c = test_syn_sent(peer, 1452, 0x1001);
+		wait_ms(c.ctx, rtt);
+		test_expect(test_sent_count == 1 + first_resends,
+			"round trip %d ms %s: the SYN is resent %zu times, want %zu", rtt, peer->name,
+			test_sent_count - 1, first_resends);
+		test_conn_ack(&c, 0x1001);
+		test_expect(utp_get_rtt(c.s, &measured_rtt) == -1,
+			"round trip %d ms %s: resent SYN gives no RTT sample", rtt, peer->name);
+	}
+	for (int i = 0; i < WRITES; i++) {
+		size_t const before = test_sent_count;
+		test_expect(utp_write(c.s, test_data, 100) == 100, "round trip %d ms %s: write %d", rtt,
+			peer->name, i);
+		uint16_t const seq = test_seq_of(test_sent);
+		wait_ms(c.ctx, rtt);
+		size_t const resends = test_sent_count - before - 1;
+		size_t const want = (mode == 1 && i == 0) ? first_resends : 0;
+		test_expect(test_error < 0 && resends == want,
+			"round trip %d ms %s, mode %d write %d: %zu resends, want %zu (error %d)", rtt,
+			peer->name, mode, i, resends, want, test_error);
+		test_conn_ack(&c, seq);
+		if (want > 0) {
+			test_expect(utp_get_rtt(c.s, &measured_rtt) == -1,
+				"round trip %d ms %s, mode %d: resent write %d gives no RTT sample", rtt,
+				peer->name, mode, i);
+		} else {
+			test_expect(utp_get_rtt(c.s, &measured_rtt) == 0
+				&& measured_rtt == (uint32_t)rtt * 1000,
+				"round trip %d ms %s, mode %d write %d: RTT %u us, want %u", rtt, peer->name,
+				mode, i, measured_rtt, (uint32_t)rtt * 1000);
+		}
+	}
+	utp_destroy(c.ctx);
+}
+
+// Three SYN resends can bring three duplicate SYN-ACKs (with reply_micro 0, from a peer
+// that does not echo the SYN's timestamp) after the first SYN-ACK connects and the first
+// DATA goes out. With nothing sent after that DATA, they must not trigger a fast resend
+// or lose its RTT sample.
+static void check_duplicate_syn_acks(const struct test_peer *peer)
+{
+	struct test_conn c = test_syn_sent(peer, 1452, 0x1001);
+	wait_ms(c.ctx, 7500);
+	test_expect(test_sent_count == 4, "dup SYN-ACKs %s: 3 SYN resends (%zu sent)", peer->name,
+		test_sent_count);
+	struct test_pkt synack = test_conn_pkt(&c, TEST_ST_STATE, c.peer_seq);
+	synack.ack_nr = 0x1001;
+	synack.reply_micro = 0;
+	test_receive_pkt(c.ctx, peer, &synack);
+	test_expect(test_on_connect == 1, "dup SYN-ACKs %s: first SYN-ACK connects", peer->name);
+
+	test_expect(utp_write(c.s, test_data, 100) == 100, "dup SYN-ACKs %s: write first DATA",
+		peer->name);
+	uint16_t const data_seq = test_seq_of(test_sent);
+	size_t const sent = test_sent_count;
+	for (int i = 0; i < 3; i++) {
+		test_now_ms += 100;
+		synack.tv_usec = (uint32_t)(test_now_ms * 1000);
+		test_receive_pkt(c.ctx, peer, &synack);
+	}
+	test_expect(test_sent_count == sent,
+		"dup SYN-ACKs %s: 3 duplicate SYN-ACKs do not resend DATA (%zu extra)", peer->name,
+		test_sent_count - sent);
+	test_now_ms += 100;
+	test_conn_ack(&c, data_seq);
+	uint32_t rtt = 0;
+	test_expect(utp_get_rtt(c.s, &rtt) == 0,
+		"dup SYN-ACKs %s: first DATA ACK still gives an RTT sample", peer->name);
+	utp_destroy(c.ctx);
+}
+
+// A fast resend before the first RTT sample happened without a timeout: its ACK leaves the
+// initial 1 s timeout alone instead of raising it to the 3 s fallback.
+static void check_fast_resend_keeps_initial_rto(const struct test_peer *peer)
+{
+	if (test_initial_packets(peer) < 4) return;
+	struct test_conn c = test_accept(peer, 0x2000, 300);
+	test_send_str(&c, TEST_ST_DATA, c.peer_seq++, "hello");
+	utp_issue_deferred_acks(c.ctx);
+	uint16_t first;
+	size_t const n = test_conn_fill(&c, &first);
+	test_expect(n >= 4, "fast resend %s: 4 packets in initial flight (%zu)", peer->name, n);
+	test_now_ms += 20;
+	size_t const before = test_sent_count;
+	for (int i = 0; i < 3; i++) test_conn_ack(&c, (uint16_t)(first - 1));
+	test_expect(test_sent_count == before + 1 && test_seq_of(test_sent) == first,
+		"fast resend %s: 3 dupACKs resend packet %u", peer->name, first);
+	test_now_ms += 20;
+	test_conn_ack(&c, first);
+	// RACK resent first + 1; without a timeout, its RTO stays at the 1 s initial RTO
+	size_t const sent = test_sent_count;
+	int ms = 0;
+	for (; ms < 5000 && test_sent_count == sent; ms += 100) wait_ms(c.ctx, 100);
+	test_expect(ms == 1000, "fast resend %s: next timeout after %d ms, want 1000", peer->name, ms);
+	utp_destroy(c.ctx);
+}
+
+// Packets that are each lost once, on a short round trip: none gives a round trip
+// sample, and the timeout doubles for each, but stops at 8 s.
+static void check_lost_packets_timeout(const struct test_peer *peer)
+{
+	static int const want_ms[] = { 1000, 3000, 6000, 8000, 8000 };
+	struct test_conn c = test_accept(peer, 0x2000, 300);
+	test_send_str(&c, TEST_ST_DATA, c.peer_seq++, "hello");
+	utp_issue_deferred_acks(c.ctx);
+	for (size_t i = 0; i < sizeof want_ms / sizeof *want_ms; i++) {
+		test_expect(utp_write(c.s, test_data, 100) == 100,
+			"lost packet %zu %s: write", i, peer->name);
+		size_t const sent = test_sent_count;
+		int ms = 0;
+		for (; ms < 60000 && test_sent_count == sent; ms += 100) wait_ms(c.ctx, 100);
+		test_expect(ms == want_ms[i],
+			"lost packet %zu %s: resent after %d ms, want %d", i, peer->name, ms, want_ms[i]);
+		test_conn_ack(&c, test_seq_of(test_sent));
+	}
+	utp_destroy(c.ctx);
+}
+
+// A SACK of a first-transmission packet with an earlier arrival timestamp gives no RTT sample:
+// after earlier timeouts, it must still raise the fallback RTO instead of dropping back to 1 s.
+static void check_clock_back_sack_keeps_fallback_rto(const struct test_peer *peer)
+{
+	struct test_conn c = test_accept(peer, 0x2000, 300);
+	test_send_str(&c, TEST_ST_DATA, c.peer_seq++, "hello");
+	utp_issue_deferred_acks(c.ctx);
+	uint16_t first;
+	size_t const n = test_conn_fill(&c, &first);
+	test_expect(n >= 2, "clock-back SACK %s: at least 2 packets in flight (%zu)",
+		peer->name, n);
+	uint64_t const sent_us = test_now_ms * 1000;
+	// Two timeouts back retransmit_timeout to 4 s on `first`; `first + 1` stays unresent.
+	wait_ms(c.ctx, 3500);
+	test_received_us = sent_us - 1000;
+	test_conn_sack(&c, (uint16_t)(first - 1), 1);
+	test_received_us = 0;
+	size_t const sent = test_sent_count;
+	int ms = 0;
+	for (; ms < 6000 && test_sent_count == sent; ms += 100) wait_ms(c.ctx, 100);
+	test_expect(ms == 4000,
+		"clock-back SACK %s: next timeout after %d ms, want 4000", peer->name, ms);
 	utp_destroy(c.ctx);
 }
 
@@ -339,6 +521,14 @@ static void check_all(const struct test_peer *peer)
 	check_before_synack(peer, TEST_ST_DATA);
 	check_before_synack(peer, TEST_ST_FIN);
 	check_syn_ack_wrap(peer);
+	for (int mode = 0; mode < 3; mode++) {
+		check_long_round_trip(peer, mode, 1500, 1);
+		check_long_round_trip(peer, mode, 3500, 2);
+	}
+	check_duplicate_syn_acks(peer);
+	check_fast_resend_keeps_initial_rto(peer);
+	check_lost_packets_timeout(peer);
+	check_clock_back_sack_keeps_fallback_rto(peer);
 	check_syn_reset(peer);
 }
 

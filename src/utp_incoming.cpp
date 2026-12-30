@@ -57,8 +57,13 @@ static void utp_register_recv_packet(UTPSocket *conn, size_t len)
 }
 
 
-static void update_peer_window(UTPSocket *conn, const PacketFormatV1 *pf1, const uint16_t pk_seq_nr,
-	const uint16_t pk_ack_nr, const uint8_t pk_flags, const bool overtaken, const bool oldest_acked)
+enum class ProbeTimer : uint8_t { KEEP, RELEASE, ARM };
+
+// Returns how the caller should update zerowindow_time once ACK processing has updated rto:
+// RELEASE an unsent packet that the new window now fits, ARM a new probe deadline, or KEEP it.
+static ProbeTimer update_peer_window(UTPSocket *conn, const PacketFormatV1 *pf1,
+	const uint16_t pk_seq_nr, const uint16_t pk_ack_nr, const uint8_t pk_flags,
+	const bool overtaken, const bool oldest_acked)
 {
 	// Take the window only from a packet no older than the one it last came from, as TCP
 	// does (RFC 9293, SND.WL1 and SND.WL2). A resent packet can carry the window from when
@@ -90,11 +95,24 @@ static void update_peer_window(UTPSocket *conn, const PacketFormatV1 *pf1, const
 		? (newer_ack || keepalive) && !reordered
 		: !overtaken && !wrapping_compare_less(pk_seq_nr, conn->window_seq_nr, SEQ_NR_MASK)
 			&& (pk_seq_nr != conn->window_seq_nr || newer_ack);
+	ProbeTimer probe_timer = ProbeTimer::KEEP;
 	if (current) {
 		const bool held = conn->window_holds_oldest();
 		const size_t prev_window = conn->max_window_user;
 		conn->max_window_user = pf1->windowsize;
 		const bool holds = conn->window_holds_oldest();
+		// A resent window probe bypasses outbuf and ack_packet(): raise the fallback RTO here
+		// once the peer answers it before the first RTT sample. Also raise an unbacked-off
+		// retransmit timeout (e.g. an ST_FIN sent immediately over a zero window) to match.
+		if (!conn->got_rtt && conn->window_probes > 1) {
+			raise_fallback_rto(conn, conn->rto << (conn->window_probes - 1U));
+			if (conn->retransmit_timeout < conn->rto) {
+				const unsigned delta = conn->rto - conn->retransmit_timeout;
+				conn->retransmit_timeout = conn->rto;
+				if (!conn->in_close_wait() && conn->rto_timeout > 0)
+					conn->rto_timeout += delta;
+			}
+		}
 		// A peer that takes data again gets the next probe soon. One that answers a probe with
 		// a window still too small gets it later each time.
 		if (oldest_acked || (!holds && pf1->windowsize >= conn->get_packet_size()))
@@ -102,28 +120,29 @@ static void update_peer_window(UTPSocket *conn, const PacketFormatV1 *pf1, const
 		else if (conn->window_probes > 0
 			&& (conn->window_probe_backoff == 0 || conn->window_probe_delay() < MAX_WINDOW_PROBE_DELAY))
 			++conn->window_probe_backoff;
-		// The window probe is due this long after the window falls below a full packet. An ACK
-		// of a packet puts it off whatever the window: ack_packet() in ack_sent_packets() may
-		// raise the packet size above it. So does a probe's answer that still holds the queued
-		// packet. A repeated small window does not, nor a repeated 0 while a packet is held: a
-		// peer that sends it with data of its own would hold ours for good.
-		if (oldest_acked
-			|| (!held && (pf1->windowsize == 0 || prev_window >= conn->get_packet_size()))
-			|| (conn->window_probes > 0 && holds))
-			conn->zerowindow_time = conn->ctx->current_ms + conn->window_probe_delay();
-		conn->window_probes = 0;
-		// The held packet goes out now, also into a window below a full packet (flush_packets()),
-		// and its RTO starts here, not at the last timeout check.
+		// Releasing a held packet takes precedence: it goes out now, also into a window below a
+		// full packet (flush_packets()), and its RTO starts here, not at the last timeout check.
+		// Otherwise the window probe is due one window_probe_delay() after the window falls below
+		// a full packet. An ACK of a packet puts it off whatever the window: ack_packet() in
+		// ack_sent_packets() may raise the packet size above it. So does a probe's answer that
+		// still leaves the window too small. A repeated small window does not, nor a repeated 0
+		// while a packet is held: a peer that sends it with data of its own would hold ours for
+		// good.
 		if (held && !holds) {
-			conn->zerowindow_time = conn->ctx->current_ms;
-			if (!conn->in_close_wait())
-				conn->rto_timeout = conn->ctx->current_ms + conn->retransmit_timeout;
+			probe_timer = ProbeTimer::RELEASE;
+		} else if (oldest_acked
+			|| (!held && (pf1->windowsize == 0 || prev_window >= conn->get_packet_size()))
+			|| (conn->window_probes > 0
+				&& (holds || pf1->windowsize < conn->get_packet_size()))) {
+			probe_timer = ProbeTimer::ARM;
 		}
+		conn->window_probes = 0;
 		conn->window_seq_nr = pk_seq_nr;
 		if (!keepalive)
 			conn->window_ack_nr = pk_ack_nr;
 		conn->window_usec = pk_usec;
 	}
+	return probe_timer;
 }
 
 // Returns true if this packet completes a connection we opened.
@@ -143,6 +162,10 @@ static bool complete_connect(UTPSocket *conn, const uint16_t pk_ack_nr, const ui
 		|| (pk_flags == ST_FIN && pk_ack_nr == ((conn->seq_nr - 1) & ACK_NR_MASK)))) {
 		conn->state = CS_CONNECTED;
 		conn->max_window = conn->initial_window();
+		// A repeated SYN means our SYN-ACK was lost or the round trip exceeds the initial
+		// timeout: raise the fallback RTO as for a resent SYN (RFC 6298, 5.7).
+		if (conn->retransmit_count > 0)
+			raise_fallback_rto(conn, conn->rto << conn->retransmit_count);
 		// it counted the SYN-ACKs resent
 		conn->retransmit_count = 0;
 		conn->timeout_resent = false;
@@ -185,9 +208,8 @@ static void deliver_in_order(UTPSocket *conn, const uint8_t *data, const size_t 
 			// on_read may have closed or aborted the connection: then no EOF follows
 			if (conn->state == CS_CONNECTED || conn->state == CS_CONNECTED_FULL) {
 				conn->state = CS_GOT_FIN;
-				wait = (conn->got_rtt || conn->cur_window_packets > 0)
-					? (unsigned)clamp<uint64_t>(uint64_t(conn->rto) * 3, MIN_CLOSE_WAIT, MAX_CLOSE_WAIT)
-					: MIN_CLOSE_WAIT;
+				wait = (unsigned)clamp<uint64_t>(uint64_t(conn->rto) * 3,
+					MIN_CLOSE_WAIT, MAX_CLOSE_WAIT);
 				conn->rto_timeout = conn->ctx->current_ms + wait;
 
 				UTP_DEBUG_LOG(conn->log, "Posting EOF");
@@ -421,13 +443,30 @@ size_t utp_process_incoming(UTPSocket *conn, const uint8_t *packet, size_t len, 
 	// Before the window is taken: a peer that has sent data is not half open (peer_half_open()).
 	if (pk_flags == ST_DATA || pk_flags == ST_FIN) conn->peer_sent_data = true;
 
-	update_peer_window(conn, pf1, pk_seq_nr, pk_ack_nr, pk_flags, overtaken, oldest_acked);
+	const ProbeTimer probe_timer = update_peer_window(conn, pf1, pk_seq_nr, pk_ack_nr, pk_flags,
+		overtaken, oldest_acked);
 
 	const bool connected = complete_connect(conn, pk_ack_nr, pk_flags);
 
-	ack_sent_packets(conn, pf1, pk_ack_nr, time, acks);
+	uint16_t sack_resends[MAX_EACK];
+	const int sack_nr = ack_sent_packets(conn, pf1, pk_ack_nr, selack_ptr, time, acks,
+		sack_resends);
 
-	resend_losses(conn, pf1, pk_ack_nr, pk_flags, selack_ptr, acks == 0, time, cut_send_nr);
+	// Release a held packet, Nagle's tail, or an unsent FIN into even a small window
+	// (flush_packets()) with a fresh RTO. Otherwise arm the window probe once every ACK has
+	// updated rto, before resend_losses() can invoke UTP_SENDTO callbacks.
+	if (probe_timer == ProbeTimer::RELEASE
+		|| (conn->cur_window_packets == 1 && conn->oldest_packet()->transmissions == 0
+			&& !conn->window_holds_oldest())) {
+		conn->zerowindow_time = conn->ctx->current_ms;
+		conn->retransmit_timeout = conn->rto;
+		if (!conn->in_close_wait())
+			conn->rto_timeout = conn->ctx->current_ms + conn->retransmit_timeout;
+	} else if (probe_timer == ProbeTimer::ARM) {
+		conn->zerowindow_time = conn->ctx->current_ms + conn->window_probe_delay();
+	}
+
+	resend_losses(conn, pk_ack_nr, pk_flags, selack_ptr, sack_resends, sack_nr, cut_send_nr);
 
 	if (newly_acked && conn->in_close_wait() && conn->cur_window_packets > 0)
 		conn->extend_close_wait(conn->rto);
@@ -435,12 +474,11 @@ size_t utp_process_incoming(UTPSocket *conn, const uint8_t *packet, size_t len, 
 	// only apply the congestion controller on acks
 	// if we don't have a delay measurement, there's
 	// no point in invoking the congestion control.
-	// An ACK of only resent packets gives no round trip: cap the delay at the smoothed one,
-	// or skip the update if there is no round trip yet.
+	// An ACK of only resent packets, or a clock step back, gives no round trip:
+	// skip the update until we have one, or cap the delay at the smoothed one.
 	// After the loss checks above: a halving for loss ends slow start, so the ACK that shows the
 	// loss does not double the window.
-	if (actual_delay != 0 && acked_bytes >= 1
-		&& (min_rtt != std::numeric_limits<int64_t>::max() || conn->got_rtt)) {
+	if (actual_delay != 0 && acked_bytes >= 1 && conn->got_rtt) {
 		const int64_t rtt_cap = min_rtt != std::numeric_limits<int64_t>::max() ? min_rtt
 			: int64_t(std::min<uint64_t>(conn->rtt_us, std::numeric_limits<int64_t>::max()));
 		delay_sample_ms = conn->apply_ccontrol(acked_bytes, prev_peer_window, actual_delay,

@@ -204,7 +204,7 @@ static void check_lost_syns(const struct test_peer *peer)
 	utp_context *ctx = test_context(1452);
 	test_track(ctx);
 	struct test_conn c = { .ctx = ctx, .s = test_connect(ctx, peer), .peer = peer };
-	lose_all(&c, 0, 3);
+	lose_all(&c, 0, 4);
 	test_expect(test_error == UTP_ETIMEDOUT && !test_last_mtu("BLACK-HOLE").seen,
 		"lost SYNs %s: the connection times out, no black hole (error %d)", peer->name, test_error);
 	utp_destroy(ctx);

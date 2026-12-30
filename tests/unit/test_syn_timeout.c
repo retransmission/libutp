@@ -22,8 +22,8 @@ static void check_syn_timeout(uint16_t seq)
 	test_expect(test_sent_count == 1 && test_sent_len == sizeof syn &&
 		test_seq_of(syn) == seq, "sent SYN with sequence %u", (unsigned)seq);
 
-	// Leave the first SYN unacknowledged until its three-second timer expires.
-	test_now_ms += 3000;
+	// Leave the first SYN unacknowledged until its one-second timer expires.
+	test_now_ms += 1000;
 	utp_check_timeouts(ctx);
 	test_expect(test_sent_count == 2 && test_sent_len == sizeof syn &&
 		test_seq_of(test_sent) == seq, "retried SYN with sequence %u", (unsigned)seq);

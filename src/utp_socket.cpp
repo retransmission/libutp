@@ -29,6 +29,8 @@
 
 #include "utp_socket.h"
 
+#define INITIAL_RTO 1000 // ms, until the first round trip sample (BEP 29)
+
 char addrbuf[65];
 
 UTPSocket::~UTPSocket()
@@ -159,7 +161,7 @@ utp_socket*	utp_create_socket(utp_context *ctx)
 	conn->current_delay_sum		= 0;
 	conn->average_delay_base	= 0;
 	conn->retransmit_count		= 0;
-	conn->rto					= 3000;
+	conn->rto					= INITIAL_RTO;
 	conn->seq_nr				= 1;
 	conn->ack_nr				= 0;
 	conn->reading				= false;
@@ -314,7 +316,7 @@ int utp_connect(utp_socket *conn, const struct sockaddr *to, socklen_t tolen)
 			CUR_DELAY_SIZE, DELAY_BASE_HISTORY);
 
 	// Setup initial timeout timer.
-	conn->retransmit_timeout = 3000;
+	conn->retransmit_timeout = conn->rto;
 	conn->rto_timeout = conn->ctx->current_ms + conn->retransmit_timeout;
 
 	// Create the connect packet.

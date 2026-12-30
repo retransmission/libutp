@@ -11,6 +11,15 @@ static struct test_conn open_connection(void)
 	return test_connected(&test_ipv4, UDP_MTU, 0, 1000);
 }
 
+static struct test_conn accept_connection(const struct test_peer *peer)
+{
+	struct test_conn c = test_accept(peer, 0x2000, 300);
+	test_udp_mtu = UDP_MTU;
+	test_send_str(&c, TEST_ST_DATA, c.peer_seq++, "hello");
+	utp_issue_deferred_acks(c.ctx);
+	return c;
+}
+
 // Check every 100 ms, as often as utp_check_timeouts() runs (TIMEOUT_CHECK_INTERVAL), until
 // `expiries` timers have each resent the oldest packet.
 static void expire(utp_context *ctx, size_t expiries)
@@ -153,6 +162,112 @@ static void check_repeat_timeout_keeps_ssthresh(void)
 		test_now_ms += 20;
 		test_conn_ack(&c, test_seq_of(test_sent));
 	}
+	utp_destroy(c.ctx);
+}
+
+// An accepted connection has no round trip sample for its first data, and the round trip is past
+// the 1 s initial timeout. The timeout shows no loss, so slow start goes on after it: past ssthresh
+// the window would grow by at most 3000 bytes a round trip. For IPv6, UDP_MTU (576) is below the
+// 1232-byte IPv6 floor, exercising mtu_reset() shrinking mtu.floor on the first write.
+static void check_timeout_before_first_sample(const struct test_peer *peer)
+{
+	enum { RTT = 1500, ROUNDS = 4 };
+	struct test_conn c = accept_connection(peer);
+	uint16_t first;
+	size_t const n = test_conn_fill(&c, &first);
+	expire(c.ctx, 1);
+	test_expect(test_seq_of(test_sent) == first,
+		"no sample %s: the timeout resends the first data", peer->name);
+	test_now_ms += RTT - 1000;
+	test_conn_ack(&c, (uint16_t)(first + n - 1));
+
+	long const before = test_conn_round_trip(&c, RTT, 1000);
+	long window = 0;
+	for (int i = 0; i < ROUNDS; i++) window = test_conn_round_trip(&c, RTT, 1000);
+	test_expect(window > before + ROUNDS * 3000,
+		"no sample %s: slow start grows the window from %ld to %ld in %d round trips",
+		peer->name, before, window, ROUNDS);
+	utp_destroy(c.ctx);
+}
+
+// A timeout before the first RTT sample does not set ssthresh and must not mark the oldest packet
+// timed out: once a SACK gives an RTT sample, a later timeout of that packet still cuts ssthresh.
+static void check_later_timeout_after_first_sample(void)
+{
+	enum { ROUNDS = 6 };
+	struct test_conn c = accept_connection(&test_ipv4);
+	uint16_t first;
+	size_t const n = test_conn_fill(&c, &first);
+	test_expect(n == 4, "post-sample timeout: 4 packets in initial flight (%zu)", n);
+	expire(c.ctx, 1);
+	test_now_ms += 200;
+	// SACK packets 1..3 so got_rtt becomes true while packet 0 stays oldest.
+	test_conn_sack(&c, (uint16_t)(first - 1), 0x7);
+	uint32_t rtt = 0;
+	test_expect(utp_get_rtt(c.s, &rtt) == 0, "post-sample timeout: SACK gives an RTT sample");
+	(void)utp_write(c.s, test_data, DATA_SIZE);
+	uint16_t const last = test_seq_of(test_sent);
+	// Tail loss probe, then a post-sample timeout of packet 0: sets ssthresh to 2 packets.
+	probe_then_timeout(c.ctx);
+	test_now_ms += 20;
+	test_conn_ack(&c, last);
+
+	long window = 0;
+	for (int i = 0; i < ROUNDS; i++) window = test_conn_round_trip(&c, 20, 1000);
+	// Past a 2-packet ssthresh, LEDBAT adds at most 3000 bytes per round trip.
+	test_expect(window <= 2 * DATA_SIZE + ROUNDS * 3000 + DATA_SIZE,
+		"post-sample timeout: linear growth after ssthresh cut (%ld bytes)", window);
+	utp_destroy(c.ctx);
+}
+
+// A clock or arrival timestamp behind time_sent gives no RTT sample, so congestion control stays
+// paused until a valid sample arrives and the window cannot grow past the initial window without
+// one.
+static void check_clock_back_no_growth(void)
+{
+	enum { ROUNDS = 4 };
+	struct test_conn c = accept_connection(&test_ipv4);
+	test_now_ms = 5000;
+	for (int i = 0; i < ROUNDS; i++) {
+		uint16_t first;
+		size_t const n = test_conn_fill(&c, &first);
+		test_expect(n == 4, "clock back: round %d stays at initial 4-packet window (%zu)", i, n);
+		test_received_us = (test_now_ms - 1) * 1000;
+		test_conn_ack(&c, (uint16_t)(first + n - 1));
+		test_received_us = 0;
+		test_now_ms += 20;
+	}
+	uint32_t rtt = 0;
+	test_expect(utp_get_rtt(c.s, &rtt) == -1, "clock back: still no RTT sample");
+	utp_destroy(c.ctx);
+}
+
+// A repeat timeout before the first RTT sample (retransmit_count > 0) must not clobber the Eifel
+// spurious-timeout undo state armed on the first timeout after a non-SACK fast resend.
+static void check_pre_sample_repeat_timeout_keeps_undo(void)
+{
+	struct test_conn c = accept_connection(&test_ipv4);
+	uint16_t first;
+	size_t const n = test_conn_fill(&c, &first);
+	test_expect(n == 4, "pre-sample undo: 4 packets sent (%zu)", n);
+	uint64_t const orig_ms = test_now_ms;
+	test_now_ms += 20;
+	for (int i = 0; i < 3; i++) test_conn_ack(&c, (uint16_t)(first - 1));
+	test_expect(test_seq_of(test_sent) == first, "pre-sample undo: 3 dupACKs resend packet 0");
+	uint32_t const cuts_before = utp_get_stats(c.s)->loss_cuts;
+	// Two timeouts of the same delay spike before any ACK arrives.
+	expire(c.ctx, 2);
+	test_expect(utp_get_stats(c.s)->loss_cuts == cuts_before + 1,
+		"pre-sample undo: timeout recorded a loss cut");
+	// Delayed ACK echoing the original packet 0 (before the fast resend) must still undo it.
+	test_now_ms += 1;
+	c.peer_ack = first;
+	struct test_pkt ack = test_conn_pkt(&c, TEST_ST_STATE, c.peer_seq);
+	ack.reply_micro = (uint32_t)((test_now_ms - orig_ms) * 1000);
+	test_receive_pkt(c.ctx, c.peer, &ack);
+	test_expect(utp_get_stats(c.s)->loss_cuts == cuts_before,
+		"pre-sample undo: delayed ACK still undoes the timeout (%u cuts, want %u)",
+		utp_get_stats(c.s)->loss_cuts, cuts_before);
 	utp_destroy(c.ctx);
 }
 
@@ -1094,6 +1209,11 @@ int main(void)
 	check_idle_keeps_ssthresh();
 	check_repeat_timeout_keeps_ssthresh();
 	check_repeat_timeout_not_undone();
+	check_timeout_before_first_sample(&test_ipv4);
+	check_timeout_before_first_sample(&test_ipv6);
+	check_later_timeout_after_first_sample();
+	check_clock_back_no_growth();
+	check_pre_sample_repeat_timeout_keeps_undo();
 	check_timeout_after_probe_timeout();
 	check_probe_timeout_in_closed_window();
 	check_probe_resend_timeout_kept();

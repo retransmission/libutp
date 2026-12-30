@@ -281,7 +281,7 @@ static void check_custom_clock_reads(void)
 	test_expect(ms_reads == 1, "a timeout check reads the clock once, not per socket (%u reads)", ms_reads);
 	utp_destroy(ctx);
 
-	// The SYN's 3 s timeout counts from the context's clock, the one the timeout check reads
+	// The SYN's 1 s timeout counts from the context's clock, the one the timeout check reads
 	ctx = test_context(UDP_MTU);
 	count_clock_reads(ctx);
 	socket_ahead_ms = 5000;

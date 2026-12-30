@@ -437,20 +437,22 @@ void UTPSocket::cut_window_on_timeout(const int packet_size)
 			inflight_peak = 0;
 		}
 	} else {
-		// With packets in flight, the oldest is in outbuf (the resend in retransmit_on_timeout() asserts
-		// it). Its timed_out bit tells a repeated timeout of these packets from the
-		// first. retransmit_count can't: any ACK, a selective one too, clears it, and
-		// an MTU probe's timeout counts in it.
-		const OutgoingPacket *oldest_pkt = cur_window_packets > 0
+		// With packets in flight, the oldest is in outbuf (the resend in retransmit_on_timeout()
+		// asserts it). Its timed_out bit records a post-sample timeout that already set ssthresh
+		// (retransmit_count can't: any ACK, a selective one too, clears it). Before the first RTT
+		// sample, timed_out stays unset, so retransmit_count == 0 tells the first timeout of a
+		// delay spike from repeats (an MTU probe timeout skips both this function and
+		// retransmit_count++).
+		OutgoingPacket *oldest_pkt = cur_window_packets > 0
 			? oldest_packet() : NULL;
 		const bool first_timeout = oldest_pkt != NULL && !oldest_pkt->timed_out;
 
 		// The first timeout of these packets may be spurious: a delay spike, not a
 		// loss. Keep the state it replaces, for the first ACK to judge. The timeouts
-		// after it, until an ACK, are the same spike's: the first ACK still judges.
-		// Not when a packet waits for a resend already: RACK or an earlier timeout
-		// found a loss, which an undo would take back.
-		if (first_timeout) {
+		// after it, until an ACK, are the same spike's (retransmit_count > 0): the
+		// first ACK still judges. Not when a packet waits for a resend already: RACK
+		// or an earlier timeout found a loss, which an undo would take back.
+		if (first_timeout && retransmit_count == 0) {
 			// Judge only if it was resent once before (the tail loss probe, RACK, a
 			// selective ACK or an earlier timeout), which restarted the timeout, and
 			// measure from that resend: an ACK echoing an earlier copy answers the
@@ -488,9 +490,12 @@ void UTPSocket::cut_window_on_timeout(const int packet_size)
 		// stays, as on TCP's restart after idle (RFC 5681 4.1). A repeated
 		// timeout of the same packets keeps the ssthresh of the first: the
 		// window is already one packet, and halving that would end the next
-		// slow start after two. cur_window > 0, so there is an oldest packet.
-		if (cur_window > 0 && first_timeout) {
+		// slow start after two. Before the first round trip sample, the round trip
+		// may just be longer than the timeout: that shows no loss, so ssthresh
+		// stays. cur_window > 0, so there is an oldest packet.
+		if (cur_window > 0 && first_timeout && got_rtt) {
 			ssthresh = cur_window / 2;
+			oldest_pkt->timed_out = true;
 		}
 		// In each case, keep it at two packets of the current size or more (RFC
 		// 5681, equation 4): with less, the first ACK ends slow start before the

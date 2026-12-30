@@ -29,7 +29,7 @@ static void check_syn_lost(const struct test_peer *peer)
 {
 	size_t const floor = (size_t)test_family_floor(peer);
 	struct test_conn c = test_syn_sent(peer, floor, SYN_SEQ);
-	test_now_ms += 3000; // the SYN's timeout
+	test_now_ms += 1000; // the SYN's timeout
 	utp_check_timeouts(c.ctx);
 	test_expect(test_sent_count == 2 && test_type_of(test_sent) == TEST_ST_SYN,
 		"%s: the timeout resends the SYN", peer->name);
@@ -66,7 +66,7 @@ static void check_accepted(const struct test_peer *peer)
 }
 
 // A peer window too small for a probe with followers: the probe goes alone, but not as the first
-// packet. With no RTT sample yet, its loss would show only at the initial timeout of 3 seconds.
+// packet. With no RTT sample yet, its loss would show only at the initial timeout of 1 second.
 static void check_first_packet_no_probe(const struct test_peer *peer)
 {
 	struct test_conn c = test_accept(peer, CONN_ID, PEER_SEQ);
