@@ -419,6 +419,58 @@ static void check_fresh_resend_then_fin(const struct test_peer *peer)
 	utp_destroy(c.ctx);
 }
 
+// A deferred hole that entering close wait resends cuts the window, as any loss does. Not if the lost
+// copy was itself resent when the window was last halved (`resent`): that is still one overload.
+static void check_deferred_cut(const struct test_peer *peer, int resent)
+{
+	struct test_conn c;
+	uint64_t sent_ms;
+	uint16_t first, hole;
+	size_t flight = send_flight(peer, &c, &sent_ms, &first);
+	three_past(&c, first);
+	ack_echoing(&c, (uint16_t)(first + flight - 1), sent_ms);
+
+	// Past the time in which losses share the halving for `first`
+	test_now_ms += 200;
+	flight = test_conn_fill(&c, &hole);
+	uint16_t const before = (uint16_t)(hole - 1);
+	uint16_t after = (uint16_t)(hole + 1);
+	uint32_t sack = 0;
+	if (resent) {
+		// A packet sent past the reorder window arrives: RACK halves the window and resends `hole`.
+		sack = all_past(&c, hole, (uint16_t)(hole + flight - 1));
+		test_now_ms += 10;
+		test_expect(utp_write(c.s, test_data, PAYLOAD) == PAYLOAD, "%s: deferred cut: write",
+			peer->name);
+		sack |= test_sack_bit(before, test_seq_of(test_sent));
+		after = (uint16_t)(test_seq_of(test_sent) + 1);
+		test_now_ms += 10;
+		size_t const from = test_sent_count;
+		test_conn_sack(&c, before, sack);
+		test_expect(sends_of(from, hole) == 1, "%s: deferred cut: RACK resends the hole, got %d",
+			peer->name, sends_of(from, hole));
+		for (int i = 0; i < 3; i++)
+			test_expect(utp_write(c.s, test_data, PAYLOAD) == PAYLOAD,
+				"%s: deferred cut: write %d after the resend", peer->name, i);
+		test_now_ms += 200;
+	}
+	unsigned const cuts = utp_get_stats(c.s)->loss_cuts;
+	size_t const from = test_sent_count;
+	for (int i = 0; i < 3; i++) {
+		sack |= test_sack_bit(before, (uint16_t)(after + i));
+		test_conn_sack(&c, before, sack);
+	}
+	test_expect(sends_of(from, hole) == 0, "%s: deferred cut: held while connected, got %d",
+		peer->name, sends_of(from, hole));
+	test_send_str(&c, TEST_ST_FIN, c.peer_seq++, NULL);
+	test_expect(sends_of(from, hole) == 1, "%s: deferred cut: FIN resends the hole, got %d",
+		peer->name, sends_of(from, hole));
+	unsigned const got = utp_get_stats(c.s)->loss_cuts - cuts, want = resent ? 0 : 1;
+	test_expect(got == want, "%s: that loss (resent=%d) cuts the window %u times, got %u",
+		peer->name, resent, want, got);
+	utp_destroy(c.ctx);
+}
+
 // Fast-resends `first`, echoes `echo_us` on its cumulative ACK, then checks whether 3 SACKs past
 // `first + 4` still resend (`want_resend`).
 static void expect_after_echo(struct test_conn *c, uint16_t first, uint64_t echo_us, int want_resend,
@@ -794,6 +846,8 @@ static void check(const struct test_peer *peer)
 	check_unreported_sack_scope(peer, 1);
 	check_unreported_sack_scope(peer, 0);
 	check_fresh_resend_then_fin(peer);
+	check_deferred_cut(peer, 0);
+	check_deferred_cut(peer, 1);
 	check_probes(peer, 0);
 	check_probes(peer, 1);
 	check_probe_coacked(peer);
