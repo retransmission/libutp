@@ -267,6 +267,13 @@ int utp_process_udp_received(utp_context *ctx, const uint8_t *buffer, size_t len
 	// we report overhead after on_accept(), because the callbacks are setup now
 	report_received_overhead(conn, len - read, header_overhead); // SYN
 
+	// Ended in a callback: a SYN-ACK would connect the peer to a dead socket.
+	if (conn->state >= CS_RESET) {
+		UTP_DEBUG_LOG(ctx->log, NULL, "recv send RST, the accepted socket ended");
+		UTPSocket::send_rst(ctx, addr, id, conn->ack_nr, conn->seq_nr);
+		return 1;
+	}
+
 	UTP_DEBUG_LOG(ctx->log, NULL, "recv send connect ACK");
 
 	// stamp it with the time after the callbacks above

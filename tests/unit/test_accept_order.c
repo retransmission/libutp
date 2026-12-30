@@ -2,6 +2,7 @@
  * UTP_ON_ACCEPT gives the application the socket of a connection a peer opens
  * before the SYN-ACK goes out. So whatever happens while UTP_SENDTO has the
  * SYN-ACK is about a socket the application holds, and has to close.
+ * A socket that ends in UTP_ON_ACCEPT sends a RESET in place of the SYN-ACK.
  */
 #include "utp_test.h"
 
@@ -95,6 +96,12 @@ static void fin_on_syn_ack(utp_callback_arguments *a)
 	test_receive_pkt(a->context, the_peer, &fin);
 }
 
+static void receive_reset(utp_callback_arguments *a)
+{
+	struct test_pkt const rst = test_pkt(TEST_ST_RESET, ID + 1, SYN_SEQ + 1, 0);
+	test_receive_pkt(a->context, the_peer, &rst);
+}
+
 static void data_past_a_hole(utp_callback_arguments *a) { receive_data(a->context, 1); }
 static void close_socket(utp_callback_arguments *a) { utp_close(a->socket); }
 static void raise_window(utp_callback_arguments *a)
@@ -137,6 +144,13 @@ static void expect_syn_ack(const char *what)
 		the_peer->name);
 }
 
+static void expect_reset(const char *what)
+{
+	test_expect(test_sent_count == 1 && test_type_of(test_sent) == TEST_ST_RESET
+		&& test_conn_id_of(test_sent) == ID && test_ack_of(test_sent) == SYN_SEQ,
+		"%s %s: one packet goes out, a RESET that answers the SYN", what, the_peer->name);
+}
+
 static void check_timeouts(utp_context *ctx)
 {
 	test_now_ms += 1000;
@@ -168,16 +182,54 @@ static void check_close_on_error(const struct test_peer *peer)
 	utp_destroy(ctx);
 }
 
-// The application closes the socket in UTP_ON_ACCEPT: the peer still gets its
-// SYN-ACK, and an error about it is not reported.
+// The application closes the socket in UTP_ON_ACCEPT.
 static void check_close_on_accept(const struct test_peer *peer)
 {
 	in_accept = close_socket;
-	utp_context *ctx = open_from(peer, icmp_on_syn_ack);
-	expect_syn_ack("close on accept");
+	utp_context *ctx = open_from(peer, NULL);
+	expect_reset("close on accept");
 	check_timeouts(ctx);
 	expect_events("close on accept", "AD");
 	utp_destroy(ctx);
+}
+
+// The connection ends in UTP_ON_ACCEPT, and the application closes the socket later.
+static void check_abort_on_accept(const struct test_peer *peer)
+{
+	in_accept = receive_reset;
+	utp_context *ctx = open_from(peer, NULL);
+	expect_reset("abort on accept");
+	expect_events("abort on accept", "AE");
+	utp_close(test_accepted);
+	check_timeouts(ctx);
+	expect_events("abort on accept, closed", "AED");
+	utp_destroy(ctx);
+}
+
+// A libutp peer whose socket the other side closes in UTP_ON_ACCEPT is refused.
+static void check_peer_refused(const struct test_peer *peer)
+{
+	utp_context *connecting = test_context(1452);
+	test_track(connecting);
+	test_connect(connecting, peer);
+	uint8_t pkt[sizeof test_sent];
+	size_t len = test_sent_len;
+	memcpy(pkt, test_sent, len);
+
+	utp_context *accepting = test_context(1452);
+	utp_set_callback(accepting, UTP_ON_ACCEPT, on_accept);
+	in_accept = close_socket;
+	test_receive(accepting, peer, pkt, len);
+	in_accept = NULL;
+	len = test_sent_len;
+	memcpy(pkt, test_sent, len);
+
+	test_receive(connecting, peer, pkt, len);
+	test_expect(test_error == UTP_ECONNREFUSED && test_on_connect == 0,
+		"peer refused %s: error %d, %d connects, want ECONNREFUSED and none", peer->name,
+		test_error, test_on_connect);
+	utp_destroy(accepting);
+	utp_destroy(connecting);
 }
 
 // The peer answers the SYN-ACK before UTP_SENDTO returns, as over an in-memory link.
@@ -236,6 +288,8 @@ static void checks(const struct test_peer *peer)
 	check_error(peer);
 	check_close_on_error(peer);
 	check_close_on_accept(peer);
+	check_abort_on_accept(peer);
+	check_peer_refused(peer);
 	check_answer(peer);
 	check_hole(peer);
 	check_window(peer);

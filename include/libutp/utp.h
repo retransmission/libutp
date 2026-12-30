@@ -151,6 +151,9 @@ enum {
 	// An accepted socket gets UTP_ETIMEDOUT if the peer does not send
 	// DATA or FIN within 30 s. Writes return 0 until the peer's first
 	// DATA, and no UTP_STATE_WRITABLE follows: write once UTP_ON_READ runs.
+	// utp_close() here refuses the peer: a RESET goes out in place of the
+	// SYN-ACK. To refuse a peer by its address, use UTP_ON_FIREWALL: it
+	// comes before the socket exists, and nothing is sent.
 	UTP_ON_ACCEPT,
 	UTP_ON_CONNECT,
 	UTP_ON_ERROR,
