@@ -5,6 +5,8 @@
  */
 #include "utp_test.h"
 
+#include <string.h>
+
 static void check(const struct test_peer *peer, uint16_t next_hop_mtu, int payload)
 {
 	utp_context *ctx = test_context(1452);
@@ -162,8 +164,44 @@ static void check_wide_report_delays_search(const struct test_peer *peer)
 	utp_destroy(c.ctx);
 }
 
+// A probe is lost, and the next one goes out at the same size. Then a late
+// report quotes the first, with a size below both: the probe in flight is
+// too big too. Its loss is no congestion (RFC 8899, section 3), and counts
+// as a lost probe. If the peer acks it after all, the reported ceiling stays.
+static void check_late_report_rules_out_probe(const struct test_peer *peer, int arrives)
+{
+	int const reported = 1300 - test_ip_overhead(peer);
+	struct test_conn c = test_connected(peer, 1452, 10, 1000);
+	(void)test_write_until_probe(&c, sizeof test_data, 1);
+	uint8_t first[TEST_HEADER];
+	memcpy(first, test_dontfrag, sizeof first);
+	test_lose_probe_sack(&c);
+	uint16_t const probe = test_write_until_probe(&c, sizeof test_data, 1);
+	utp_socket_stats const before = *utp_get_stats(c.s);
+	test_expect(probe != test_seq_of(first) && test_dontfrag_len > (size_t)reported && before.mtu_probes_lost == 1,
+		"late report %s: a second probe of %zu bytes is out", peer->name, test_dontfrag_len);
+	utp_process_icmp_fragmentation(c.ctx, first, sizeof first,
+		(const struct sockaddr *)&peer->ss, peer->len, 1300);
+	test_now_ms += 10;
+	if (arrives)
+		test_conn_ack(&c, test_seq_of(test_sent));
+	else
+		test_conn_sack_lost(&c, probe);
+	utp_socket_stats const after = *utp_get_stats(c.s);
+	test_expect(after.mtu_probes_lost == before.mtu_probes_lost + 1 && after.loss_cuts == before.loss_cuts,
+		"late report %s, probe %s: 1 more probe lost (%u), no window cut (%u)", peer->name,
+		arrives ? "acked" : "lost", after.mtu_probes_lost - before.mtu_probes_lost,
+		after.loss_cuts - before.loss_cuts);
+	test_expect(after.mtu_guess == (uint32_t)test_family_floor(peer) && after.mtu_ceiling == (uint32_t)reported,
+		"late report %s, probe %s: floor %u, ceiling %u", peer->name, arrives ? "acked" : "lost",
+		after.mtu_guess, after.mtu_ceiling);
+	utp_destroy(c.ctx);
+}
+
 static void check_family(const struct test_peer *peer)
 {
+	check_late_report_rules_out_probe(peer, 0);
+	check_late_report_rules_out_probe(peer, 1);
 	check_old_packets(peer);
 	check_report_delays_search(peer);
 	check_empty_report_keeps_search(peer);

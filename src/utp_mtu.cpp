@@ -139,8 +139,8 @@ void UTPSocket::mtu_search_update()
 	// probed gives way to it, as to a larger common size: once it is the
 	// floor, a full packet cannot be padded to the ceiling (1464 bytes, below
 	// Ethernet's 1472), and the search would end short of it. Not with
-	// mtu.grid_search: a ceiling an invalid ICMP report guessed, or one whose
-	// probe was lost already (mtu_probe_lost()), is no likelier the path's
+	// mtu.grid_search: a ceiling whose probe was lost already
+	// (mtu_probe_lost()) is no likelier the path's
 	if (common != 0 && !mtu.ceiling_probed && !mtu.grid_search && mtu.ceiling - common < PROBE_PADDING_MIN)
 		common = mtu.ceiling;
 	// if the floor and ceiling are close enough, consider the
@@ -435,17 +435,17 @@ void UTPSocket::mtu_postpone_reset() noexcept
 }
 
 // An ICMP report: the packet `quoted_seq` was too big for a hop that takes
-// `reported` bytes of UDP payload, or 0 if the report gives no valid size.
+// `reported` bytes of UDP payload, or MTU_REPORTED_NONE.
 void UTPSocket::mtu_too_big(uint16_t quoted_seq, uint32_t reported)
 {
 	// The report is about the probe only if it quotes the probe's seq_nr. A
 	// late report can quote an earlier probe, already counted lost.
 	bool const about_probe = mtu.probe != NULL
 		&& quoted_seq == ((const PacketFormatV1*)mtu.probe->data)->seq_nr;
-	uint32_t const too_big = about_probe ? mtu.probe->probe_size : mtu.ceiling;
-	if (about_probe && reported >= too_big) {
+	if (about_probe && reported >= mtu.probe->probe_size) {
 		// The probe was too big, yet no bigger than the report says fits: the
-		// report is wrong for this path (a later hop, a tunnel's headers).
+		// report has no valid size, or is wrong for this path (a later hop, a
+		// tunnel's headers).
 		// Probing the reported size again is lost again, and each report would
 		// re-arm it: count the probe lost, as a timeout would. RFC 8899
 		// section 4.6.2 discards such a report instead; the probe's timeout or
@@ -455,31 +455,21 @@ void UTPSocket::mtu_too_big(uint16_t quoted_seq, uint32_t reported)
 		return;
 	}
 
-	if (about_probe) mtu_probe_mark_lost();
+	// The report rules out the probe's size, also when it quotes an older packet
+	if (mtu.probe != NULL && reported < mtu.probe->probe_size) mtu_probe_mark_lost();
 	// A report at or above the ceiling teaches nothing (RFC 8899, section
-	// 4.6.2), and a sizeless report on a finished search lowers nothing:
-	// leave the probe, its losses, and the ceiling state alone.
-	uint32_t const next_ceiling = reported != 0 ? reported : (mtu.floor + too_big) / 2;
-	if (next_ceiling < mtu.ceiling) {
-		mtu.ceiling = next_ceiling;
+	// 4.6.2): leave the probe, its losses, and the ceiling state alone.
+	if (reported < mtu.ceiling) {
+		mtu.ceiling = reported;
 		// A lower ceiling puts off the periodic search: no try at a larger
 		// size soon after a Packet Too Big (RFC 1191, section 6.3)
 		mtu_postpone_reset();
-		if (reported != 0) {
-			// every packet is mtu.floor bytes: a route narrower than it must lower it
-			mtu.floor = std::min(mtu.floor, mtu.ceiling);
-			// The floor may be lower than the report: there might be more
-			// segments with smaller MTUs after the one that sent it. But test
-			// the reported size first.
-			mtu_search_from_ceiling(mtu.floor, MtuSearch::CEILING_REPORTED);
-		} else {
-			// No valid next-hop MTU: `next_ceiling` above halved
-			// [floor, too_big]. A guess, not a probed size: no cutoff at it.
-			mtu.ceiling_probed = false;
-			mtu.ceiling_source = MtuSearch::CEILING_SEARCH;
-			mtu.grid_search = true;
-			mtu_search_update();
-		}
+		// every packet is mtu.floor bytes: a route narrower than it must lower it
+		mtu.floor = std::min(mtu.floor, mtu.ceiling);
+		// The floor may be lower than the report: there might be more
+		// segments with smaller MTUs after the one that sent it. But test
+		// the reported size first.
+		mtu_search_from_ceiling(mtu.floor, MtuSearch::CEILING_REPORTED);
 	}
 	mtu_log("ICMP");
 }
