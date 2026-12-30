@@ -10,7 +10,7 @@
 enum { ID = 0x2000, SEQ = 1000 };
 
 // FIN right after the SYN: acked at once, then EOF; utp_close() frees the socket
-// 4 s after the FIN.
+// 9 s after the FIN.
 static void check_fin_first(const struct test_peer *peer)
 {
 	struct test_conn c = test_accept(peer, ID, SEQ);
@@ -22,7 +22,7 @@ static void check_fin_first(const struct test_peer *peer)
 		&& test_ack_of(test_sent) == SEQ + 1, "fin first %s: the FIN is acked at once", peer->name);
 	before = test_sent_count;
 	utp_close(c.s);
-	test_now_ms += 4000;
+	test_now_ms += 9000;
 	utp_check_timeouts(c.ctx);
 	test_expect(test_on_destroying == 1 && test_sent_count == before, "fin first %s: close frees it, %zu sent",
 		peer->name, test_sent_count - before);

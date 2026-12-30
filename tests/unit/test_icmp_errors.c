@@ -273,7 +273,7 @@ static void check_hard_after_fin(const struct test_peer *peer)
 	memcpy(ack, test_sent, sizeof ack);
 	test_expect(new_api(c.ctx, peer, ack) == 1, "hard after FIN %s: recognised", peer->name);
 	test_expect(test_error == -1, "hard after FIN %s: error %d, want none", peer->name, test_error);
-	// Ended (CS_RESET): close destroys at the next tick instead of waiting 4 s in CS_DESTROY_DELAY.
+	// Ended (CS_RESET): close destroys at the next tick instead of waiting 9 s in CS_DESTROY_DELAY.
 	utp_close(c.s);
 	test_now_ms += 100;
 	utp_check_timeouts(c.ctx);
@@ -297,7 +297,7 @@ static void check_reset_after_fin(const struct test_peer *peer, int data_in_flig
 	int const want = data_in_flight ? UTP_ECONNRESET : -1;
 	test_expect(test_error == want, "reset after FIN %s, data in flight %d: err %d, want %d",
 		peer->name, data_in_flight, test_error, want);
-	// Ended (CS_RESET): close destroys at the next tick instead of waiting 4 s in CS_DESTROY_DELAY.
+	// Ended (CS_RESET): close destroys at the next tick instead of waiting 9 s in CS_DESTROY_DELAY.
 	utp_close(c.s);
 	test_now_ms += 100;
 	utp_check_timeouts(c.ctx);

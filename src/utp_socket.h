@@ -49,8 +49,8 @@
 #define MAX_WINDOW_PROBE_DELAY 15000
 // How long, in ms, a socket stays after the peer's FIN: 3 RTOs for ACKs of our DATA in flight or
 // a measured slow path, within these limits. A peer that only received has no RTT sample, so its
-// first FIN resend after a lost ACK comes after an initial RTO of up to 3 s.
-#define MIN_CLOSE_WAIT 4000
+// first FIN resend after a lost ACK comes up to 8 s later (MAX_FALLBACK_RTO), plus jitter.
+#define MIN_CLOSE_WAIT 9000
 #define MAX_CLOSE_WAIT 60000
 #define MAX_WINDOW_DECAY 100 // ms
 // Span of one delay average for clock_drift, in ms; apply_ccontrol() scales its drift

@@ -100,7 +100,7 @@ static void expect_fin_acked(struct test_conn *c, uint16_t fin, const char *what
 }
 
 // Closing after EOF destroys the socket without a FIN of libutp's own. With no
-// RTT sample and nothing in flight, it stays for 4 s so a resent FIN gets an ACK.
+// RTT sample and nothing in flight, it stays for 9 s so a resent FIN gets an ACK.
 static void check_close_after_fin(const struct test_peer *peer)
 {
 	struct test_conn c = test_accept(peer, ID, 1000);
@@ -109,27 +109,27 @@ static void check_close_after_fin(const struct test_peer *peer)
 	utp_issue_deferred_acks(c.ctx);
 	size_t before = test_sent_count;
 	utp_close(c.s);
-	step_timeouts(c.ctx, 3100);
+	step_timeouts(c.ctx, 8100);
 	test_expect(test_on_destroying == 0 && test_sent_count == before,
-		"close after fin %s: open after 3.1 s, %zu sent", peer->name,
+		"close after fin %s: open after 8.1 s, %zu sent", peer->name,
 		test_sent_count - before);
 	expect_fin_acked(&c, 1002, "close after fin");
 	before = test_sent_count;
 	test_now_ms += 900;
 	utp_check_timeouts(c.ctx);
 	test_expect(test_on_destroying == 1 && test_sent_count == before,
-		"close after fin %s: destroyed at 4 s, %zu sent", peer->name,
+		"close after fin %s: destroyed at 9 s, %zu sent", peer->name,
 		test_sent_count - before);
 	utp_destroy(c.ctx);
 }
 
 // The peer sent only its FIN, so it has no round trip sample, and resends the
-// FIN after 3 s when the ACK of it is lost: the closed socket still acks it, on a
+// FIN after 8 s when the ACK of it is lost: the closed socket still acks it, on a
 // short round trip too. An ACK of libutp's DATA that comes after the FIN
 // (`late_ack`) does not end the wait sooner.
 static void check_late_fin_resend(const struct test_peer *peer, int late_ack)
 {
-	enum { RTT = 40, FIN_RESEND = 3100 };
+	enum { RTT = 40, FIN_RESEND = 8100 };
 	struct test_conn c = test_connected(peer, MTU, RTT, SYN_SEQ);
 	test_expect(utp_write(c.s, test_data, 100) == 100,
 		"late FIN resend %s: write", peer->name);
@@ -145,12 +145,38 @@ static void check_late_fin_resend(const struct test_peer *peer, int late_ack)
 	utp_destroy(c.ctx);
 }
 
+// The longest wait for the first FIN resend, on both ends. A connection whose SYN was
+// resent three times has no round trip sample, and first resends its FIN after 8 s. A
+// socket that got such a FIN and closed is still there to ack it.
+static void check_latest_fin_resend(const struct test_peer *peer)
+{
+	struct test_conn c = test_syn_sent(peer, MTU, SYN_SEQ);
+	step_timeouts(c.ctx, 7000);
+	test_conn_ack(&c, SYN_SEQ);
+	utp_close(c.s);
+	size_t const before = test_sent_count;
+	int resent_after = 0;
+	for (; test_sent_count == before && resent_after < 20000; resent_after += 100)
+		step_timeouts(c.ctx, 100);
+	test_expect(resent_after == 8000 && test_type_of(test_sent) == TEST_ST_FIN,
+		"latest FIN resend %s: after %d ms (want 8000)", peer->name, resent_after);
+	utp_destroy(c.ctx);
+
+	c = test_accept(peer, ID, 1000);
+	uint16_t const fin = c.peer_seq;
+	test_send_str(&c, TEST_ST_FIN, fin, NULL);
+	utp_close(c.s);
+	step_timeouts(c.ctx, resent_after);
+	expect_fin_acked(&c, fin, "latest FIN resend");
+	utp_destroy(c.ctx);
+}
+
 // A selective ACK after the peer's FIN makes libutp resend a lost packet. That
 // does not shorten the wait: an ACK of the resend 400 ms later is in time, and
-// the FIN that the peer resends after 3 s is acked.
+// the FIN that the peer resends after 8 s is acked.
 static void check_resend_after_fin(const struct test_peer *peer)
 {
-	enum { RTT = 40, ACK_DELAY = 400, FIN_RESEND = 3100 };
+	enum { RTT = 40, ACK_DELAY = 400, FIN_RESEND = 8100 };
 	struct test_conn c = test_connected(peer, MTU, RTT, SYN_SEQ);
 	test_conn_grow(&c, 4);
 	uint16_t first;
@@ -176,7 +202,7 @@ static void check_resend_after_fin(const struct test_peer *peer)
 // the lost packet and extend the wait so its ACK has time to come back.
 static void check_dupack_resend_extends_wait(const struct test_peer *peer)
 {
-	enum { RTT = 200, RESEND_AT = 3900 };
+	enum { RTT = 200, RESEND_AT = 8900 };
 	struct test_conn c = test_connected(peer, MTU, RTT, SYN_SEQ);
 	test_conn_grow(&c, 2);
 	uint16_t first;
@@ -202,12 +228,12 @@ static void check_dupack_resend_extends_wait(const struct test_peer *peer)
 	utp_destroy(c.ctx);
 }
 
-// The peer still takes libutp's DATA after its own FIN, for longer than the 4 s
+// The peer still takes libutp's DATA after its own FIN, for longer than the 9 s
 // wait: each ACK extends the wait, so the socket stays until all is acked,
 // including across a 32-bit millisecond clock wrap (`wrap`).
 static void check_acks_extend_wait(const struct test_peer *peer, int wrap)
 {
-	enum { RTT = 40, ACKS = 60 };
+	enum { RTT = 40, ACKS = 60, ACK_EVERY = 200 };
 	struct test_conn c = test_connected(peer, MTU, RTT, SYN_SEQ);
 	if (wrap) test_now_ms = 0xfffffc00U;
 	test_conn_grow(&c, 4);
@@ -216,7 +242,7 @@ static void check_acks_extend_wait(const struct test_peer *peer, int wrap)
 	test_send_str(&c, TEST_ST_FIN, c.peer_seq++, NULL);
 	utp_close(c.s);
 	for (int i = 0; i < ACKS; i++) {
-		test_now_ms = wrap ? (uint32_t)(test_now_ms + 100) : test_now_ms + 100;
+		test_now_ms = wrap ? (uint32_t)(test_now_ms + ACK_EVERY) : test_now_ms + ACK_EVERY;
 		test_conn_ack(&c, (uint16_t)(first + i));
 		utp_check_timeouts(c.ctx);
 	}
@@ -226,7 +252,7 @@ static void check_acks_extend_wait(const struct test_peer *peer, int wrap)
 	utp_destroy(c.ctx);
 }
 
-// Close-wait scaling and 60 s cap: a measured slow RTT waits 3 RTOs (above 4 s),
+// Close-wait scaling and 60 s cap: a measured slow RTT waits 3 RTOs (above 9 s),
 // a very slow RTT caps at 60 s, and slow ACKs after FIN cannot extend past 60 s.
 static void check_close_wait_bounds(const struct test_peer *peer)
 {
@@ -299,7 +325,7 @@ static uint64_t on_probe_sendto(utp_callback_arguments *a)
 }
 
 // A peer FIN delivered during a window probe's UTP_SENDTO stops the 1-byte
-// probe and keeps the 4 s close wait instead of overwriting it with one RTO.
+// probe and keeps the 9 s close wait instead of overwriting it with one RTO.
 static void check_fin_in_window_probe(const struct test_peer *peer)
 {
 	struct test_conn c = test_connected(peer, MTU, 40, SYN_SEQ);
@@ -347,7 +373,7 @@ static void check_flush_not_on_expiry(const struct test_peer *peer)
 	utp_issue_deferred_acks(c.ctx);
 	utp_close(c.s);
 	before = test_sent_count;
-	test_now_ms += 4000;
+	test_now_ms += 9000;
 	utp_check_timeouts(c.ctx);
 	test_expect(test_sent_count == before && test_error == UTP_ECONNRESET
 		&& test_on_destroying == 1,
@@ -358,11 +384,11 @@ static void check_flush_not_on_expiry(const struct test_peer *peer)
 }
 
 // The peer sends its FIN with a window of 0 while libutp holds a packet, and
-// opens the window at the end of the 4 s wait: the packet goes out, and the
+// opens the window at the end of the 9 s wait: the packet goes out, and the
 // socket waits a round trip more for the ACK of it.
 static void check_window_opens_late(const struct test_peer *peer)
 {
-	enum { RTT = 200, OPENS = 3900 };
+	enum { RTT = 200, OPENS = 8900 };
 	struct test_conn c = test_connected(peer, MTU, RTT, SYN_SEQ);
 	uint32_t const window = test_peer_window;
 	test_expect(utp_write(c.s, test_data, 100) == 100,
@@ -647,7 +673,7 @@ static void check_close_wait_fallback_rto(const struct test_peer *peer)
 	test_send_str(&c, TEST_ST_FIN, fin, NULL);
 	utp_issue_deferred_acks(c.ctx);
 	utp_close(c.s);
-	// Fallback RTO 4 s -> close wait is 3 * 4 s = 12 s, above the 4 s floor.
+	// Fallback RTO 4 s -> close wait is 3 * 4 s = 12 s, above the 9 s floor.
 	step_timeouts(c.ctx, 11000);
 	test_expect(test_on_destroying == 0,
 		"close wait fallback %s: still open at 11 s", peer->name);
@@ -669,6 +695,7 @@ static void check_all(const struct test_peer *peer)
 	check_close(peer);
 	check_late_fin_resend(peer, 0);
 	check_late_fin_resend(peer, 1);
+	check_latest_fin_resend(peer);
 	check_resend_after_fin(peer);
 	check_dupack_resend_extends_wait(peer);
 	check_acks_extend_wait(peer, 0);
