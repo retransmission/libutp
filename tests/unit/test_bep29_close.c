@@ -600,6 +600,34 @@ static void check_reset(const struct test_peer *peer, int ext)
 	utp_destroy(c.ctx);
 }
 
+// A packet for no connection gets a RESET. A resend gets another one only 10 s after that RESET;
+// a packet with another seq_nr gets its own at once.
+static void check_reset_repeated(const struct test_peer *peer)
+{
+	static const int at_s[] = {0, 1, 3, 7, 15};
+	static const int want[] = {1, 0, 0, 0, 1};
+	utp_context *ctx = test_context(MTU);
+	struct test_pkt data = test_pkt(TEST_ST_DATA, ID, 300, 1);
+	uint64_t const start = test_now_ms;
+	for (size_t i = 0; i < sizeof at_s / sizeof at_s[0]; i++) {
+		test_now_ms = start + (uint64_t)at_s[i] * 1000;
+		utp_check_timeouts(ctx);
+		size_t const before = test_sent_count;
+		test_receive_pkt(ctx, peer, &data);
+		test_expect(test_sent_count == before + (size_t)want[i], "repeated %s: %zu packets at %d s, want %d",
+			peer->name, test_sent_count - before, at_s[i], want[i]);
+		if (want[i])
+			test_expect(test_type_of(test_sent) == TEST_ST_RESET, "repeated %s: RESET at %d s",
+				peer->name, at_s[i]);
+	}
+	data.seq_nr++;
+	size_t const before = test_sent_count;
+	test_receive_pkt(ctx, peer, &data);
+	test_expect(test_sent_count == before + 1 && test_type_of(test_sent) == TEST_ST_RESET,
+		"repeated %s: RESET at once for another seq_nr", peer->name);
+	utp_destroy(ctx);
+}
+
 // Closed while connecting, and the SYN is never answered: no RESET came, so no
 // error is reported, and the socket is freed.
 static void check_close_while_connecting(const struct test_peer *peer)
@@ -692,6 +720,7 @@ static void check_all(const struct test_peer *peer)
 	check_fin_resent(peer);
 	check_reset(peer, 0);
 	check_reset(peer, 3);
+	check_reset_repeated(peer);
 	check_close_while_connecting(peer);
 	check_reset_after_close(peer);
 }

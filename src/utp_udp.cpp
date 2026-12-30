@@ -170,8 +170,6 @@ int utp_process_udp_received(utp_context *ctx, const uint8_t *buffer, size_t len
 
 		for (auto& info : ctx->rst_info) {
 			if ((info.connid == id) && (info.addr == addr) && (info.ack_nr == seq_nr)) {
-				info.timestamp = ctx->current_ms;
-
 				UTP_DEBUG_LOG(ctx->log, NULL, "recv not sending RST to non-SYN (stored)");
 
 				return 1;
