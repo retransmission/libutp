@@ -229,6 +229,21 @@ static void check_no_timeout_when_idle(const struct test_peer *peer)
 	utp_destroy(c.ctx);
 }
 
+// The congestion window can be smaller than the probe: at connect it is 3 or 4
+// packets at the floor, under an 8952-byte ceiling. A send buffer of 9000 bytes
+// has room for the probe but not for the packets after it, which allows a lone
+// probe. New packets must not wait for one that the window cannot hold.
+static void check_window_below_probe(const struct test_peer *peer)
+{
+	struct test_conn c = test_connected(peer, 8952, 10, 1000);
+	test_expect(utp_setsockopt(c.s, UTP_SNDBUF, 9000) == 0, "window below probe %s: UTP_SNDBUF", peer->name);
+	size_t const sent = test_sent_count;
+	(void)utp_write(c.s, test_data, sizeof test_data);
+	test_expect(test_sent_count - sent == test_initial_packets(peer),
+		"window below probe %s: the initial window goes out (%zu packets)", peer->name, test_sent_count - sent);
+	utp_destroy(c.ctx);
+}
+
 int main(void)
 {
 	for (const struct test_family *f = test_families; f < test_families + TEST_FAMILIES; f++) {
@@ -238,6 +253,7 @@ int main(void)
 		check_probe_loss_keeps_window(f->peer, f->floor);
 		check_close_with_probe_out(f->peer, f->floor);
 		check_zero_window(f->peer, f->floor);
+		check_window_below_probe(f->peer);
 		check_no_timeout_when_idle(f->peer);
 		check_unset_host_mtu(f->peer, f->floor);
 		check_host_mtu(f->peer, 20, f->floor);
