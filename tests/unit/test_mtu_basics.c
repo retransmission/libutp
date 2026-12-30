@@ -48,19 +48,17 @@ static void check_icmp_lookup(const struct test_peer *peer)
 	utp_destroy(ctx);
 }
 
-// A next-hop MTU below what every link of the family carries (576 for
-// IPv4, 1280 for IPv6, RFC 8200) or above 0x1fff halves the search range
-// instead, and the search goes on below the new ceiling.
-static void check_icmp_bogus_mtu(const struct test_peer *peer, int floor, uint16_t next_hop)
+// An IPv4 next-hop MTU below 576, the least that every host takes, is no valid
+// size. The report quotes the SYN, which is no probe: the search stays as it is.
+static void check_icmp_bogus_mtu(const struct test_peer *peer, uint16_t next_hop)
 {
 	utp_context *ctx = test_context(1452);
 	test_connect(ctx, peer);
 	utp_process_icmp_fragmentation(ctx, test_sent, test_sent_len,
 		(const struct sockaddr *)&peer->ss, peer->len, next_hop);
-	int const ceiling = (floor + 1452) / 2;
 	char what[32];
 	(void)snprintf(what, sizeof what, "icmp next-hop %u", (unsigned)next_hop);
-	test_expect_mtu(what, peer, "ICMP", floor, ceiling, floor == 1232 ? 1332 : 978);
+	test_expect_mtu(what, peer, "ICMP", test_family_floor(peer), 1452, 1452);
 	utp_destroy(ctx);
 }
 
@@ -73,10 +71,9 @@ int main(void)
 	check_icmp_lookup(&test_ipv6);
 	check_icmp_lookup(&test_v4_mapped);
 	static const uint16_t bogus[] = { 0, 575 };
-	for (int i = 0; i < TEST_FAMILIES; i++)
-		for (size_t j = 0; j < sizeof bogus / sizeof bogus[0]; j++)
-			check_icmp_bogus_mtu(test_families[i].peer, test_families[i].floor, bogus[j]);
-	check_icmp_bogus_mtu(&test_ipv6, 1232, 1000);
-	check_icmp_bogus_mtu(&test_ipv6, 1232, 1279);
+	for (size_t j = 0; j < sizeof bogus / sizeof bogus[0]; j++) {
+		check_icmp_bogus_mtu(&test_ipv4, bogus[j]);
+		check_icmp_bogus_mtu(&test_v4_mapped, bogus[j]);
+	}
 	return test_result();
 }

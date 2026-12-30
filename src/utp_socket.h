@@ -91,6 +91,10 @@ static_assert(MAX_FLIGHT_PACKETS < OUTGOING_BUFFER_MAX_SIZE, "room for the FIN")
 // Wait before restarting MTU search after a host search, ruled-out probe, or lower ICMP report
 #define MTU_SEARCH_RESTART_MS (30 * 60 * 1000)
 
+// mtu_too_big()'s `reported` for an ICMP report with no valid size. Above every size: such a
+// report rules out only the packet it quotes
+static constexpr uint32_t MTU_REPORTED_NONE = UINT32_MAX;
+
 // The totals are derived from the following data:
 //  45: IPv6 address including embedded IPv4 address
 //  11: Scope Id
@@ -138,7 +142,7 @@ static constexpr size_t REORDER_BUFFER_MIN_CAP = 1023 * REORDER_MAX_PACKET_PAYLO
 struct MtuSearch {
 	// Origin of ceiling; governs mtu_probe_lost() and mtu_reset() for probes at or below it
 	enum CeilingSource : uint8_t {
-		CEILING_SEARCH,   // probe loss, DONE, sizeless ICMP, or late probe ACK
+		CEILING_SEARCH,   // probe loss, DONE, or late probe ACK
 		CEILING_HOST,     // adopted from UTP_GET_UDP_MTU and not narrowed below it
 		CEILING_REPORTED, // next-hop MTU from an ICMP Packet Too Big report
 	};

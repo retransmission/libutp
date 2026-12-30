@@ -91,12 +91,15 @@ static int icmp_too_big(UTPSocket *conn, const uint8_t *buffer, uint32_t next_ho
 	// lower the floor, and put off the first search for 30 minutes
 	if (conn->mtu.discover_time == 0) return 1;
 
-	// Constrain the next_hop_mtu to sane values.  It might not be initialized or sent properly,
-	// and every IPv6 link carries at least 1280 bytes (RFC 8200). A jumbo one
-	// at or above the ceiling changes nothing (mtu_too_big()).
+	// Every IPv6 link carries at least 1280 bytes: a report of less must be
+	// discarded (RFC 8201, section 4)
+	if (conn->addr.get_family() == AF_INET6 && next_hop_mtu < IPV6_MIN_MTU) return 1;
+
+	// An IPv4 router that predates RFC 1191 leaves next_hop_mtu 0: no valid size.
+	// A jumbo one at or above the ceiling changes nothing (mtu_too_big()).
 	// next_hop_mtu is an IP datagram size; mtu.ceiling is a UDP payload size
-	uint32_t const min_mtu = conn->addr.get_family() == AF_INET6 ? IPV6_MIN_MTU : IPV4_MIN_DATAGRAM;
-	uint32_t const reported = next_hop_mtu >= min_mtu ? next_hop_mtu - conn->ip_overhead() : 0;
+	uint32_t const reported = next_hop_mtu >= IPV4_MIN_DATAGRAM
+		? next_hop_mtu - conn->ip_overhead() : MTU_REPORTED_NONE;
 	// parse_icmp_payload() checked that `buffer` holds a whole header
 	conn->mtu_too_big(((const PacketFormatV1*)buffer)->seq_nr, reported);
 	return 1;

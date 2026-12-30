@@ -124,7 +124,8 @@ static void check_dupack_before_probe(const struct test_peer *peer)
 // must stay consistent, whatever next-hop it reports.
 static void check_icmp_after_ack(const struct test_peer *peer, int floor)
 {
-	static const int below[] = { 0, 14, 200 };
+	// 120: still 1280 or more for IPv6, whose smaller next-hops are discarded
+	static const int below[] = { 0, 14, 120 };
 	for (size_t i = 0; i < sizeof below / sizeof below[0]; i++) {
 		struct test_conn c = test_probe_out(peer, 1452, 1000);
 		uint8_t quoted[2048];

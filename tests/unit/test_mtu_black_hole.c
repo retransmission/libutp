@@ -459,11 +459,12 @@ static void check_open_search_keeps_grid(void)
 	test_conn_ack(&c, test_seq_of(test_sent));
 	int const old_floor = test_last_mtu("ACK").floor;
 	(void)test_write_until_probe(&c, sizeof test_data, 1);
-	// Empty ICMP report about the 1412 probe halves [1252, 1412] to 1332 with
-	// grid_search enabled.
+	// A report of 1332 about the 1412 probe, with no common size in
+	// (1252, 1332), enables grid_search.
+	int const ceiling = 1332;
 	utp_process_icmp_fragmentation(c.ctx, test_dontfrag, test_dontfrag_len,
-		(const struct sockaddr *)&peer->ss, peer->len, 0);
-	int const ceiling = test_last_mtu("ICMP").ceiling;
+		(const struct sockaddr *)&peer->ss, peer->len, (uint16_t)(ceiling + test_ip_overhead(peer)));
+	test_expect_mtu("open grid search", peer, "ICMP", old_floor, ceiling, ceiling);
 	(void)test_ack_old_packets(&c);
 	lose_all(&c, 4 * (size_t)(old_floor - TEST_HEADER), 3);
 	(void)test_ack_old_packets(&c);
