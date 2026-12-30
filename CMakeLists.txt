@@ -74,6 +74,7 @@ add_library(libutp ${LIBUTP_LIBRARY_TYPE}
     src/utp_ccontrol.cpp
     src/utp_clock.cpp
     src/utp_clock.h
+    src/utp_delay_hist.h
     src/utp_hash.cpp
     src/utp_hash.h
     src/utp_icmp.cpp
