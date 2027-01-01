@@ -30,7 +30,7 @@ static void lagging_peer(const struct test_peer *peer, uint32_t echo_us, int wan
 	for (; probes < 10; ++probes) {
 		(void)test_write_until_probe(&c, sizeof test_data, 1);
 		if (test_dontfrag_len != UDP_MTU) break;
-		uint32_t const probe_time = test_be32(test_dontfrag + 4);
+		uint32_t const probe_time = test_tv_usec_of(test_dontfrag);
 		test_now_ms += LATE_MS;
 		test_conn_sack_lost(&c, c.probe);
 		// a round trip of 0 ms would leave no minimum age for the echo
@@ -51,7 +51,7 @@ static void stale_ack(const struct test_peer *peer)
 	test_lose_probe_sack(&c);
 
 	(void)test_write_until_probe(&c, sizeof test_data, 1);
-	uint32_t probe_time = test_be32(test_dontfrag + 4);
+	uint32_t probe_time = test_tv_usec_of(test_dontfrag);
 	test_now_ms += LATE_MS;
 	test_conn_sack_lost(&c, c.probe);
 	ack_echoing(&c, probe_time);
@@ -61,7 +61,7 @@ static void stale_ack(const struct test_peer *peer)
 	test_expect(size < UDP_MTU, "%s: two losses lower the ceiling (%zu)", peer->name, size);
 	for (int i = 0; i < TEST_MTU_PROBE_LATE_MAX; ++i) {
 		if (i > 0) (void)test_write_until_probe(&c, sizeof test_data, 1);
-		probe_time = test_be32(test_dontfrag + 4);
+		probe_time = test_tv_usec_of(test_dontfrag);
 		test_now_ms += LATE_MS;
 		test_conn_sack_lost(&c, c.probe);
 		ack_echoing(&c, probe_time);
@@ -79,7 +79,7 @@ static void checks(const struct test_peer *peer)
 {
 	struct test_conn c = test_connected(peer, UDP_MTU, 0, SYN_SEQ);
 	(void)test_write_until_probe(&c, sizeof test_data, 1);
-	uint32_t const probe_time = test_be32(test_dontfrag + 4);
+	uint32_t const probe_time = test_tv_usec_of(test_dontfrag);
 
 	test_now_ms += LATE_MS;
 	test_conn_sack_lost(&c, c.probe);

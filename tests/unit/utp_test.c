@@ -242,6 +242,9 @@ uint16_t test_be16(const uint8_t *p) { return (uint16_t)(p[0] << 8 | p[1]); }
 uint32_t test_be32(const uint8_t *p) { return (uint32_t)p[0] << 24 | (uint32_t)p[1] << 16 | (uint32_t)p[2] << 8 | p[3]; }
 int test_type_of(const uint8_t *pkt) { return pkt[0] >> 4; }
 uint16_t test_conn_id_of(const uint8_t *pkt) { return test_be16(pkt + 2); }
+uint32_t test_tv_usec_of(const uint8_t *pkt) { return test_be32(pkt + 4); }
+uint32_t test_reply_micro_of(const uint8_t *pkt) { return test_be32(pkt + 8); }
+uint32_t test_wnd_size_of(const uint8_t *pkt) { return test_be32(pkt + 12); }
 uint16_t test_ack_of(const uint8_t *pkt) { return test_be16(pkt + 18); }
 
 static void put16(uint8_t *p, uint16_t v) { p[0] = (uint8_t)(v >> 8); p[1] = (uint8_t)v; }

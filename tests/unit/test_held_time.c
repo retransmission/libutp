@@ -58,9 +58,9 @@ static const uint8_t *data_acked(struct test_conn *c, uint32_t sent_us)
 
 static void check_ack(const uint8_t *ack, uint32_t sent_us, uint32_t delay_us, const char *what)
 {
-	test_expect(test_be32(ack + 4) == sent_us && test_be32(ack + 8) == delay_us,
-		"%s: ACK sent at %u us (%u), delay %u us (%u)", what, sent_us, test_be32(ack + 4),
-		delay_us, test_be32(ack + 8));
+	test_expect(test_tv_usec_of(ack) == sent_us && test_reply_micro_of(ack) == delay_us,
+		"%s: ACK sent at %u us (%u), delay %u us (%u)", what, sent_us, test_tv_usec_of(ack),
+		delay_us, test_reply_micro_of(ack));
 }
 
 // The delay sample uses the arrival time; the ACK uses the held time.

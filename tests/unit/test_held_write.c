@@ -21,13 +21,14 @@ static void check_held_write(const struct test_peer *peer, int nodelay, uint32_t
 		"%s, nodelay %d, win %u: set up", peer->name, nodelay, (unsigned)initial_win);
 	read_buffered = RCVBUF - initial_win;
 	test_send_seq(&c, c.peer_seq++, 100);
-	test_expect(test_flush_ack(&c) && test_be32(test_sent + 12) == initial_win,
+	test_expect(test_flush_ack(&c) && test_wnd_size_of(test_sent) == initial_win,
 		"%s, nodelay %d, win %u: the ACK advertises %u", peer->name, nodelay,
 		(unsigned)initial_win, (unsigned)initial_win);
 
 	size_t before = test_sent_count;
 	test_expect(utp_write(c.s, test_data, 10) == 10 && test_sent_count == before + 1
-			&& test_type_of(test_sent) == TEST_ST_DATA && test_be32(test_sent + 12) == initial_win,
+			&& test_type_of(test_sent) == TEST_ST_DATA
+			&& test_wnd_size_of(test_sent) == initial_win,
 		"%s, nodelay %d, win %u: the first write goes out", peer->name, nodelay,
 		(unsigned)initial_win);
 	uint16_t const first_seq = test_seq_of(test_sent);
@@ -40,11 +41,11 @@ static void check_held_write(const struct test_peer *peer, int nodelay, uint32_t
 	utp_read_drained(c.s);
 	if (initial_win == 0) {
 		test_expect(test_sent_count == before + 1 && test_type_of(test_sent) == TEST_ST_STATE
-				&& test_be32(test_sent + 12) == RCVBUF,
+				&& test_wnd_size_of(test_sent) == RCVBUF,
 			"%s, nodelay %d, win 0: the update goes out at once", peer->name, nodelay);
 	} else {
 		test_expect(test_sent_count == before && test_flush_ack(&c)
-				&& test_be32(test_sent + 12) == RCVBUF,
+				&& test_wnd_size_of(test_sent) == RCVBUF,
 			"%s, nodelay %d, win %u: the update is scheduled", peer->name, nodelay,
 			(unsigned)initial_win);
 	}
@@ -56,7 +57,7 @@ static void check_held_write(const struct test_peer *peer, int nodelay, uint32_t
 	test_conn_ack(&c, first_seq);
 	test_expect(test_sent_count == before + 1 && test_type_of(test_sent) == TEST_ST_DATA
 			&& test_seq_of(test_sent) == (uint16_t)(first_seq + 1)
-			&& test_be32(test_sent + 12) == after_win,
+			&& test_wnd_size_of(test_sent) == after_win,
 		"%s, nodelay %d, win %u: the released packet advertises the current window", peer->name,
 		nodelay, (unsigned)initial_win);
 	utp_destroy(c.ctx);

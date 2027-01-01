@@ -283,7 +283,7 @@ static void check_held_clock_batch(const struct test_peer *peer, int after_cut)
 			test_on_state = NULL;
 			utp_set_userdata(c.s, NULL);
 			p_new = test_seq_of(test_sent);
-			p_new_tv_usec = test_be32(test_sent + 4);
+			p_new_tv_usec = test_tv_usec_of(test_sent);
 			test_expect(w.wrote && test_sent_count == before_ack + 1
 				&& p_new == (uint16_t)(first + n),
 				"%s (after_cut=%d): held batch sent p_new=%u", peer->name, after_cut, p_new);
@@ -293,7 +293,7 @@ static void check_held_clock_batch(const struct test_peer *peer, int after_cut)
 			test_conn_sack_lost(&c, lost1);
 			test_expect(test_sent_count == before_cut + 1 && test_seq_of(test_sent) == lost1,
 				"%s (after_cut=%d): held batch resent %u", peer->name, after_cut, lost1);
-			resend_tv_usec = test_be32(test_sent + 4);
+			resend_tv_usec = test_tv_usec_of(test_sent);
 		}
 	}
 	test_expect(resend_tv_usec == p_new_tv_usec,

@@ -224,7 +224,7 @@ static void check_before_synack(const struct test_peer *peer, int type)
 	test_now_ms += 1000;
 	utp_check_timeouts(c.ctx);
 	test_expect(test_sent_count == sent + 1 && test_type_of(test_sent) == TEST_ST_SYN
-		&& test_seq_of(test_sent) == SYN_SEQ && test_be32(test_sent + 8) == 0,
+		&& test_seq_of(test_sent) == SYN_SEQ && test_reply_micro_of(test_sent) == 0,
 		"before SYN-ACK %s: after type %d the SYN is resent (%zu sent)",
 		peer->name, type, test_sent_count - sent);
 

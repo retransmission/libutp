@@ -187,7 +187,7 @@ static int is_zero_window_probe(uint16_t acked)
 		&& test_type_of(test_sent) == TEST_ST_DATA && test_seq_of(test_sent) == acked
 		&& test_sent_len == TEST_HEADER + 1
 		&& test_conn_id_of(test_sent) == test_conn_id_of(ack)
-		&& test_be32(test_sent + 12) == test_be32(ack + 12)
+		&& test_wnd_size_of(test_sent) == test_wnd_size_of(ack)
 		&& test_ack_of(test_sent) == test_ack_of(ack);
 }
 

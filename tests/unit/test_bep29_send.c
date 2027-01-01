@@ -303,7 +303,7 @@ static void check_dup_ack_reply_micro(const struct test_peer *peer)
 	struct test_pkt third = test_conn_pkt(&c, TEST_ST_STATE, c.peer_seq);
 	third.tv_usec = (uint32_t)(test_now_ms * 1000 - 7000);
 	test_receive_pkt(c.ctx, c.peer, &third);
-	uint32_t const reply = test_be32(test_sent + 8);
+	uint32_t const reply = test_reply_micro_of(test_sent);
 	test_expect(test_seq_of(test_sent) == first && reply == 7000,
 		"dup ack reply_micro %s: the resend of %u reports %u us (want 7000)", peer->name,
 		test_seq_of(test_sent), (unsigned)reply);

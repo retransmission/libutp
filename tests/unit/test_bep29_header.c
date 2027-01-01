@@ -33,11 +33,13 @@ static void check_syn(const struct test_peer *peer)
 		peer->name, test_conn_id_of(test_sent));
 	test_expect(test_seq_of(test_sent) == 0x5679, "syn %s: seq_nr (0x%04x)", peer->name, test_seq_of(test_sent));
 	test_expect(test_ack_of(test_sent) == 0, "syn %s: ack_nr 0", peer->name);
-	test_expect(test_be32(test_sent + 4) == 2000000, "syn %s: timestamp in microseconds (%u)",
-		peer->name, (unsigned)test_be32(test_sent + 4));
-	test_expect(test_be32(test_sent + 8) == 0, "syn %s: no timestamp difference yet", peer->name);
-	test_expect(test_be32(test_sent + 12) == 1024 * 1024, "syn %s: window is the 1 MiB receive buffer (%u)",
-		peer->name, (unsigned)test_be32(test_sent + 12));
+	test_expect(test_tv_usec_of(test_sent) == 2000000, "syn %s: timestamp in microseconds (%u)",
+		peer->name, (unsigned)test_tv_usec_of(test_sent));
+	test_expect(test_reply_micro_of(test_sent) == 0,
+		"syn %s: no timestamp difference yet", peer->name);
+	test_expect(test_wnd_size_of(test_sent) == 1024 * 1024,
+		"syn %s: window is the 1 MiB receive buffer (%u)",
+		peer->name, (unsigned)test_wnd_size_of(test_sent));
 	utp_destroy(ctx);
 }
 
@@ -134,19 +136,19 @@ static void check_syn_ack(const struct test_peer *peer)
 		syn.tv_usec = cases[i].syn_usec;
 		test_receive_pkt(ctx, peer, &syn);
 		test_expect(test_sent_count == 1 && test_type_of(test_sent) == TEST_ST_STATE
-			&& test_be32(test_sent + 4) == (uint32_t)cases[i].now_us
-			&& test_be32(test_sent + 8) == cases[i].want_diff,
+			&& test_tv_usec_of(test_sent) == (uint32_t)cases[i].now_us
+			&& test_reply_micro_of(test_sent) == cases[i].want_diff,
 			"syn ack %s: %s: tv_usec %u, diff %u (want %u, %u)", peer->name, cases[i].what,
-			(unsigned)test_be32(test_sent + 4), (unsigned)test_be32(test_sent + 8),
+			(unsigned)test_tv_usec_of(test_sent), (unsigned)test_reply_micro_of(test_sent),
 			(unsigned)(uint32_t)cases[i].now_us, (unsigned)cases[i].want_diff);
 
 		if (i == 0) {
 			test_now_ms += 1000;
 			syn.tv_usec = (uint32_t)(test_now_ms * 1000 - 9000);
 			test_receive_pkt(ctx, peer, &syn);
-			test_expect(test_sent_count == 2 && test_be32(test_sent + 8) == 9000,
+			test_expect(test_sent_count == 2 && test_reply_micro_of(test_sent) == 9000,
 				"syn ack %s: resent SYN: timestamp difference 9000 us (%u)", peer->name,
-				(unsigned)test_be32(test_sent + 8));
+				(unsigned)test_reply_micro_of(test_sent));
 
 			// A resent SYN with received_us uses received_us while stamping with the clock.
 			test_now_ms += 1000;
@@ -154,18 +156,18 @@ static void check_syn_ack(const struct test_peer *peer)
 			syn.tv_usec = (uint32_t)(test_received_us - 6000);
 			test_receive_pkt(ctx, peer, &syn);
 			test_expect(test_sent_count == 3
-				&& test_be32(test_sent + 4) == (uint32_t)(test_now_ms * 1000)
-				&& test_be32(test_sent + 8) == 6000,
+				&& test_tv_usec_of(test_sent) == (uint32_t)(test_now_ms * 1000)
+				&& test_reply_micro_of(test_sent) == 6000,
 				"syn ack %s: resent SYN received_us: tv_usec %u, diff %u", peer->name,
-				(unsigned)test_be32(test_sent + 4), (unsigned)test_be32(test_sent + 8));
+				(unsigned)test_tv_usec_of(test_sent), (unsigned)test_reply_micro_of(test_sent));
 
 			// A resent SYN without a timestamp clears reply_micro back to 0.
 			test_received_us = 0;
 			syn.tv_usec = 0;
 			test_receive_pkt(ctx, peer, &syn);
-			test_expect(test_sent_count == 4 && test_be32(test_sent + 8) == 0,
+			test_expect(test_sent_count == 4 && test_reply_micro_of(test_sent) == 0,
 				"syn ack %s: resent SYN without timestamp: 0 (%u)", peer->name,
-				(unsigned)test_be32(test_sent + 8));
+				(unsigned)test_reply_micro_of(test_sent));
 		}
 		utp_destroy(ctx);
 	}
@@ -212,11 +214,11 @@ static void check_syn_ack_accept_clock(const struct test_peer *peer)
 		syn.tv_usec = cases[i].syn_usec;
 		test_receive_pkt(ctx, peer, &syn);
 		test_expect(test_sent_count == cases[i].want_sent
-			&& test_be32(test_sent + 4) == (uint32_t)accept_socket_us
-			&& test_be32(test_sent + 8) == cases[i].want_diff,
+			&& test_tv_usec_of(test_sent) == (uint32_t)accept_socket_us
+			&& test_reply_micro_of(test_sent) == cases[i].want_diff,
 			"syn ack accept clock %s: %s: sent %zu, tv_usec %u, diff %u", peer->name,
-			cases[i].what, test_sent_count, (unsigned)test_be32(test_sent + 4),
-			(unsigned)test_be32(test_sent + 8));
+			cases[i].what, test_sent_count, (unsigned)test_tv_usec_of(test_sent),
+			(unsigned)test_reply_micro_of(test_sent));
 		utp_destroy(ctx);
 	}
 
@@ -241,10 +243,10 @@ static void check_syn_ack_accept_clock(const struct test_peer *peer)
 		syn.tv_usec = held_cases[i].syn_usec;
 		test_receive_pkt(ctx, peer, &syn);
 		test_expect(test_sent_count == 1
-			&& test_be32(test_sent + 4) == (uint32_t)accept_socket_us
-			&& test_be32(test_sent + 8) == 7000,
+			&& test_tv_usec_of(test_sent) == (uint32_t)accept_socket_us
+			&& test_reply_micro_of(test_sent) == 7000,
 			"syn ack accept clock %s: %s: tv_usec %u, diff %u", peer->name, held_cases[i].what,
-			(unsigned)test_be32(test_sent + 4), (unsigned)test_be32(test_sent + 8));
+			(unsigned)test_tv_usec_of(test_sent), (unsigned)test_reply_micro_of(test_sent));
 		utp_destroy(ctx);
 	}
 }
@@ -270,9 +272,11 @@ static void check_data(const struct test_peer *peer)
 	// the SYN-ACK's seq_nr is the peer's next one, so nothing is acked yet
 	test_expect(test_ack_of(test_sent) == (uint16_t)(c.peer_seq - 1), "data %s: ack_nr %u (want %u)", peer->name,
 		test_ack_of(test_sent), (uint16_t)(c.peer_seq - 1));
-	test_expect(test_be32(test_sent + 4) == (uint32_t)(test_now_ms * 1000), "data %s: timestamp", peer->name);
-	test_expect(test_be32(test_sent + 8) == 7000, "data %s: timestamp difference 7000 us (%u)", peer->name,
-		(unsigned)test_be32(test_sent + 8));
+	test_expect(test_tv_usec_of(test_sent) == (uint32_t)(test_now_ms * 1000),
+		"data %s: timestamp", peer->name);
+	test_expect(test_reply_micro_of(test_sent) == 7000,
+		"data %s: timestamp difference 7000 us (%u)", peer->name,
+		(unsigned)test_reply_micro_of(test_sent));
 	test_expect(test_sent_len == TEST_HEADER + 100, "data %s: header and payload (%zu bytes)", peer->name,
 		test_sent_len);
 	utp_destroy(c.ctx);
@@ -291,8 +295,10 @@ static void check_window(const struct test_peer *peer)
 		utp_context_set_option(ctx, UTP_RCVBUF, 50000);
 		read_buffered = cases[i].buffered;
 		test_connect(ctx, peer);
-		test_expect(test_be32(test_sent + 12) == cases[i].window, "window %s: %zu buffered of 50000: %u (want %u)",
-			peer->name, cases[i].buffered, (unsigned)test_be32(test_sent + 12), (unsigned)cases[i].window);
+		test_expect(test_wnd_size_of(test_sent) == cases[i].window,
+			"window %s: %zu buffered of 50000: %u (want %u)",
+			peer->name, cases[i].buffered, (unsigned)test_wnd_size_of(test_sent),
+			(unsigned)cases[i].window);
 		utp_destroy(ctx);
 	}
 }
@@ -470,7 +476,8 @@ static void check_reset_unknown(const struct test_peer *peer)
 	test_expect(test_conn_id_of(test_sent) == 0x4321 && test_ack_of(test_sent) == 777,
 		"unknown %s: RESET carries id 0x%04x and ack_nr %u", peer->name, test_conn_id_of(test_sent),
 		test_ack_of(test_sent));
-	test_expect(test_be32(test_sent + 12) == 0, "unknown %s: RESET advertises no window", peer->name);
+	test_expect(test_wnd_size_of(test_sent) == 0,
+		"unknown %s: RESET advertises no window", peer->name);
 
 	test_receive_pkt(ctx, peer, &p);
 	test_expect(test_sent_count == 1, "unknown %s: the same packet again is not answered", peer->name);

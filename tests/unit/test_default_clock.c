@@ -60,7 +60,7 @@ static void check_default_clock_is_the_os_clock(void)
 	test_connect(ctx, &test_ipv4);
 	uint32_t const after = (uint32_t)os_clock_us();
 
-	uint32_t const stamp = test_be32(test_sent + 4);
+	uint32_t const stamp = test_tv_usec_of(test_sent);
 	test_expect(test_type_of(test_sent) == TEST_ST_SYN && stamp - before <= after - before,
 		"the SYN's timestamp %u is between %u and %u",
 		(unsigned)stamp, (unsigned)before, (unsigned)after);
@@ -96,10 +96,10 @@ static void check_earlier_set_time_is_raised(void)
 	uint64_t const earlier_ms = ms > 10000 ? ms - 10000 : 0;
 	uint64_t const earlier_us = us > 10000000 ? us - 10000000 : 0;
 	test_connect(ctx, &test_ipv4); // reads the default clocks
-	uint32_t const first_stamp = test_be32(test_sent + 4);
+	uint32_t const first_stamp = test_tv_usec_of(test_sent);
 	test_expect(utp_context_set_time(ctx, earlier_ms, earlier_us) == 1, "set an earlier time");
 	test_connect(ctx, &other);
-	uint32_t const second_stamp = test_be32(test_sent + 4);
+	uint32_t const second_stamp = test_tv_usec_of(test_sent);
 	test_expect(second_stamp == first_stamp,
 		"earlier microsecond time is raised to the default read (%u vs %u)",
 		(unsigned)second_stamp, (unsigned)first_stamp);

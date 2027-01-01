@@ -31,6 +31,9 @@ uint16_t test_be16(const uint8_t *p);
 uint32_t test_be32(const uint8_t *p);
 int test_type_of(const uint8_t *pkt);
 uint16_t test_conn_id_of(const uint8_t *pkt);
+uint32_t test_tv_usec_of(const uint8_t *pkt);
+uint32_t test_reply_micro_of(const uint8_t *pkt);
+uint32_t test_wnd_size_of(const uint8_t *pkt);
 uint16_t test_ack_of(const uint8_t *pkt);
 
 // Inputs the fake callbacks return.

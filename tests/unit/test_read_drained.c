@@ -25,7 +25,7 @@ static uint32_t full_packet_of(const struct test_peer *peer)
 
 static int sent_window(uint32_t window)
 {
-	return test_type_of(test_sent) == TEST_ST_STATE && test_be32(test_sent + 12) == window;
+	return test_type_of(test_sent) == TEST_ST_STATE && test_wnd_size_of(test_sent) == window;
 }
 
 // A connection whose ACK of the peer's DATA advertised `window` of a `rcvbuf` byte buffer.
@@ -176,7 +176,7 @@ static void check_accept_small_ctx_rcvbuf(const struct test_peer *peer)
 	test_now_ms += 5;
 	test_receive_pkt(ctx, peer, &syn);
 	test_expect(test_sent_count == 1 && sent_window(DEFAULT_RCVBUF)
-		&& test_be32(test_sent + 8) != 0,
+		&& test_reply_micro_of(test_sent) != 0,
 		"%s: UTP_ON_ACCEPT sends one SYN-ACK with raised window and reply_micro (%zu sent)",
 		peer->name, test_sent_count);
 	size_t const after = test_sent_count;
@@ -251,7 +251,7 @@ static void check_in_on_read(const struct test_peer *peer)
 		&& test_ack_of(test_sent) == (uint16_t)(missing + 3)
 		&& test_sent_sack(&sack_len) == NULL,
 		"%s: deferred ACK carries final ack_nr %u, window %u, no SACK",
-		peer->name, test_ack_of(test_sent), test_be32(test_sent + 12));
+		peer->name, test_ack_of(test_sent), test_wnd_size_of(test_sent));
 	utp_destroy(c.ctx);
 }
 
@@ -289,7 +289,7 @@ static void check_inactive_states(const struct test_peer *peer)
 		// Resend SYN so last_rcv_win is 500.
 		test_now_ms += 4000;
 		utp_check_timeouts(c.ctx);
-		test_expect(test_type_of(test_sent) == TEST_ST_SYN && test_be32(test_sent + 12) == 500,
+		test_expect(test_type_of(test_sent) == TEST_ST_SYN && test_wnd_size_of(test_sent) == 500,
 			"%s: resent SYN advertises 500", peer->name);
 		test_expect(utp_setsockopt(c.s, UTP_RCVBUF, DEFAULT_RCVBUF) == 0,
 			"%s: SYN_SENT raise", peer->name);
@@ -336,7 +336,7 @@ static void check_unsent_write_keeps_window(const struct test_peer *peer)
 {
 	struct test_conn c = advertised(peer, DEFAULT_RCVBUF, 500);
 	// First small write goes out immediately, still advertising 500.
-	test_expect(utp_write(c.s, test_data, 100) == 100 && test_be32(test_sent + 12) == 500,
+	test_expect(utp_write(c.s, test_data, 100) == 100 && test_wnd_size_of(test_sent) == 500,
 		"%s: first write advertises 500", peer->name);
 	// Drain the read buffer, then make a second small write that Nagle holds unsent.
 	read_buffered = 0;

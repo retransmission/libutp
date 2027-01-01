@@ -523,6 +523,9 @@ struct UTPSocket {
 		REFUSED, // over reorder_cap(), or no memory: send an ACK, which does not SACK it
 		HELD,    // send an ACK
 	};
+	// Whether an out-of-order packet `seqnr` past the next expected is past EOF or already held.
+	// Counts already-held packets as duplicates.
+	[[nodiscard]] bool is_reorder_ignored(uint16_t pk_seq_nr, unsigned seqnr);
 	// Hold the packet `seqnr` past the next one expected, until the ones before it arrive
 	[[nodiscard]] HoldResult hold_out_of_order(uint16_t pk_seq_nr, unsigned seqnr, const uint8_t *data,
 		size_t len);

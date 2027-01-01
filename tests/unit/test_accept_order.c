@@ -215,7 +215,7 @@ static void check_window(const struct test_peer *peer)
 	utp_context *ctx = open_from(peer, NULL);
 	utp_issue_deferred_acks(ctx);
 	expect_syn_ack("window");
-	test_expect(test_be32(test_sent + 12) == WINDOW, "window %s: the SYN-ACK advertises it",
+	test_expect(test_wnd_size_of(test_sent) == WINDOW, "window %s: the SYN-ACK advertises it",
 		peer->name);
 	utp_destroy(ctx);
 }

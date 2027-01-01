@@ -236,26 +236,64 @@ static void deliver_in_order(UTPSocket *conn, const uint8_t *data, const size_t 
 	conn->schedule_ack();
 }
 
+// Whether `conn` can still accept incoming DATA or FIN packets and `pk_seq_nr` has not been
+// delivered, passed EOF, or already held in the reorder buffer. Sets `seqnr` to its offset past
+// the next expected packet.
+[[nodiscard]] static bool should_accept_payload(UTPSocket *const conn, const uint16_t pk_seq_nr,
+	unsigned &seqnr)
+{
+	if (conn->state != CS_CONNECTED
+		&& conn->state != CS_CONNECTED_FULL
+		&& conn->state != CS_FIN_SENT) {
+		return false;
+	}
+
+	seqnr = conn->past_expected(pk_seq_nr);
+	// A callback in utp_process_incoming() or UTP_GET_READ_BUFFER_SIZE handed us a copy of this
+	// packet, or UTP_ON_READ has it now.
+	if (seqnr >= REORDER_BUFFER_MAX_SIZE || (conn->reading && seqnr == 0)) {
+		++conn->_stats.nduprecv;
+		conn->schedule_ack();
+		return false;
+	}
+
+	// Past EOF or already held in the reorder buffer: drop silently (no ACK).
+	if (seqnr != 0 && conn->is_reorder_ignored(pk_seq_nr, seqnr)) {
+		return false;
+	}
+
+	return true;
+}
+
 static size_t receive_payload(UTPSocket *conn, const uint16_t pk_seq_nr, const uint8_t pk_flags,
-	const unsigned seqnr, const uint8_t *data, const uint8_t *packet_end)
+	const uint8_t *data, const uint8_t *packet_end)
 {
 	if (pk_flags == ST_STATE) {
 		// This is a state packet only.
 		return 0;
 	}
 
-	// The connection is not in a state that can accept data?
-	if (conn->state != CS_CONNECTED &&
-		conn->state != CS_CONNECTED_FULL &&
-		conn->state != CS_FIN_SENT) {
+	unsigned seqnr;
+	if (!should_accept_payload(conn, pk_seq_nr, seqnr)) {
 		return 0;
 	}
 
-	// A callback in utp_process_incoming() handed us a copy of this packet.
-	if (seqnr >= REORDER_BUFFER_MAX_SIZE) {
-		++conn->_stats.nduprecv;
-		conn->schedule_ack();
-		return 0;
+	const size_t len = (size_t)(packet_end - data);
+
+	// Drop payloads larger than the receive window so a peer ignoring wnd_size cannot grow the
+	// application's read buffer without bound. Empty payloads (e.g. a payloadless ST_FIN) and
+	// CS_FIN_SENT deliver no bytes to the application.
+	if (len > 0 && conn->state != CS_FIN_SENT) {
+		const bool fits = conn->get_rcv_window() >= len;
+		// UTP_GET_READ_BUFFER_SIZE may have closed, aborted, or re-entered delivery on this socket.
+		if (!should_accept_payload(conn, pk_seq_nr, seqnr)) {
+			return 0;
+		}
+		if (!fits && conn->state != CS_FIN_SENT) {
+			// Tell the sender our current receive window without acknowledging this packet.
+			conn->schedule_ack();
+			return 0;
+		}
 	}
 
 	// Is this a finalize packet?
@@ -270,10 +308,9 @@ static size_t receive_payload(UTPSocket *conn, const uint16_t pk_seq_nr, const u
 		conn->drop_reorder_past_eof();
 	}
 
-	const size_t len = (size_t)(packet_end - data);
 	if (seqnr != 0) {
 		const UTPSocket::HoldResult held = conn->hold_out_of_order(pk_seq_nr, seqnr, data, len);
-		if (held != UTPSocket::HoldResult::DROPPED) conn->schedule_ack();
+		conn->schedule_ack();
 		return held == UTPSocket::HoldResult::HELD ? len : 0;
 	}
 	deliver_in_order(conn, data, len);
@@ -505,8 +542,7 @@ size_t utp_process_incoming(UTPSocket *conn, const uint8_t *packet, size_t len, 
 
 	// The callbacks so far may have handed us other packets of this connection, or a copy of
 	// this one, and so moved ack_nr.
-	const size_t taken = receive_payload(conn, pk_seq_nr, pk_flags, conn->past_expected(pk_seq_nr),
-		data, packet_end);
+	const size_t taken = receive_payload(conn, pk_seq_nr, pk_flags, data, packet_end);
 
 	// An ACK or a window update can make room for queued packets or retransmissions. They go out
 	// here, once ack_nr counts this packet, and carry its ACK (send_packet()). The writable

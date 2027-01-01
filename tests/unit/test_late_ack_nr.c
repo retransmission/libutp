@@ -95,7 +95,8 @@ static void check_handshake(const struct test_peer *peer)
 		test_now_ms += 3000;
 		utp_check_timeouts(c.ctx);
 		test_expect(test_sent_count == before + 1 && test_type_of(test_sent) == TEST_ST_SYN
-			&& test_be32(test_sent + 8) == 0, "connecting %s: %s with ack_nr 4 behind is dropped",
+			&& test_reply_micro_of(test_sent) == 0,
+			"connecting %s: %s with ack_nr 4 behind is dropped",
 			peer->name, types[i] == TEST_ST_DATA ? "DATA" : "FIN");
 		utp_destroy(c.ctx);
 	}
@@ -156,11 +157,11 @@ static void check_window(void)
 static void check_ack_only(void)
 {
 	struct test_conn c = connected(&test_ipv4, 1000);
-	uint32_t const delay = test_be32(test_sent + 8);
+	uint32_t const delay = test_reply_micro_of(test_sent);
 	struct test_pkt p = late_pkt(&c, TEST_ST_STATE, ACK_LIMIT + 1);
 	p.tv_usec -= 50000;
 	test_receive_pkt(c.ctx, c.peer, &p);
-	test_expect(utp_write(c.s, test_data, 10) == 10 && test_be32(test_sent + 8) == delay,
+	test_expect(utp_write(c.s, test_data, 10) == 10 && test_reply_micro_of(test_sent) == delay,
 		"ACK-only: 4 behind is dropped");
 	utp_destroy(c.ctx);
 }

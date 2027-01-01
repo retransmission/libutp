@@ -125,7 +125,7 @@ static void rival_gets_ack(int i, const struct packet *p)
 static void on_sent(utp_callback_arguments *a)
 {
 	int const seq = test_data_seq(a);
-	if (seq >= 0) send_packet(0, (uint32_t)seq, test_be32(a->buf + 4));
+	if (seq >= 0) send_packet(0, (uint32_t)seq, test_tv_usec_of(a->buf));
 }
 
 static void we_join(void)
@@ -136,7 +136,7 @@ static void we_join(void)
 	test_sendto_hook = on_sent;
 	ours.peer_ack = newest = SYN_SEQ - 1;
 	memset(held, 0, sizeof held);
-	send_packet(0, SYN_SEQ, test_be32(ours.syn + 4));
+	send_packet(0, SYN_SEQ, test_tv_usec_of(ours.syn));
 }
 
 static void we_send(void)
