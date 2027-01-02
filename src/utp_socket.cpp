@@ -89,7 +89,7 @@ void utp_initialize_socket(	utp_socket *conn,
 	// ran during UTP_ON_ACCEPT.
 	static constexpr uint64_t UNMEASURED_DELAY_OFFSET = 0x70000000;
 	conn->last_measured_delay	= conn->ctx->current_ms + UNMEASURED_DELAY_OFFSET;
-	conn->average_sample_time	= conn->ctx->current_ms + AVERAGE_DELAY_SLOT_MS;
+	conn->average_sample_time	= conn->ctx->current_ms;
 
 	conn->our_hist.clear(conn->ctx->current_ms);
 	conn->their_hist.clear(conn->ctx->current_ms);
@@ -160,6 +160,8 @@ utp_socket*	utp_create_socket(utp_context *ctx)
 	conn->eof_pkt				= 0;
 	conn->last_maxed_out_window	= 0;
 	conn->current_delay_sum		= 0;
+	conn->current_delay_ms_sum	= 0;
+	conn->average_delay_age		= 0;
 	conn->average_delay_base	= 0;
 	conn->retransmit_count		= 0;
 	conn->rto					= INITIAL_RTO;
@@ -189,7 +191,7 @@ utp_socket*	utp_create_socket(utp_context *ctx)
 	conn->inflight_peak			= 0;
 	conn->inflight_peak_ms		= 0;
 	conn->clock_drift			= 0;
-	conn->clock_drift_raw		= 0;
+	conn->clock_drift_time		= 8 * AVERAGE_DELAY_SLOT_MS;
 	conn->ida					= UTPSocket::ACK_NOT_SCHEDULED;
 
 	memset(conn->extensions, 0, sizeof(conn->extensions));

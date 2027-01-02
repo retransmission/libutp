@@ -45,9 +45,14 @@
 #define MIN_WINDOW_SIZE 10
 // The clock_drift, in microseconds per 5 s, below which the delay gets a penalty
 #define CLOCK_DRIFT_CUTOFF 200000
-// The most that one 5 s window counts for above or below clock_drift. Each window has a weight of
-// 1/8, and one step of a clock is in two windows at most: alone, it stops at the cut-off.
-#define MAX_DRIFT_CHANGE (8 * CLOCK_DRIFT_CUTOFF / 2)
+// The most that one window of the average moves clock_drift. One step of a clock is in two windows
+// at most: alone, it stops at the cut-off.
+#define MAX_DRIFT_CHANGE (CLOCK_DRIFT_CUTOFF / 2)
+// A longer window, in ms (3 days), counts as this long: sums of its times then fit in 32 bits
+#define MAX_DRIFT_WINDOW (UINT32_MAX / 16)
+// The most, in ms, that the windows so far weigh against the next one. Without it, one long pause
+// would keep clock_drift the same for minutes of traffic.
+#define MAX_DRIFT_TIME 300000
 
 // Elapsed time from `start` to `now`, or nullopt if the clock stepped backward. Exact for 64-bit
 // monotonic clocks and wrap-safe for 32-bit counters (a drop from a 32-bit value by >= 2^31 is a
@@ -285,7 +290,7 @@ int UTPSocket::apply_ccontrol(const size_t bytes_acked, const size_t prev_peer_w
 			"scaled_gain:%f rtt:%u rate:%" PRIu64 " wnduser:%u rto:%u timeout:%d "
 			"get_microseconds:%" PRIu64 " "
 			"cur_window_packets:%u packet_size:%u their_delay_base:%u their_actual_delay:%u "
-			"clock_drift:%d clock_drift_raw:%d delay_penalty:%d "
+			"clock_drift:%d delay_penalty:%d "
 			"current_delay_sum:%" PRId64 " "
 			"current_delay_samples:%d average_delay_base:%d last_maxed_out_window:%" PRIu64 " opt_sndbuf:%d "
 			"current_ms:%" PRIu64,
@@ -298,7 +303,7 @@ int UTPSocket::apply_ccontrol(const size_t bytes_acked, const size_t prev_peer_w
 			(unsigned)max_window_user, rto, (int)(rto_timeout - ctx->current_ms),
 			utp_socket_microseconds(ctx, this), cur_window_packets, (unsigned)get_packet_size(),
 			their_hist.delay_base, their_hist.delay_base + their_hist.get_value(),
-			clock_drift, clock_drift_raw, penalty / 1000,
+			clock_drift, penalty / 1000,
 			current_delay_sum, current_delay_samples, average_delay_base,
 			uint64_t(last_maxed_out_window), int(opt_sndbuf), uint64_t(ctx->current_ms));
 	return delay_sample_ms;
@@ -549,25 +554,42 @@ static void update_average_delay(UTPSocket *conn, const uint32_t actual_delay)
 	conn->current_delay_sum += average_delay_sample;
 	++conn->current_delay_samples;
 
-	if (conn->ctx->current_ms > conn->average_sample_time) {
+	const uint32_t elapsed_ms = uint32_t(std::min<uint64_t>(MAX_DRIFT_WINDOW,
+		clock_elapsed(conn->ctx->current_ms, conn->average_sample_time).value_or(0)));
+	conn->current_delay_ms_sum += elapsed_ms;
+	if (elapsed_ms > AVERAGE_DELAY_SLOT_MS) {
 
-		// The base is the average of the window before, so this average is the slope between the
-		// two windows, in microseconds per 5 seconds. Each sample is in the int32 range, so their
-		// average is too.
-		const int32_t drift = int32_t(conn->current_delay_sum / conn->current_delay_samples);
-		conn->average_delay_base += uint32_t(drift); // may wrap, as the samples do
+		// The base is the average of the window before, so this average is the change between the
+		// two windows. Each sample is in the int32 range, so their average is too.
+		const int32_t change = int32_t(conn->current_delay_sum / conn->current_delay_samples);
+		conn->average_delay_base += uint32_t(change); // may wrap, as the samples do
 
-		conn->average_sample_time += AVERAGE_DELAY_SLOT_MS;
+		// The time between the two averages. Samples bunch up before or after a pause, so it is not
+		// the length of a window.
+		const uint32_t mean_ms = uint32_t(conn->current_delay_ms_sum
+			/ uint64_t(conn->current_delay_samples));
+		const uint32_t span_ms = conn->average_delay_age + mean_ms;
+		conn->average_delay_age = elapsed_ms - mean_ms;
+
+		conn->average_sample_time = conn->ctx->current_ms;
 
 		conn->current_delay_sum = 0;
+		conn->current_delay_ms_sum = 0;
 		conn->current_delay_samples = 0;
 
-		// clock_drift is a rolling average: a consistent trend shows up in it, and a single
-		// step of the delay does not
+		// clock_drift is a rolling average, and each window has the weight of its time. So a late
+		// packet after a pause cancels out: its rise over the pause and the fall after it weigh the
+		// same. The time is never 0: windows are longer than 5 s.
 		const int64_t clock_drift = conn->clock_drift;
-		conn->clock_drift = int32_t((clock_drift * 7 + clamp<int64_t>(drift,
-			clock_drift - MAX_DRIFT_CHANGE, clock_drift + MAX_DRIFT_CHANGE)) / 8);
-		conn->clock_drift_raw = drift;
+		const uint32_t old_ms = uint32_t(uint64_t(conn->clock_drift_time) * 7 / 8);
+		const uint32_t time_ms = old_ms + span_ms;
+		conn->clock_drift_time = std::min<uint32_t>(time_ms, MAX_DRIFT_TIME);
+		const int64_t drift = (clock_drift * old_ms + int64_t(change) * AVERAGE_DELAY_SLOT_MS)
+			/ time_ms;
+		const int64_t limited = clamp<int64_t>(drift, clock_drift - MAX_DRIFT_CHANGE,
+			clock_drift + MAX_DRIFT_CHANGE);
+		// a peer that chooses its samples could go past the int32 range
+		conn->clock_drift = int32_t(clamp<int64_t>(limited, -INT32_MAX, INT32_MAX));
 	}
 }
 

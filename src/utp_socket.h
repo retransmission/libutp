@@ -370,26 +370,32 @@ struct UTPSocket {
 	// UTP_WRITE_REF: the caller writes only with utp_write_ref() and keeps the bytes
 	bool write_ref;
 
-	MtuSearch mtu;
-
+	// the mean age, in ms, of the samples of average_delay_base when the 5 s window began;
+	// it fills padding, which keeps sizeof(UTPSocket) within 1024 bytes
+	uint32_t average_delay_age;
 	// this is the sum of all the delay samples
 	// we've made in this 5 s window, each compared
 	// to average_delay_base, this is to deal with
 	// wrapping in a simple way.
 	int64_t current_delay_sum;
+	// the sum of the times of these samples, each in ms from average_sample_time
+	uint64_t current_delay_ms_sum;
 	// number of sample ins current_delay_sum
 	int current_delay_samples;
 	// the average raw delay sample of the last 5 s window,
 	// or the first raw sample until a window ends. It wraps.
 	uint32_t average_delay_base;
-	// the next time a 5 s window ends
+	// when the 5 s window began
 	uint64_t average_sample_time;
 	// the estimated clock drift between our computer
 	// and the endpoint computer. The unit is microseconds
 	// per 5 seconds
 	int32_t clock_drift;
-	// just used for logging
-	int32_t clock_drift_raw;
+	// the time that clock_drift stands for, in ms: the weight of a window falls by 1/8
+	// at each later one. At most MAX_DRIFT_TIME
+	uint32_t clock_drift_time;
+
+	MtuSearch mtu;
 
 	SizableCircularBuffer<HeldPacket> inbuf;
 	SizableCircularBuffer<OutgoingPacket> outbuf;
