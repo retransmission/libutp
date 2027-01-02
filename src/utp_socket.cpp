@@ -35,9 +35,7 @@ char addrbuf[65];
 
 UTPSocket::~UTPSocket()
 {
-	// Keep CS_UNINITIALIZED so callbacks do not read uninitialized fields.
-	if (state != CS_UNINITIALIZED)
-		state = CS_DESTROY;
+	state = CS_DESTROY;
 
 	if (ctx->last_utp_socket == this) {
 		ctx->last_utp_socket = NULL;
@@ -49,7 +47,7 @@ UTPSocket::~UTPSocket()
 	UTP_DEBUG_LOG(log, "Killing socket");
 
 	utp_call_on_state_change(ctx, this, UTP_STATE_DESTROYING);
-	// state is CS_DESTROY or CS_UNINITIALIZED and this is detached, so no callback can enqueue it.
+	// state is CS_DESTROY and this is detached, so no callback can enqueue it.
 	assert(!ack_scheduled());
 
 	// Free all memory occupied by the socket object.
@@ -116,6 +114,7 @@ utp_socket*	utp_create_socket(utp_context *ctx)
 	conn->state					= CS_UNINITIALIZED;
 	conn->ctx					= ctx;
 	conn->userdata				= NULL;
+	conn->peer_sockaddr_len		= 0;
 	// the log of a socket that is closed before utp_connect() prints it
 	conn->conn_id_recv			= 0;
 	conn->reorder_count			= 0;
@@ -353,7 +352,7 @@ int utp_getpeername(utp_socket *conn, struct sockaddr *addr, socklen_t *addrlen)
 
 	if (!conn) return -1;
 
-	if (conn->state == CS_UNINITIALIZED) return -1;
+	if (conn->peer_sockaddr_len == 0) return -1;
 
 	memcpy(addr, &conn->peer_sockaddr, std::min(conn->peer_sockaddr_len, *addrlen));
 	*addrlen = conn->peer_sockaddr_len;
@@ -364,7 +363,7 @@ int utp_get_delays(UTPSocket *conn, uint32_t *ours, uint32_t *theirs, uint32_t *
 {
 	if (!conn) return -1;
 
-	if (conn->state == CS_UNINITIALIZED) {
+	if (conn->peer_sockaddr_len == 0) {
 		if (ours)   *ours   = 0;
 		if (theirs) *theirs = 0;
 		if (age)    *age    = 0;

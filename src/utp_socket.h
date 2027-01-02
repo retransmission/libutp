@@ -174,7 +174,9 @@ struct UTPSocket {
 
 	static constexpr int ACK_NOT_SCHEDULED = -1;
 	int ida; // index in ctx->ack_sockets, or ACK_NOT_SCHEDULED
-	socklen_t peer_sockaddr_len; // here rather than beside peer_sockaddr: fills the hole before cur_window
+	// 0 until utp_connect() or an accepted SYN sets the address.
+	// Here rather than beside peer_sockaddr: fills the hole before cur_window.
+	socklen_t peer_sockaddr_len;
 
 	uint16_t retransmit_count;
 

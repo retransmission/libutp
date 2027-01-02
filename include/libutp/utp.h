@@ -125,7 +125,8 @@ enum {
 	UTP_STATE_EOF = 3,
 
 	// socket is being destroyed, meaning all data has been sent if possible.
-	// it is not valid to refer to the socket after this state change occurs
+	// the callback may read the socket, but not call utp_close() or utp_connect() on it.
+	// it is not valid to refer to the socket after the callback returns
 	UTP_STATE_DESTROYING = 4
 };
 
