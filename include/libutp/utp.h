@@ -298,6 +298,7 @@ UTP_API	utp_context*	utp_init						(int version);
 // every UTP_STATE_DESTROYING never returns.
 UTP_API	void			utp_destroy						(utp_context *ctx);
 // libutp reads UTP_GET_MILLISECONDS with a NULL socket for its timers.
+// A callback_name below 0, or UTP_ARRAY_SIZE or more, changes nothing.
 UTP_API	void			utp_set_callback				(utp_context *ctx, int callback_name, utp_callback_t *proc);
 // A UTP_GET_UDP_MTU callback: where the system tells it, the MTU of the
 // local route to the peer, capped at Ethernet's; elsewhere the default. Linux

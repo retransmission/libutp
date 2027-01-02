@@ -124,11 +124,30 @@ static void rejected_connect(void)
 	utp_destroy(c.ctx);
 }
 
+static uint64_t unknown_callback(utp_callback_arguments *a)
+{
+	(void)a;
+	return 0;
+}
+
+// utp_set_callback() with a name below 0, or UTP_ARRAY_SIZE or more, changes nothing.
+static void unknown_callback_name(void)
+{
+	const int names[] = { -1, UTP_ARRAY_SIZE, 1000000 };
+	utp_context *ctx = test_context(1452);
+	utp_context_set_userdata(ctx, test_data);
+	for (size_t i = 0; i < sizeof names / sizeof *names; i++)
+		utp_set_callback(ctx, names[i], unknown_callback);
+	EXPECT(utp_context_get_userdata(ctx) == test_data);
+	utp_destroy(ctx);
+}
+
 int main(void)
 {
 	no_context();
 	no_socket();
 	wrong_state();
 	rejected_connect();
+	unknown_callback_name();
 	return test_result();
 }

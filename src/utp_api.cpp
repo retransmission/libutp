@@ -123,7 +123,7 @@ void utp_destroy(utp_context *ctx) {
 }
 
 void utp_set_callback(utp_context *ctx, int callback_name, utp_callback_t *proc) {
-	if (!ctx) return;
+	if (!ctx || callback_name < 0 || callback_name >= UTP_ARRAY_SIZE) return;
 	ctx->callbacks[callback_name] = proc;
 	// A new clock counts from its own point: held and handed-out times of the old one do not apply.
 	if (callback_name == UTP_GET_MILLISECONDS || callback_name == UTP_GET_MICROSECONDS) {
